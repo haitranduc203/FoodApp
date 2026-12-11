@@ -11,8 +11,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -22,15 +22,13 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.foodapp.domain.FoodModel
 import com.example.foodapp.viewModel.MainViewModel
-import androidx.compose.runtime.remember
 
 @Composable
 fun RecommendedList(
     viewModel: MainViewModel,
     onItemClick: (FoodModel) -> Unit
 ) {
-    val foodsLiveData = remember { viewModel.loadBestFood() }
-    val foods by foodsLiveData.observeAsState()
+    val foods by viewModel.bestFood.collectAsState()
     val isLoading = foods == null
 
     if(isLoading){

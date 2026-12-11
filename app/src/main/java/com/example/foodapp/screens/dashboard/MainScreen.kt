@@ -16,12 +16,8 @@ import androidx.compose.material.Scaffold
 import androidx.compose.material.Text
 import androidx.compose.material.rememberScaffoldState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.colorResource
@@ -29,7 +25,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.foodapp.R
-import com.example.foodapp.domain.CategoryModel
 import com.example.foodapp.domain.FoodModel
 import com.example.foodapp.viewModel.MainViewModel
 
@@ -40,24 +35,10 @@ fun MainScreen(
     onOpenDetail: (FoodModel) -> Unit
 ) {
     val scaffoldState = rememberScaffoldState()
-    val categories = remember { mutableStateListOf<CategoryModel>() }
-    val bestFood = remember{mutableStateListOf<FoodModel>()}
-    var showCategoryLoading by remember { mutableStateOf(true) }
-    var showBestFoodLoading by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        viewModel.loadCategory().observeForever{
-            categories.clear()
-            categories.addAll(it)
-            showCategoryLoading = false
-        }
-    }
-    LaunchedEffect(Unit) {
-        viewModel.loadBestFood().observeForever {
-            bestFood.clear()
-            bestFood.addAll(it)
-            showBestFoodLoading = false
-        }
-    }
+    val categories by viewModel.categories.collectAsState()
+    val bestFood by viewModel.bestFood.collectAsState()
+    val showCategoryLoading = categories == null
+    val showBestFoodLoading = bestFood == null
     Scaffold(
         bottomBar = { MyBottomBar() },
         scaffoldState = scaffoldState
@@ -76,7 +57,7 @@ fun MainScreen(
             { TopBar() }
             item(span = { GridItemSpan(2) }) {
                 CategorySection(
-                    categories = categories,
+                    categories = categories.orEmpty(),
                     showCategoryLoading = showCategoryLoading,
                     onCategoryClick = { cat -> onOpenItems(cat.Id.toString(), cat.Name) }
                 )
@@ -103,11 +84,12 @@ fun MainScreen(
                         CircularProgressIndicator(color = colorResource(R.color.orange))
                     }
                 }
-            }else{
-                items(bestFood.size){index ->
+            } else {
+                val bestFoodList = bestFood.orEmpty()
+                items(bestFoodList.size) { index ->
                     FoodItemCardGrid(
-                        item = bestFood[index],
-                        onClick = {onOpenDetail(bestFood[index])}
+                        item = bestFoodList[index],
+                        onClick = { onOpenDetail(bestFoodList[index]) }
                     )
                 }
             }

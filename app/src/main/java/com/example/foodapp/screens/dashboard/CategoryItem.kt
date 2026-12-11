@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.colorResource
@@ -60,7 +59,7 @@ fun CategoryItem(
 
 @Composable
 fun CategorySection(
-    categories: SnapshotStateList<CategoryModel>,
+    categories: List<CategoryModel>,
     showCategoryLoading: Boolean,
     onCategoryClick: (CategoryModel) -> Unit
 ) {
