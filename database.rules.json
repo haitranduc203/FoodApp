@@ -1,0 +1,25 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "Category": {
+      ".read": true,
+      ".write": "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN'"
+    },
+    "Foods": {
+      ".read": true,
+      ".write": "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN'",
+      ".indexOn": ["categoryId", "isActive", "isFeatured", "priceVnd", "createdAt"]
+    },
+    "StoreSettings": {
+      ".read": true,
+      ".write": "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN'"
+    },
+    "PublicStats": {
+      "BestSelling": {
+        ".read": true,
+        ".write": "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN'"
+      }
+    }
+  }
+}
