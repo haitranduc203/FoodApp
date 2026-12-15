@@ -2,13 +2,34 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.google.gms.google.services)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.hilt.android)
 }
+
+val firebaseEmulatorHost =
+    providers.gradleProperty("firebaseEmulatorHost").orElse("10.0.2.2").get().trim().also { host ->
+        require(host.isNotEmpty() && !host.contains('"') && !host.contains('\\')) {
+            "Invalid firebaseEmulatorHost Gradle property"
+        }
+    }
+
+val firebaseEmulatorPort =
+    providers
+        .gradleProperty("firebaseEmulatorPort")
+        .orElse("9000")
+        .get()
+        .trim()
+        .toIntOrNull()
+        ?.takeIf { it in 1..65535 }
+        ?: error("Invalid firebaseEmulatorPort Gradle property; expected integer 1..65535")
+
+val firebaseEmulatorDbUrl = "https://demo-uilovefoodapp-default-rtdb.firebaseio.com"
+val firebaseProductionDbUrl =
+    "https://foodapp-6ac14-default-rtdb.asia-southeast1.firebasedatabase.app"
 
 android {
     namespace = "com.example.foodapp"
-    compileSdk {
-        version = release(37)
-    }
+    compileSdk { version = release(37) }
 
     defaultConfig {
         applicationId = "com.example.foodapp"
@@ -21,7 +42,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "FIREBASE_DATABASE_URL", "\"$firebaseEmulatorDbUrl\"")
+            buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"$firebaseEmulatorHost\"")
+            buildConfigField("int", "FIREBASE_EMULATOR_PORT", "$firebaseEmulatorPort")
+        }
         release {
+            buildConfigField("String", "FIREBASE_DATABASE_URL", "\"$firebaseProductionDbUrl\"")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
@@ -29,11 +56,12 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -49,13 +77,21 @@ dependencies {
     implementation(libs.androidx.constraintlayout.compose)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.firebase.database)
     implementation(libs.gson)
+    implementation(libs.hilt.android)
+    implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
+    ksp(libs.hilt.compiler)
+    implementation(libs.androidx.room.runtime)
+    ksp(libs.androidx.room.compiler)
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.mockk)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
