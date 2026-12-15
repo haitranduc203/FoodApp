@@ -1,0 +1,128 @@
+package com.example.foodapp.di
+
+import android.util.Log
+import com.example.foodapp.BuildConfig
+import com.example.foodapp.data.repository.FirebaseConnectionController
+import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.Logger
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import java.util.logging.Level
+import java.util.logging.Logger as JulLogger
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object FirebaseModule {
+
+    private val emulatorLock = Any()
+    private val logger = JulLogger.getLogger("DebugFirebaseModule")
+
+    @Volatile private var cachedEmulatorDatabase: FirebaseDatabase? = null
+
+    @Provides
+    @Singleton
+    fun provideFirebaseDatabase(): FirebaseDatabase {
+        // Debug builds unconditionally target the dedicated local demo namespace on
+        // Firebase Realtime Database Emulator and NEVER fall back to production.
+        // Caching the configured instance avoids FirebaseDatabaseComponent's mutated
+        // RepoInfo HashMap key cache-miss when called across multiple containers/tests.
+        cachedEmulatorDatabase?.let {
+            return it
+        }
+        return synchronized(emulatorLock) {
+            cachedEmulatorDatabase
+                ?: FirebaseDatabase.getInstance(BuildConfig.FIREBASE_DATABASE_URL).also { db ->
+                    if (Log.isLoggable("FoodAppFirebase", Log.DEBUG)) {
+                        db.setLogLevel(Logger.Level.DEBUG)
+                    }
+                    db.useEmulator(
+                        BuildConfig.FIREBASE_EMULATOR_HOST,
+                        BuildConfig.FIREBASE_EMULATOR_PORT,
+                    )
+                    cachedEmulatorDatabase = db
+                }
+        }
+    }
+
+    @Provides
+    @Singleton
+    fun provideFirebaseConnectionController(): FirebaseConnectionController =
+        DebugEmulatorFirebaseConnectionController
+
+    internal object DebugEmulatorFirebaseConnectionController : FirebaseConnectionController {
+        override fun reconnect(firebaseDatabase: FirebaseDatabase, reason: String) {
+            logger.log(
+                Level.INFO,
+                "Reconnecting debug FirebaseDatabase (reason=$reason, emulatorHost=${BuildConfig.FIREBASE_EMULATOR_HOST}:${BuildConfig.FIREBASE_EMULATOR_PORT})",
+            )
+            firebaseDatabase.goOffline()
+            clearPoisonedEmulatorCachedHostIfNeeded(firebaseDatabase)
+            firebaseDatabase.goOnline()
+        }
+
+        /**
+         * Firebase RTDB Emulator (`127.0.0.1:<port>` on host) returns `"h": "127.0.0.1:<port>"` in
+         * its WebSocket handshake. In `firebase-database:23.0.0`, `PersistentConnectionImpl` stores
+         * that host in `cachedHost` and never clears it on disconnect. When Android AVDs connect
+         * through `10.0.2.2:<port>`, any subsequent disconnect (such as Android 15/16
+         * `APP_BACKGROUND` socket teardown after ~5s) leaves the SDK stuck reconnecting to the
+         * AVD's own `127.0.0.1:<port>` (`ECONNREFUSED`) forever.
+         *
+         * Scheduling `onCacheHost(null)` on the `Repo`'s single-threaded FIFO `RunLoop` between
+         * `goOffline()` (`interrupt`) and `goOnline()` (`resume`) resets `cachedHost` to `null` so
+         * the next WebSocket attempt uses the configured `HostInfo` (`10.0.2.2:<port>`).
+         */
+        internal fun clearPoisonedEmulatorCachedHostIfNeeded(firebaseDatabase: FirebaseDatabase) {
+            val configuredHost = BuildConfig.FIREBASE_EMULATOR_HOST.lowercase()
+            if (configuredHost == "127.0.0.1" || configuredHost == "localhost") {
+                return
+            }
+            runCatching {
+                    val repoField =
+                        FirebaseDatabase::class.java.getDeclaredField("repo").apply {
+                            isAccessible = true
+                        }
+                    val repo = repoField.get(firebaseDatabase) ?: return
+                    val repoClass = repo.javaClass
+                    val connectionField =
+                        repoClass.getDeclaredField("connection").apply { isAccessible = true }
+                    val scheduleNow = repoClass.getMethod("scheduleNow", Runnable::class.java)
+                    scheduleNow.invoke(
+                        repo,
+                        Runnable {
+                            runCatching {
+                                    val connection = connectionField.get(repo) ?: return@Runnable
+                                    val onCacheHost =
+                                        connection.javaClass.getMethod(
+                                            "onCacheHost",
+                                            String::class.java,
+                                        )
+                                    onCacheHost.invoke(connection, null)
+                                    logger.log(
+                                        Level.INFO,
+                                        "Cleared poisoned emulator cachedHost on Firebase RunLoop; next reconnect will target ${BuildConfig.FIREBASE_EMULATOR_HOST}:${BuildConfig.FIREBASE_EMULATOR_PORT}",
+                                    )
+                                }
+                                .onFailure { err ->
+                                    logger.log(
+                                        Level.WARNING,
+                                        "Failed clearing emulator cachedHost on RunLoop",
+                                        err,
+                                    )
+                                }
+                        },
+                    )
+                }
+                .onFailure { err ->
+                    logger.log(
+                        Level.WARNING,
+                        "Unable to schedule emulator cachedHost reset; falling back to standard goOffline/goOnline",
+                        err,
+                    )
+                }
+        }
+    }
+}
