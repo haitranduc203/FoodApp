@@ -43,7 +43,9 @@ object FoodMenuMapper {
      *   sequences, while percent-encoding unencoded spaces/UTF-8 bytes (e.g. ` ` -> `%20`, `ñ` ->
      *   `%C3%B1`). Rejects path traversal (`..`, `.`), backslashes, query/fragment, malformed
      *   percent sequences, and control characters.
-     * - `https://...`: validates scheme, non-empty host without `..`, and absence of control chars.
+     * - `https://...`: validates scheme, non-empty host without `..`, rejects any userinfo
+     *   (`user@`, `user:pass@`, encoded userinfo, or malformed authority), validates optional port
+     *   (`1..65535`), and forbids control characters.
      * - Rejects `http://`, `file:///` outside `android_asset/`, `content://`, `data:`, etc.
      */
     fun normalizeSafeImagePath(rawPath: String?): String? {
@@ -76,13 +78,44 @@ object FoodMenuMapper {
         }
 
         if (path.startsWith("https://", ignoreCase = true)) {
+            val afterScheme = path.substring("https://".length)
+            val rawAuthority = afterScheme.takeWhile { it != '/' && it != '?' && it != '#' }
+            if (
+                rawAuthority.isEmpty() ||
+                    rawAuthority.contains('@') ||
+                    rawAuthority.contains('%') ||
+                    rawAuthority.any { it.isWhitespace() }
+            ) {
+                return null
+            }
+
             val uri = runCatching { URI(path) }.getOrNull() ?: return null
-            val host = uri.host
             if (
                 !uri.scheme.equals("https", ignoreCase = true) ||
-                    host.isNullOrBlank() ||
-                    host.contains("..")
+                    uri.rawUserInfo != null ||
+                    uri.userInfo != null ||
+                    uri.rawAuthority != rawAuthority
             ) {
+                return null
+            }
+
+            val host = uri.host
+            if (
+                host.isNullOrBlank() ||
+                    host.contains("..") ||
+                    host.startsWith('.') ||
+                    host.endsWith('.') ||
+                    host.contains('@')
+            ) {
+                return null
+            }
+
+            val port = uri.port
+            if (port != -1 && port !in 1..65535) {
+                return null
+            }
+            val expectedAuthority = if (port == -1) host else "$host:$port"
+            if (rawAuthority != expectedAuthority) {
                 return null
             }
             return path

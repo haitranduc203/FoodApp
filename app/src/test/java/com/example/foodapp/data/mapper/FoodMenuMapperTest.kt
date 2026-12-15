@@ -232,6 +232,85 @@ class FoodMenuMapperTest {
     }
 
     @Test
+    fun normalizeSafeImagePath_rejectsHttpsUrlsWithUserInfoAndAbnormalAuthorities_whilePreservingValidUrls() {
+        val rejectedHttpsUrls =
+            listOf(
+                // Exact Codex P3-01 sample (username + password + query + fragment)
+                "https://demo:dummy@example.org/image.png?test=yes#preview",
+                // Single username without password
+                "https://demo@example.org/image.png",
+                // Empty userinfo prefix
+                "https://@example.org/image.png",
+                // Encoded userinfo variants
+                "https://demo%3Adummy@example.org/image.png",
+                "https://demo%3Adummy%40example.org/image.png",
+                "https://demo%20user:pass%231@example.org/image.png",
+                "https://user%2Fpass@example.org/image.png",
+                // Multiple '@' or backslash authority confusion
+                "https://demo@evil@example.org/image.png",
+                "https://demo:dummy\\@example.org/image.png",
+                // Malformed / abnormal authorities and ports
+                "https://example.org:/image.png",
+                "https://example.org:0/image.png",
+                "https://example.org:70000/image.png",
+                "https://example.org:0443/image.png",
+                "https://example.org:abc/image.png",
+                "https://:443/image.png",
+                "https:///image.png",
+                "https://..example.org/image.png",
+                "https://.example.org/image.png",
+                "https://example.org./image.png",
+                "https://ex%61mple.org/image.png",
+                "https://example org/image.png",
+            )
+        for (url in rejectedHttpsUrls) {
+            assertNull(
+                "Expected unsafe HTTPS URL rejected: $url",
+                FoodMenuMapper.normalizeSafeImagePath(url),
+            )
+            assertFalse(
+                "Expected isSafeImagePath=false for: $url",
+                FoodMenuMapper.isSafeImagePath(url),
+            )
+        }
+
+        // Category and Food mappers also reject records carrying userinfo URLs
+        assertNull(
+            FoodMenuMapper.mapCategory(
+                snapshotKey = "cat_001",
+                dto =
+                    CategoryDto(
+                        id = "cat_001",
+                        name = "Pizza",
+                        imagePath = "https://demo:dummy@example.org/cat.png?test=yes#preview",
+                    ),
+            )
+        )
+        assertNull(
+            FoodMenuMapper.mapFood(
+                snapshotKey = "food_001",
+                dto =
+                    validFoodDto(
+                        imagePath = "https://demo:dummy@example.org/food.png?test=yes#preview"
+                    ),
+            )
+        )
+
+        // Valid HTTPS URLs (including explicit port and '@' in path, NOT authority) remain accepted
+        val validHttpsUrls =
+            listOf(
+                "https://cdn.example.com/menu/pho-bo.jpg?w=400",
+                "https://cdn.example.com:8443/menu/pho-bo.jpg",
+                "https://placehold.co/600x400/0D47A1/FFD600.png?text=TC28+TEST",
+                "https://example.org/assets/photo@2x.png",
+                "HTTPS://CDN.Example.org/images/pizza.webp",
+            )
+        for (url in validHttpsUrls) {
+            assertEquals(url, FoodMenuMapper.normalizeSafeImagePath(url))
+        }
+    }
+
+    @Test
     fun mapFoods_skipsInvalidRecordsWithoutCrashingOrDroppingValidOnes() {
         val result =
             FoodMenuMapper.mapFoods(
