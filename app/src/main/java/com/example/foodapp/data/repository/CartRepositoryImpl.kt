@@ -5,6 +5,7 @@ import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.local.dao.CartDao
 import com.example.foodapp.data.local.entity.CartEntity
 import com.example.foodapp.data.local.entity.GuestCartMergeEntity
+import com.example.foodapp.data.local.entity.GuestSessionEntity
 import com.example.foodapp.data.mapper.CartEntityMapper
 import com.example.foodapp.domain.model.CartItem
 import com.example.foodapp.domain.model.CartMergeResult
@@ -12,11 +13,14 @@ import com.example.foodapp.domain.model.CartOperationResult
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.CartRules
 import com.example.foodapp.domain.model.Food
+import com.example.foodapp.domain.model.GuestSessionInactiveReason
 import com.example.foodapp.domain.repository.CartRepository
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 internal interface CartTransactionRunner {
@@ -25,6 +29,17 @@ internal interface CartTransactionRunner {
 
 /**
  * Room-backed implementation of [CartRepository].
+ *
+ * Guest session isolation:
+ * - Every guest cart is bound at creation time to a persisted session row in `guest_sessions` and
+ *   stores its rows under `owner_key = "guest:<sessionId>"`.
+ * - Clearing a cart (`clearCart`) deletes items for that session while keeping the session
+ *   `ACTIVE`; ending or rotating a session (`endGuestSession`, `startNewGuestSession`) transitions
+ *   the old session to `ENDED` (`active_slot = NULL`), ensuring stale session IDs can never read,
+ *   mutate, delete, or merge items from a newer guest session and can never be reused.
+ * - All guest session checks, cart mutations, deletions, session state transitions, and merge
+ *   receipts execute atomically inside the same Room SQLite transaction
+ *   (`database.withTransaction`).
  *
  * Snapshot pricing policy:
  * - On [addItem], the latest caller-verified [Food] snapshot (`name`, `imagePath`, `priceVnd`)
@@ -41,12 +56,14 @@ internal constructor(
     private val cartDao: CartDao,
     private val transactionRunner: CartTransactionRunner,
     private val clockMillis: () -> Long,
+    private val sessionIdGenerator: () -> String = { UUID.randomUUID().toString() },
 ) : CartRepository {
 
     internal constructor(
         database: AppDatabase,
         cartDao: CartDao,
         clockMillis: () -> Long,
+        sessionIdGenerator: () -> String = { UUID.randomUUID().toString() },
     ) : this(
         cartDao = cartDao,
         transactionRunner =
@@ -55,21 +72,124 @@ internal constructor(
                     database.withTransaction { block() }
             },
         clockMillis = clockMillis,
+        sessionIdGenerator = sessionIdGenerator,
     )
 
     @Inject
     constructor(
         database: AppDatabase,
         cartDao: CartDao,
-    ) : this(database = database, cartDao = cartDao, clockMillis = System::currentTimeMillis)
+    ) : this(
+        database = database,
+        cartDao = cartDao,
+        clockMillis = System::currentTimeMillis,
+        sessionIdGenerator = { UUID.randomUUID().toString() },
+    )
 
-    override fun observeCart(owner: CartOwner): Flow<List<CartItem>> =
-        cartDao.observeByOwner(owner.storageKey).map { entities ->
-            entities.map(CartEntityMapper::toDomain)
+    override fun observeActiveGuestOwner(): Flow<CartOwner.Guest?> =
+        cartDao
+            .observeActiveGuestSession()
+            .map { entity -> entity?.let { CartOwner.Guest(it.sessionId) } }
+            .distinctUntilChanged()
+
+    override suspend fun getActiveGuestOwner(): CartOwner.Guest? =
+        cartDao.findActiveGuestSession()?.let { CartOwner.Guest(it.sessionId) }
+
+    override suspend fun getOrCreateActiveGuestOwner(): CartOperationResult<CartOwner.Guest> {
+        return try {
+            transactionRunner.run {
+                val existing = cartDao.findActiveGuestSession()
+                if (existing != null) {
+                    return@run CartOperationResult.Success(CartOwner.Guest(existing.sessionId))
+                }
+                val created = createFreshActiveGuestSessionLocked(clockMillis())
+                CartOperationResult.Success(created)
+            }
+        } catch (abort: AbortOperationTransactionException) {
+            abort.result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
         }
+    }
 
-    override suspend fun getCartSnapshot(owner: CartOwner): List<CartItem> =
-        cartDao.getByOwner(owner.storageKey).map(CartEntityMapper::toDomain)
+    override suspend fun endGuestSession(
+        guestOwner: CartOwner.Guest,
+        clearItems: Boolean,
+    ): CartOperationResult<Unit> {
+        return try {
+            transactionRunner.run {
+                requireActiveIfGuest(guestOwner)?.let {
+                    return@run it
+                }
+                if (clearItems) {
+                    cartDao.deleteAllByOwner(guestOwner.storageKey)
+                }
+                val updated = cartDao.markGuestSessionEnded(guestOwner.sessionId, clockMillis())
+                if (updated != 1) {
+                    throw IllegalStateException(
+                        "Expected 1 ended guest session row for sessionId=${guestOwner.sessionId}, got $updated"
+                    )
+                }
+                CartOperationResult.Success(Unit)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun startNewGuestSession(
+        clearPreviousItems: Boolean
+    ): CartOperationResult<CartOwner.Guest> {
+        return try {
+            transactionRunner.run {
+                val now = clockMillis()
+                val active = cartDao.findActiveGuestSession()
+                if (active != null) {
+                    if (clearPreviousItems) {
+                        cartDao.deleteAllByOwner(CartOwner.Guest(active.sessionId).storageKey)
+                    }
+                    val ended = cartDao.markGuestSessionEnded(active.sessionId, now)
+                    if (ended != 1) {
+                        throw IllegalStateException(
+                            "Expected 1 ended guest session row for sessionId=${active.sessionId}, got $ended"
+                        )
+                    }
+                }
+                val created = createFreshActiveGuestSessionLocked(now)
+                CartOperationResult.Success(created)
+            }
+        } catch (abort: AbortOperationTransactionException) {
+            abort.result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override fun observeCart(owner: CartOwner): Flow<List<CartItem>> {
+        val entitiesFlow =
+            when (owner) {
+                is CartOwner.Guest -> cartDao.observeActiveGuestItems(owner.sessionId)
+                is CartOwner.Account -> cartDao.observeByOwner(owner.storageKey)
+            }
+        return entitiesFlow
+            .map { entities -> entities.map(CartEntityMapper::toDomain) }
+            .distinctUntilChanged()
+    }
+
+    override suspend fun getCartSnapshot(owner: CartOwner): List<CartItem> {
+        val entities =
+            when (owner) {
+                is CartOwner.Guest -> cartDao.getActiveGuestItems(owner.sessionId)
+                is CartOwner.Account -> cartDao.getByOwner(owner.storageKey)
+            }
+        return entities.map(CartEntityMapper::toDomain)
+    }
 
     override suspend fun addItem(
         owner: CartOwner,
@@ -96,6 +216,9 @@ internal constructor(
 
         return try {
             transactionRunner.run {
+                requireActiveIfGuest(owner)?.let {
+                    return@run it
+                }
                 val now = clockMillis()
                 val existing = cartDao.findByOwnerFoodAndNote(ownerKey, food.id, normalizedNote)
                 if (existing != null) {
@@ -167,6 +290,9 @@ internal constructor(
         val ownerKey = owner.storageKey
         return try {
             transactionRunner.run {
+                requireActiveIfGuest(owner)?.let {
+                    return@run it
+                }
                 val existing =
                     cartDao.findByIdAndOwner(cartItemId, ownerKey)
                         ?: return@run CartOperationResult.NotFound
@@ -199,6 +325,9 @@ internal constructor(
 
         return try {
             transactionRunner.run {
+                requireActiveIfGuest(owner)?.let {
+                    return@run it
+                }
                 val source =
                     cartDao.findByIdAndOwner(cartItemId, ownerKey)
                         ?: return@run CartOperationResult.NotFound
@@ -264,12 +393,18 @@ internal constructor(
         if (cartItemId <= 0L) {
             return CartOperationResult.NotFound
         }
+        val ownerKey = owner.storageKey
         return try {
-            val deleted = cartDao.deleteByIdAndOwner(cartItemId, owner.storageKey)
-            if (deleted == 0) {
-                CartOperationResult.NotFound
-            } else {
-                CartOperationResult.Success(Unit)
+            transactionRunner.run {
+                requireActiveIfGuest(owner)?.let {
+                    return@run it
+                }
+                val deleted = cartDao.deleteByIdAndOwner(cartItemId, ownerKey)
+                if (deleted == 0) {
+                    CartOperationResult.NotFound
+                } else {
+                    CartOperationResult.Success(Unit)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -279,9 +414,15 @@ internal constructor(
     }
 
     override suspend fun clearCart(owner: CartOwner): CartOperationResult<Int> {
+        val ownerKey = owner.storageKey
         return try {
-            val deleted = cartDao.deleteAllByOwner(owner.storageKey)
-            CartOperationResult.Success(deleted)
+            transactionRunner.run {
+                requireActiveIfGuest(owner)?.let {
+                    return@run it
+                }
+                val deleted = cartDao.deleteAllByOwner(ownerKey)
+                CartOperationResult.Success(deleted)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -299,6 +440,7 @@ internal constructor(
             )
         }
 
+        val guestOwnerKey = CartOwner.Guest(guestSessionId).storageKey
         val targetOwnerKey = targetOwner.storageKey
         return try {
             transactionRunner.run {
@@ -321,8 +463,31 @@ internal constructor(
                     )
                 }
 
+                val session =
+                    cartDao.findGuestSession(guestSessionId)
+                        ?: return@run CartMergeResult.SessionInactive(
+                            guestSessionId = guestSessionId,
+                            reason = GuestSessionInactiveReason.NOT_FOUND,
+                        )
+                when (session.state) {
+                    GuestSessionEntity.STATE_ACTIVE -> Unit
+                    GuestSessionEntity.STATE_ENDED ->
+                        return@run CartMergeResult.SessionInactive(
+                            guestSessionId = guestSessionId,
+                            reason = GuestSessionInactiveReason.ENDED,
+                        )
+                    GuestSessionEntity.STATE_MERGED ->
+                        throw IllegalStateException(
+                            "Guest session '$guestSessionId' is marked MERGED without a merge receipt"
+                        )
+                    else ->
+                        throw IllegalStateException(
+                            "Unknown guest session state '${session.state}' for '$guestSessionId'"
+                        )
+                }
+
                 val now = clockMillis()
-                val guestItems = cartDao.getByOwner(CartOwner.GUEST_STORAGE_KEY)
+                val guestItems = cartDao.getByOwner(guestOwnerKey)
                 var mergedQuantityTotal = 0
 
                 for (guestItem in guestItems) {
@@ -393,12 +558,19 @@ internal constructor(
                 }
 
                 if (guestItems.isNotEmpty()) {
-                    val deletedGuestRows = cartDao.deleteAllByOwner(CartOwner.GUEST_STORAGE_KEY)
+                    val deletedGuestRows = cartDao.deleteAllByOwner(guestOwnerKey)
                     if (deletedGuestRows != guestItems.size) {
                         throw IllegalStateException(
-                            "Expected to clear ${guestItems.size} guest cart rows, deleted $deletedGuestRows"
+                            "Expected to clear ${guestItems.size} guest cart rows for sessionId=$guestSessionId, deleted $deletedGuestRows"
                         )
                     }
+                }
+
+                val markedMerged = cartDao.markGuestSessionMerged(guestSessionId, now)
+                if (markedMerged != 1) {
+                    throw IllegalStateException(
+                        "Expected 1 guest session row marked MERGED for sessionId=$guestSessionId, got $markedMerged"
+                    )
                 }
 
                 cartDao.insertGuestMergeReceipt(
@@ -427,5 +599,68 @@ internal constructor(
         }
     }
 
+    private suspend fun createFreshActiveGuestSessionLocked(now: Long): CartOwner.Guest {
+        val candidateId = sessionIdGenerator()
+        if (!CartRules.isValidGuestSessionId(candidateId)) {
+            throw AbortOperationTransactionException(
+                CartOperationResult.InvalidInput(
+                    "Generated guestSessionId must be non-blank, trimmed, and free of control characters"
+                )
+            )
+        }
+        if (
+            cartDao.findGuestSession(candidateId) != null ||
+                cartDao.findGuestMergeReceipt(candidateId) != null
+        ) {
+            throw AbortOperationTransactionException(
+                CartOperationResult.InvalidInput(
+                    "Guest session ID '$candidateId' already exists and cannot be reused"
+                )
+            )
+        }
+        cartDao.insertGuestSession(
+            GuestSessionEntity(
+                sessionId = candidateId,
+                state = GuestSessionEntity.STATE_ACTIVE,
+                activeSlot = GuestSessionEntity.ACTIVE_SLOT_VALUE,
+                createdAt = now,
+                endedAt = null,
+            )
+        )
+        return CartOwner.Guest(candidateId)
+    }
+
+    private suspend fun requireActiveIfGuest(
+        owner: CartOwner
+    ): CartOperationResult.SessionInactive? {
+        if (owner !is CartOwner.Guest) return null
+        val session =
+            cartDao.findGuestSession(owner.sessionId)
+                ?: return CartOperationResult.SessionInactive(
+                    guestSessionId = owner.sessionId,
+                    reason = GuestSessionInactiveReason.NOT_FOUND,
+                )
+        return when (session.state) {
+            GuestSessionEntity.STATE_ACTIVE -> null
+            GuestSessionEntity.STATE_ENDED ->
+                CartOperationResult.SessionInactive(
+                    guestSessionId = owner.sessionId,
+                    reason = GuestSessionInactiveReason.ENDED,
+                )
+            GuestSessionEntity.STATE_MERGED ->
+                CartOperationResult.SessionInactive(
+                    guestSessionId = owner.sessionId,
+                    reason = GuestSessionInactiveReason.MERGED,
+                )
+            else ->
+                throw IllegalStateException(
+                    "Unknown guest session state '${session.state}' for '${owner.sessionId}'"
+                )
+        }
+    }
+
     private class AbortMergeTransactionException(val result: CartMergeResult) : RuntimeException()
+
+    private class AbortOperationTransactionException(val result: CartOperationResult<Nothing>) :
+        RuntimeException()
 }

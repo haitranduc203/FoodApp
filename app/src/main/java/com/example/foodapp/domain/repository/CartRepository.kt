@@ -8,6 +8,21 @@ import com.example.foodapp.domain.model.Food
 import kotlinx.coroutines.flow.Flow
 
 interface CartRepository {
+    fun observeActiveGuestOwner(): Flow<CartOwner.Guest?>
+
+    suspend fun getActiveGuestOwner(): CartOwner.Guest?
+
+    suspend fun getOrCreateActiveGuestOwner(): CartOperationResult<CartOwner.Guest>
+
+    suspend fun endGuestSession(
+        guestOwner: CartOwner.Guest,
+        clearItems: Boolean = true,
+    ): CartOperationResult<Unit>
+
+    suspend fun startNewGuestSession(
+        clearPreviousItems: Boolean = true
+    ): CartOperationResult<CartOwner.Guest>
+
     fun observeCart(owner: CartOwner): Flow<List<CartItem>>
 
     suspend fun getCartSnapshot(owner: CartOwner): List<CartItem>

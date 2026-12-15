@@ -23,6 +23,7 @@ object DatabaseModule {
                 klass = AppDatabase::class.java,
                 name = AppDatabase.DATABASE_NAME,
             )
+            .addMigrations(AppDatabase.MIGRATION_1_2)
             .build()
 
     @Provides fun provideCartDao(database: AppDatabase): CartDao = database.cartDao()

@@ -9,6 +9,12 @@ enum class CartFoodInvalidReason {
     NOT_ORDERABLE,
 }
 
+enum class GuestSessionInactiveReason {
+    NOT_FOUND,
+    ENDED,
+    MERGED,
+}
+
 sealed interface CartOperationResult<out T> {
     data class Success<T>(val value: T) : CartOperationResult<T>
 
@@ -23,6 +29,14 @@ sealed interface CartOperationResult<out T> {
         val requestedQuantity: Int,
         val maxQuantity: Int = CartRules.MAX_LINE_QUANTITY,
     ) : CartOperationResult<Nothing>
+
+    /**
+     * Returned when a caller references a guest session ID that does not exist, has already ended,
+     * or has already been merged. Guarantees stale guest session handles cannot read, mutate, or
+     * delete data belonging to a newer guest session.
+     */
+    data class SessionInactive(val guestSessionId: String, val reason: GuestSessionInactiveReason) :
+        CartOperationResult<Nothing>
 
     data class InvalidInput(val detail: String) : CartOperationResult<Nothing>
 
@@ -49,6 +63,14 @@ sealed interface CartMergeResult {
      * different account than [mergedIntoOwner]. Leaves both carts untouched.
      */
     data class SessionConflict(val guestSessionId: String, val mergedIntoOwner: CartOwner.Account) :
+        CartMergeResult
+
+    /**
+     * Returned when [guestSessionId] is unknown or has already ended without being merged (for
+     * example, a stale retry of a previously failed merge after the guest session ended or rotated
+     * to a new session). Leaves all carts and receipts untouched.
+     */
+    data class SessionInactive(val guestSessionId: String, val reason: GuestSessionInactiveReason) :
         CartMergeResult
 
     data class QuantityLimitExceeded(

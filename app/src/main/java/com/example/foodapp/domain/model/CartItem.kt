@@ -5,6 +5,8 @@ package com.example.foodapp.domain.model
  *
  * Preserves the exact 5-argument Java constructor signature via [@JvmOverloads] for legacy
  * [com.example.foodapp.Helper.TinyDB] compatibility until UI migration completes in a later task.
+ * Legacy TinyDB items default to `owner = null` rather than fabricating a synthetic guest session;
+ * Room-backed items always carry an explicit non-null [CartOwner].
  */
 data class CartItem
 @JvmOverloads
@@ -16,7 +18,7 @@ constructor(
     val quantity: Int,
     val note: String = "",
     val id: Long = 0L,
-    val owner: CartOwner = CartOwner.Guest,
+    val owner: CartOwner? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 ) {

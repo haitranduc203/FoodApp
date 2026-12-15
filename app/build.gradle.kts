@@ -76,6 +76,9 @@ ksp {
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
+    // Align transitive kotlinx-serialization-core (pulled by lifecycle-viewmodel-savedstate) with
+    // room-testing/room-migration 2.8.5 (compiled against kotlinx-serialization 1.8.1).
+    implementation(platform(libs.kotlinx.serialization.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material)

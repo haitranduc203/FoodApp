@@ -3,18 +3,25 @@ package com.example.foodapp.domain.model
 /**
  * Explicit owner identity for a cart stored in Room.
  *
- * Storage keys are strictly disjoint by construction:
- * - [Guest] always maps to `"guest"`.
+ * Storage keys are strictly injective and disjoint by prefix:
+ * - [Guest] always maps to `"guest:<sessionId>"`.
  * - [Account] always maps to `"user:<uid>"`.
  *
- * Therefore even a hypothetical UID equal to `"guest"` or `"user:guest"` maps to `"user:guest"` /
- * `"user:user:guest"` and can never collide with [Guest] or another account.
+ * Therefore even a hypothetical UID equal to `"guest"` or `"guest:sess_1"` maps to `"user:guest"` /
+ * `"user:guest:sess_1"`, and different guest sessions `"guest:old"` vs `"guest:new"` can never
+ * collide with each other or with any account.
  */
 sealed interface CartOwner {
     val storageKey: String
 
-    data object Guest : CartOwner {
-        override val storageKey: String = GUEST_STORAGE_KEY
+    data class Guest(val sessionId: String) : CartOwner {
+        init {
+            require(CartRules.isValidGuestSessionId(sessionId)) {
+                "Guest sessionId must be non-blank, trimmed, and free of control characters"
+            }
+        }
+
+        override val storageKey: String = "$GUEST_STORAGE_KEY_PREFIX$sessionId"
     }
 
     data class Account(val uid: String) : CartOwner {
@@ -28,8 +35,15 @@ sealed interface CartOwner {
     }
 
     companion object {
-        const val GUEST_STORAGE_KEY = "guest"
+        const val GUEST_STORAGE_KEY_PREFIX = "guest:"
         const val USER_STORAGE_KEY_PREFIX = "user:"
+
+        /**
+         * Legacy unscoped guest storage key used only in Room schema v1 prior to session isolation.
+         * Never accepted by [fromStorageKey] for active cart operations; handled exclusively during
+         * explicit v1 -> v2 migration.
+         */
+        internal const val LEGACY_V1_GUEST_STORAGE_KEY = "guest"
 
         fun isValidAccountUid(uid: String?): Boolean {
             if (uid.isNullOrBlank()) return false
@@ -38,12 +52,18 @@ sealed interface CartOwner {
             return true
         }
 
+        fun guestOrNull(rawSessionId: String?): Guest? =
+            if (CartRules.isValidGuestSessionId(rawSessionId)) Guest(rawSessionId!!) else null
+
         fun accountOrNull(rawUid: String?): Account? =
             if (isValidAccountUid(rawUid)) Account(rawUid!!) else null
 
         fun fromStorageKey(storageKey: String): CartOwner =
             when {
-                storageKey == GUEST_STORAGE_KEY -> Guest
+                storageKey.startsWith(GUEST_STORAGE_KEY_PREFIX) -> {
+                    val sessionId = storageKey.removePrefix(GUEST_STORAGE_KEY_PREFIX)
+                    Guest(sessionId)
+                }
                 storageKey.startsWith(USER_STORAGE_KEY_PREFIX) -> {
                     val uid = storageKey.removePrefix(USER_STORAGE_KEY_PREFIX)
                     Account(uid)

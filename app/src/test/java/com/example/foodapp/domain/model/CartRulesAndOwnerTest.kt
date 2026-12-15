@@ -13,28 +13,56 @@ import org.junit.Test
 class CartRulesAndOwnerTest {
 
     @Test
-    fun cartOwner_guestAndAccountKeysNeverCollide_evenWhenUidLooksLikeGuest() {
-        val guest = CartOwner.Guest
+    fun cartOwner_sessionScopedGuestAndAccountKeysNeverCollide_andRejectLegacyUnscopedKey() {
+        val guestOld = CartOwner.Guest("old")
+        val guestNew = CartOwner.Guest("new")
+        val guestLooksLikeUser = CartOwner.Guest("user:uid_alpha_123")
         val uidNamedGuest = CartOwner.Account("guest")
+        val uidNamedGuestSession = CartOwner.Account("guest:old")
         val uidNamedPrefixed = CartOwner.Account("user:guest")
         val accountA = CartOwner.Account("uid_alpha_123")
         val accountB = CartOwner.Account("uid_beta_456")
 
-        assertEquals("guest", guest.storageKey)
+        assertEquals("guest:old", guestOld.storageKey)
+        assertEquals("guest:new", guestNew.storageKey)
+        assertEquals("guest:user:uid_alpha_123", guestLooksLikeUser.storageKey)
         assertEquals("user:guest", uidNamedGuest.storageKey)
+        assertEquals("user:guest:old", uidNamedGuestSession.storageKey)
         assertEquals("user:user:guest", uidNamedPrefixed.storageKey)
-        assertNotEquals(guest.storageKey, uidNamedGuest.storageKey)
-        assertNotEquals(uidNamedGuest.storageKey, uidNamedPrefixed.storageKey)
-        assertNotEquals(accountA.storageKey, accountB.storageKey)
 
-        assertEquals(guest, CartOwner.fromStorageKey(guest.storageKey))
+        val allKeys =
+            listOf(
+                guestOld.storageKey,
+                guestNew.storageKey,
+                guestLooksLikeUser.storageKey,
+                uidNamedGuest.storageKey,
+                uidNamedGuestSession.storageKey,
+                uidNamedPrefixed.storageKey,
+                accountA.storageKey,
+                accountB.storageKey,
+            )
+        assertEquals(allKeys.size, allKeys.toSet().size)
+
+        assertEquals(guestOld, CartOwner.fromStorageKey(guestOld.storageKey))
+        assertEquals(guestNew, CartOwner.fromStorageKey(guestNew.storageKey))
+        assertEquals(guestLooksLikeUser, CartOwner.fromStorageKey(guestLooksLikeUser.storageKey))
         assertEquals(uidNamedGuest, CartOwner.fromStorageKey(uidNamedGuest.storageKey))
+        assertEquals(
+            uidNamedGuestSession,
+            CartOwner.fromStorageKey(uidNamedGuestSession.storageKey),
+        )
         assertEquals(uidNamedPrefixed, CartOwner.fromStorageKey(uidNamedPrefixed.storageKey))
         assertEquals(accountA, CartOwner.fromStorageKey(accountA.storageKey))
+
+        // Legacy v1 unscoped "guest" key MUST NOT be parsed as an active CartOwner
+        assertThrows(IllegalArgumentException::class.java) { CartOwner.fromStorageKey("guest") }
+        assertThrows(IllegalArgumentException::class.java) { CartOwner.fromStorageKey("guest:") }
+        assertThrows(IllegalArgumentException::class.java) { CartOwner.fromStorageKey("guest: ") }
+        assertThrows(IllegalArgumentException::class.java) { CartOwner.fromStorageKey("user:") }
     }
 
     @Test
-    fun cartOwner_rejectsBlankUntrimmedAndControlCharacterUids() {
+    fun cartOwner_rejectsBlankUntrimmedAndControlCharacterIdsForAccountsAndGuests() {
         assertNull(CartOwner.accountOrNull(null))
         assertNull(CartOwner.accountOrNull(""))
         assertNull(CartOwner.accountOrNull("   "))
@@ -43,8 +71,18 @@ class CartRulesAndOwnerTest {
         assertNull(CartOwner.accountOrNull("uid\n1"))
         assertNull(CartOwner.accountOrNull("uid\u00001"))
 
+        assertNull(CartOwner.guestOrNull(null))
+        assertNull(CartOwner.guestOrNull(""))
+        assertNull(CartOwner.guestOrNull("   "))
+        assertNull(CartOwner.guestOrNull(" sess_1"))
+        assertNull(CartOwner.guestOrNull("sess_1 "))
+        assertNull(CartOwner.guestOrNull("sess\n1"))
+        assertNull(CartOwner.guestOrNull("sess\u00001"))
+
         assertThrows(IllegalArgumentException::class.java) { CartOwner.Account("  ") }
         assertThrows(IllegalArgumentException::class.java) { CartOwner.Account(" uid ") }
+        assertThrows(IllegalArgumentException::class.java) { CartOwner.Guest("  ") }
+        assertThrows(IllegalArgumentException::class.java) { CartOwner.Guest(" old ") }
         assertThrows(IllegalArgumentException::class.java) { CartOwner.fromStorageKey("invalid") }
     }
 
@@ -133,7 +171,10 @@ class CartRulesAndOwnerTest {
         assertEquals(178_000L, legacyCompatible.lineTotalVnd)
         assertEquals("", legacyCompatible.note)
         assertEquals(0L, legacyCompatible.id)
-        assertEquals(CartOwner.Guest, legacyCompatible.owner)
+        assertNull(legacyCompatible.owner)
+        assertThrows(IllegalArgumentException::class.java) {
+            CartEntityMapper.toEntity(legacyCompatible)
+        }
 
         val overflowItem =
             legacyCompatible.copy(unitPriceVnd = Long.MAX_VALUE / 2L + 5L, quantity = 2)
@@ -141,8 +182,8 @@ class CartRulesAndOwnerTest {
     }
 
     @Test
-    fun cartEntityMapper_roundTripsDomainAndEntityAccurately() {
-        val domain =
+    fun cartEntityMapper_roundTripsDomainAndEntityAccuratelyForAccountAndGuestSession() {
+        val accountItem =
             CartItem(
                 foodId = "food_016",
                 foodName = "Burger bò cay Jalapeño",
@@ -156,11 +197,20 @@ class CartRulesAndOwnerTest {
                 updatedAt = 1_797_200_050_000L,
             )
 
-        val entity = CartEntityMapper.toEntity(domain)
-        assertEquals("user:guest", entity.ownerKey)
-        assertEquals("Ít cay, không hành", entity.normalizedNote)
+        val accountEntity = CartEntityMapper.toEntity(accountItem)
+        assertEquals("user:guest", accountEntity.ownerKey)
+        assertEquals("Ít cay, không hành", accountEntity.normalizedNote)
+        assertEquals(
+            accountItem.copy(note = "Ít cay, không hành"),
+            CartEntityMapper.toDomain(accountEntity),
+        )
 
-        val restored = CartEntityMapper.toDomain(entity)
-        assertEquals(domain.copy(note = "Ít cay, không hành"), restored)
+        val guestItem = accountItem.copy(id = 43L, owner = CartOwner.Guest("sess_401"))
+        val guestEntity = CartEntityMapper.toEntity(guestItem)
+        assertEquals("guest:sess_401", guestEntity.ownerKey)
+        assertEquals(
+            guestItem.copy(note = "Ít cay, không hành"),
+            CartEntityMapper.toDomain(guestEntity),
+        )
     }
 }

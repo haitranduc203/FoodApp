@@ -21,10 +21,14 @@ object CartEntityMapper {
             updatedAt = entity.updatedAt,
         )
 
-    fun toEntity(item: CartItem): CartEntity =
-        CartEntity(
+    fun toEntity(item: CartItem): CartEntity {
+        val owner =
+            requireNotNull(item.owner) {
+                "CartItem must specify an explicit CartOwner before persisting to Room"
+            }
+        return CartEntity(
             id = item.id,
-            ownerKey = item.owner.storageKey,
+            ownerKey = owner.storageKey,
             foodId = item.foodId,
             foodName = item.foodName,
             imagePath = item.imagePath,
@@ -34,4 +38,5 @@ object CartEntityMapper {
             createdAt = item.createdAt,
             updatedAt = item.updatedAt,
         )
+    }
 }
