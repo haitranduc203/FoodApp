@@ -1,3 +1,64 @@
-<resources>
-    <string name="app_name">FoodApp</string>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">Love Food</string>
+    <string name="action_retry">Thử lại</string>
+    <string name="action_back">Quay lại</string>
+    <string name="action_add_short">+ Thêm</string>
+    <string name="action_add_to_cart">Thêm vào giỏ</string>
+    <string name="action_out_of_stock">Tạm hết hàng</string>
+    <string name="action_syncing_menu">Đang đồng bộ…</string>
+    <string name="action_verifying_food">Đang xác minh…</string>
+    <string name="action_cannot_add_unverified">Chưa thể thêm vào giỏ</string>
+
+    <string name="menu_sync_syncing">Đang đồng bộ lại dữ liệu thực đơn…</string>
+    <string name="menu_sync_disconnected">Mất kết nối máy chủ thực đơn. Dữ liệu hiển thị có thể đã cũ.</string>
+    <string name="menu_sync_timeout">Không thể xác minh dữ liệu thực đơn mới nhất. Vui lòng thử lại.</string>
+    <string name="detail_cart_blocked_unverified">Chưa xác minh được tình trạng món từ máy chủ. Vui lòng đồng bộ lại trước khi thêm vào giỏ.</string>
+    <string name="detail_price_changed_notice">Giá món ăn vừa thay đổi. Vui lòng kiểm tra lại tổng tiền trước khi thêm vào giỏ.</string>
+
+    <string name="home_search_hint">Bạn muốn ăn gì hôm nay?</string>
+    <string name="home_featured_title">Món nổi bật</string>
+    <string name="home_store_accepting_orders">Đang nhận đơn • %1$s - %2$s</string>
+    <string name="home_store_paused">Quán tạm ngừng nhận đơn</string>
+    <string name="home_store_shipping_info">Phí giao %1$s • Miễn phí từ %2$s</string>
+    <string name="store_settings_loading">Đang tải thông tin cửa hàng…</string>
+    <string name="store_settings_stale_paused_notice">Trạng thái trước đó: Quán tạm ngừng nhận đơn (có thể đã cũ)</string>
+
+    <string name="nav_home">Trang chủ</string>
+    <string name="nav_cart">Giỏ hàng</string>
+    <string name="nav_favorite">Yêu thích</string>
+    <string name="nav_order">Đơn hàng</string>
+    <string name="nav_profile">Tài khoản</string>
+
+    <string name="label_out_of_stock">Hết hàng</string>
+    <string name="label_minutes_format">%1$d phút</string>
+    <string name="label_calories_format" tools:ignore="PluralsCandidate">%1$d kcal</string>
+
+    <string name="detail_description_title">Mô tả món ăn</string>
+    <string name="detail_free_shipping_threshold">Miễn phí giao hàng cho đơn từ %1$s</string>
+    <string name="detail_free_shipping_fallback">Giao hàng nhanh trong khu vực cửa hàng</string>
+    <string name="detail_recommended_title">Gợi ý cho bạn</string>
+    <string name="detail_store_paused_notice">Cửa hàng đang tạm ngừng nhận đơn mới.</string>
+    <string name="detail_out_of_stock_notice">Món ăn hiện tạm hết hàng.</string>
+    <string name="detail_food_unavailable">Món ăn hiện không còn phục vụ hoặc đã bị ẩn.</string>
+
+    <string name="empty_categories">Chưa có danh mục món ăn</string>
+    <string name="empty_featured_foods">Hiện chưa có món nổi bật</string>
+    <string name="empty_category_foods">Chưa có món ăn trong danh mục này</string>
+    <string name="empty_recommended_foods">Chưa có món gợi ý phù hợp</string>
+
+    <string name="error_load_categories">Không thể tải danh mục món ăn</string>
+    <string name="error_load_foods">Không thể tải danh sách món ăn</string>
+    <string name="error_load_food_detail">Không thể tải thông tin món ăn</string>
+    <string name="error_load_recommended_foods">Không thể tải món gợi ý</string>
+    <string name="error_load_store_settings">Không thể tải cấu hình cửa hàng</string>
+
+    <string name="toast_added_to_cart">Đã thêm vào giỏ hàng</string>
+    <string name="toast_item_unavailable">Món ăn hiện tạm hết hàng, không thể thêm vào giỏ</string>
+
+    <string name="cd_back">Quay lại</string>
+    <string name="cd_favorite">Yêu thích</string>
+    <string name="cd_cart">Giỏ hàng</string>
+    <string name="cd_profile">Hồ sơ</string>
+    <string name="cd_notifications">Thông báo</string>
+    <string name="cd_search">Tìm kiếm</string>
 </resources>

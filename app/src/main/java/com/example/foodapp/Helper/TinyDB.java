@@ -31,8 +31,13 @@ import android.preference.PreferenceManager;
 import android.text.TextUtils;
 import android.util.Log;
 
-import com.example.foodapp.domain.FoodModel;
+import com.example.foodapp.domain.model.CartItem;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 
 
 import java.io.File;
@@ -51,6 +56,10 @@ public class TinyDB {
 
     public TinyDB(Context appContext) {
         preferences = PreferenceManager.getDefaultSharedPreferences(appContext);
+    }
+
+    public TinyDB(SharedPreferences sharedPreferences) {
+        preferences = sharedPreferences;
     }
 
     /**
@@ -360,20 +369,93 @@ public class TinyDB {
         return newList;
     }
 
-
     // Put methods
 
-    public ArrayList<FoodModel> getListObject(String key) {
-        Gson gson = new Gson();
-
-        ArrayList<String> objStrings = getListString(key);
-        ArrayList<FoodModel> playerList = new ArrayList<FoodModel>();
-
-        for (String jObjString : objStrings) {
-            FoodModel player = gson.fromJson(jObjString, FoodModel.class);
-            playerList.add(player);
+    public ArrayList<CartItem> getListCartItems(String key) {
+        ArrayList<CartItem> items = new ArrayList<CartItem>();
+        if (key == null) {
+            return items;
         }
-        return playerList;
+        String raw = preferences.getString(key, "");
+        if (raw == null || raw.trim().isEmpty()) {
+            return items;
+        }
+        try {
+            JsonElement root = JsonParser.parseString(raw);
+            if (!root.isJsonArray()) {
+                return items;
+            }
+            JsonArray array = root.getAsJsonArray();
+            for (JsonElement element : array) {
+                CartItem parsed = parseCartItemOrNull(element);
+                if (parsed != null) {
+                    items.add(parsed);
+                }
+            }
+        } catch (Exception e) {
+            Log.w("TinyDB", "Ignoring corrupted cart data for key=" + key, e);
+        }
+        return items;
+    }
+
+    private CartItem parseCartItemOrNull(JsonElement element) {
+        if (element == null || !element.isJsonObject()) {
+            return null;
+        }
+        try {
+            JsonObject obj = element.getAsJsonObject();
+            String foodId = readRequiredNonBlankString(obj, "foodId");
+            String foodName = readRequiredNonBlankString(obj, "foodName");
+            Long unitPriceVnd = readPositiveIntegralLong(obj, "unitPriceVnd");
+            Long quantityLong = readPositiveIntegralLong(obj, "quantity");
+            if (foodId == null
+                    || foodName == null
+                    || unitPriceVnd == null
+                    || quantityLong == null) {
+                return null;
+            }
+            if (quantityLong > Integer.MAX_VALUE) {
+                return null;
+            }
+            String imagePath = "";
+            JsonElement imgEl = obj.get("imagePath");
+            if (imgEl != null && imgEl.isJsonPrimitive() && imgEl.getAsJsonPrimitive().isString()) {
+                imagePath = imgEl.getAsString();
+            }
+            return new CartItem(foodId, foodName, imagePath, unitPriceVnd, quantityLong.intValue());
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private String readRequiredNonBlankString(JsonObject obj, String field) {
+        JsonElement el = obj.get(field);
+        if (el == null || !el.isJsonPrimitive() || !el.getAsJsonPrimitive().isString()) {
+            return null;
+        }
+        String value = el.getAsString().trim();
+        return value.isEmpty() ? null : value;
+    }
+
+    private Long readPositiveIntegralLong(JsonObject obj, String field) {
+        JsonElement el = obj.get(field);
+        if (el == null || !el.isJsonPrimitive()) {
+            return null;
+        }
+        JsonPrimitive primitive = el.getAsJsonPrimitive();
+        if (!primitive.isNumber()) {
+            return null;
+        }
+        try {
+            java.math.BigDecimal bd = primitive.getAsBigDecimal();
+            if (bd.stripTrailingZeros().scale() > 0) {
+                return null;
+            }
+            long asLong = bd.longValueExact();
+            return asLong > 0L ? asLong : null;
+        } catch (ArithmeticException | NumberFormatException ignored) {
+            return null;
+        }
     }
 
     public <T> T getObject(String key, Class<T> classOfT) {
@@ -533,14 +615,22 @@ public class TinyDB {
         putString(key, gson.toJson(obj));
     }
 
-    public void putListObject(String key, ArrayList<FoodModel> playerList) {
+    public void putListCartItems(String key, ArrayList<CartItem> items) {
         checkForNullKey(key);
-        Gson gson = new Gson();
-        ArrayList<String> objStrings = new ArrayList<String>();
-        for (FoodModel player : playerList) {
-            objStrings.add(gson.toJson(player));
+        JsonArray array = new JsonArray();
+        if (items != null) {
+            for (CartItem item : items) {
+                if (item == null) continue;
+                JsonObject obj = new JsonObject();
+                obj.addProperty("foodId", item.getFoodId());
+                obj.addProperty("foodName", item.getFoodName());
+                obj.addProperty("imagePath", item.getImagePath());
+                obj.addProperty("unitPriceVnd", item.getUnitPriceVnd());
+                obj.addProperty("quantity", item.getQuantity());
+                array.add(obj);
+            }
         }
-        putListString(key, objStrings);
+        putString(key, array.toString());
     }
 
     /**
