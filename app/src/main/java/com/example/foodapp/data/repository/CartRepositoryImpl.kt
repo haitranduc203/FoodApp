@@ -1,0 +1,431 @@
+package com.example.foodapp.data.repository
+
+import androidx.room.withTransaction
+import com.example.foodapp.data.local.AppDatabase
+import com.example.foodapp.data.local.dao.CartDao
+import com.example.foodapp.data.local.entity.CartEntity
+import com.example.foodapp.data.local.entity.GuestCartMergeEntity
+import com.example.foodapp.data.mapper.CartEntityMapper
+import com.example.foodapp.domain.model.CartItem
+import com.example.foodapp.domain.model.CartMergeResult
+import com.example.foodapp.domain.model.CartOperationResult
+import com.example.foodapp.domain.model.CartOwner
+import com.example.foodapp.domain.model.CartRules
+import com.example.foodapp.domain.model.Food
+import com.example.foodapp.domain.repository.CartRepository
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+internal interface CartTransactionRunner {
+    suspend fun <T> run(block: suspend () -> T): T
+}
+
+/**
+ * Room-backed implementation of [CartRepository].
+ *
+ * Snapshot pricing policy:
+ * - On [addItem], the latest caller-verified [Food] snapshot (`name`, `imagePath`, `priceVnd`)
+ *   replaces the line's display snapshot.
+ * - On colliding [updateItemNote] or [mergeGuestCartToAccount], the snapshot from the line with the
+ *   newer `updatedAt` timestamp is kept (tie-breaking toward target in [updateItemNote] and toward
+ *   guest in [mergeGuestCartToAccount] as the more recent browsing session).
+ * - Room cart snapshots are display-only; checkout in a later task must re-validate live Firebase
+ *   pricing and availability before creating an order.
+ */
+@Singleton
+class CartRepositoryImpl
+internal constructor(
+    private val cartDao: CartDao,
+    private val transactionRunner: CartTransactionRunner,
+    private val clockMillis: () -> Long,
+) : CartRepository {
+
+    internal constructor(
+        database: AppDatabase,
+        cartDao: CartDao,
+        clockMillis: () -> Long,
+    ) : this(
+        cartDao = cartDao,
+        transactionRunner =
+            object : CartTransactionRunner {
+                override suspend fun <T> run(block: suspend () -> T): T =
+                    database.withTransaction { block() }
+            },
+        clockMillis = clockMillis,
+    )
+
+    @Inject
+    constructor(
+        database: AppDatabase,
+        cartDao: CartDao,
+    ) : this(database = database, cartDao = cartDao, clockMillis = System::currentTimeMillis)
+
+    override fun observeCart(owner: CartOwner): Flow<List<CartItem>> =
+        cartDao.observeByOwner(owner.storageKey).map { entities ->
+            entities.map(CartEntityMapper::toDomain)
+        }
+
+    override suspend fun getCartSnapshot(owner: CartOwner): List<CartItem> =
+        cartDao.getByOwner(owner.storageKey).map(CartEntityMapper::toDomain)
+
+    override suspend fun addItem(
+        owner: CartOwner,
+        food: Food,
+        quantity: Int,
+        note: String?,
+    ): CartOperationResult<CartItem> {
+        val invalidFoodReason = CartRules.validateFoodForCart(food)
+        if (invalidFoodReason != null) {
+            return CartOperationResult.InvalidFood(invalidFoodReason)
+        }
+        if (quantity < CartRules.MIN_LINE_QUANTITY) {
+            return CartOperationResult.InvalidQuantity(quantity)
+        }
+        if (quantity > CartRules.MAX_LINE_QUANTITY) {
+            return CartOperationResult.QuantityLimitExceeded(
+                currentQuantity = 0,
+                requestedQuantity = quantity,
+            )
+        }
+
+        val ownerKey = owner.storageKey
+        val normalizedNote = CartRules.normalizeNote(note)
+
+        return try {
+            transactionRunner.run {
+                val now = clockMillis()
+                val existing = cartDao.findByOwnerFoodAndNote(ownerKey, food.id, normalizedNote)
+                if (existing != null) {
+                    val mergedQuantity =
+                        CartRules.addWithinLineLimit(existing.quantity, quantity)
+                            ?: return@run CartOperationResult.QuantityLimitExceeded(
+                                currentQuantity = existing.quantity,
+                                requestedQuantity = quantity,
+                            )
+                    val updated =
+                        existing.copy(
+                            foodName = food.name,
+                            imagePath = food.imagePath,
+                            unitPriceVnd = food.priceVnd,
+                            quantity = mergedQuantity,
+                            updatedAt = now,
+                        )
+                    val affected = cartDao.update(updated)
+                    if (affected != 1) {
+                        throw IllegalStateException(
+                            "Expected 1 updated row for cartItemId=${existing.id}, got $affected"
+                        )
+                    }
+                    CartOperationResult.Success(CartEntityMapper.toDomain(updated))
+                } else {
+                    val entity =
+                        CartEntity(
+                            ownerKey = ownerKey,
+                            foodId = food.id,
+                            foodName = food.name,
+                            imagePath = food.imagePath,
+                            unitPriceVnd = food.priceVnd,
+                            quantity = quantity,
+                            normalizedNote = normalizedNote,
+                            createdAt = now,
+                            updatedAt = now,
+                        )
+                    val insertedId = cartDao.insert(entity)
+                    CartOperationResult.Success(
+                        CartEntityMapper.toDomain(entity.copy(id = insertedId))
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun updateItemQuantity(
+        owner: CartOwner,
+        cartItemId: Long,
+        newQuantity: Int,
+    ): CartOperationResult<CartItem> {
+        if (cartItemId <= 0L) {
+            return CartOperationResult.NotFound
+        }
+        if (newQuantity < CartRules.MIN_LINE_QUANTITY) {
+            return CartOperationResult.InvalidQuantity(newQuantity)
+        }
+        if (newQuantity > CartRules.MAX_LINE_QUANTITY) {
+            return CartOperationResult.QuantityLimitExceeded(
+                currentQuantity = 0,
+                requestedQuantity = newQuantity,
+            )
+        }
+
+        val ownerKey = owner.storageKey
+        return try {
+            transactionRunner.run {
+                val existing =
+                    cartDao.findByIdAndOwner(cartItemId, ownerKey)
+                        ?: return@run CartOperationResult.NotFound
+                val updated = existing.copy(quantity = newQuantity, updatedAt = clockMillis())
+                val affected = cartDao.update(updated)
+                if (affected != 1) {
+                    throw IllegalStateException(
+                        "Expected 1 updated row for cartItemId=$cartItemId, got $affected"
+                    )
+                }
+                CartOperationResult.Success(CartEntityMapper.toDomain(updated))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun updateItemNote(
+        owner: CartOwner,
+        cartItemId: Long,
+        newNote: String?,
+    ): CartOperationResult<CartItem> {
+        if (cartItemId <= 0L) {
+            return CartOperationResult.NotFound
+        }
+        val ownerKey = owner.storageKey
+        val normalizedTargetNote = CartRules.normalizeNote(newNote)
+
+        return try {
+            transactionRunner.run {
+                val source =
+                    cartDao.findByIdAndOwner(cartItemId, ownerKey)
+                        ?: return@run CartOperationResult.NotFound
+                if (source.normalizedNote == normalizedTargetNote) {
+                    return@run CartOperationResult.Success(CartEntityMapper.toDomain(source))
+                }
+
+                val now = clockMillis()
+                val target =
+                    cartDao.findByOwnerFoodAndNote(ownerKey, source.foodId, normalizedTargetNote)
+                if (target == null) {
+                    val updated =
+                        source.copy(normalizedNote = normalizedTargetNote, updatedAt = now)
+                    val affected = cartDao.update(updated)
+                    if (affected != 1) {
+                        throw IllegalStateException(
+                            "Expected 1 updated row for cartItemId=${source.id}, got $affected"
+                        )
+                    }
+                    CartOperationResult.Success(CartEntityMapper.toDomain(updated))
+                } else {
+                    val mergedQuantity =
+                        CartRules.addWithinLineLimit(target.quantity, source.quantity)
+                            ?: return@run CartOperationResult.QuantityLimitExceeded(
+                                currentQuantity = target.quantity,
+                                requestedQuantity = source.quantity,
+                            )
+                    val takeSourceSnapshot = source.updatedAt > target.updatedAt
+                    val mergedTarget =
+                        target.copy(
+                            foodName = if (takeSourceSnapshot) source.foodName else target.foodName,
+                            imagePath =
+                                if (takeSourceSnapshot) source.imagePath else target.imagePath,
+                            unitPriceVnd =
+                                if (takeSourceSnapshot) source.unitPriceVnd
+                                else target.unitPriceVnd,
+                            quantity = mergedQuantity,
+                            updatedAt = now,
+                        )
+                    val updatedRows = cartDao.update(mergedTarget)
+                    if (updatedRows != 1) {
+                        throw IllegalStateException(
+                            "Expected 1 merged target row for cartItemId=${target.id}, got $updatedRows"
+                        )
+                    }
+                    val deletedRows = cartDao.deleteByIdAndOwner(source.id, ownerKey)
+                    if (deletedRows != 1) {
+                        throw IllegalStateException(
+                            "Expected 1 deleted source row for cartItemId=${source.id}, got $deletedRows"
+                        )
+                    }
+                    CartOperationResult.Success(CartEntityMapper.toDomain(mergedTarget))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun removeItem(owner: CartOwner, cartItemId: Long): CartOperationResult<Unit> {
+        if (cartItemId <= 0L) {
+            return CartOperationResult.NotFound
+        }
+        return try {
+            val deleted = cartDao.deleteByIdAndOwner(cartItemId, owner.storageKey)
+            if (deleted == 0) {
+                CartOperationResult.NotFound
+            } else {
+                CartOperationResult.Success(Unit)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun clearCart(owner: CartOwner): CartOperationResult<Int> {
+        return try {
+            val deleted = cartDao.deleteAllByOwner(owner.storageKey)
+            CartOperationResult.Success(deleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun mergeGuestCartToAccount(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+    ): CartMergeResult {
+        if (!CartRules.isValidGuestSessionId(guestSessionId)) {
+            return CartMergeResult.InvalidInput(
+                "guestSessionId must be non-blank, trimmed, and free of control characters"
+            )
+        }
+
+        val targetOwnerKey = targetOwner.storageKey
+        return try {
+            transactionRunner.run {
+                val existingReceipt = cartDao.findGuestMergeReceipt(guestSessionId)
+                if (existingReceipt != null) {
+                    if (existingReceipt.targetOwnerKey == targetOwnerKey) {
+                        return@run CartMergeResult.AlreadyMerged(
+                            guestSessionId = guestSessionId,
+                            targetOwner = targetOwner,
+                            mergedLineCount = existingReceipt.mergedLineCount,
+                            mergedTotalQuantity = existingReceipt.mergedTotalQuantity,
+                        )
+                    }
+                    val previousOwner =
+                        CartOwner.fromStorageKey(existingReceipt.targetOwnerKey)
+                            as CartOwner.Account
+                    return@run CartMergeResult.SessionConflict(
+                        guestSessionId = guestSessionId,
+                        mergedIntoOwner = previousOwner,
+                    )
+                }
+
+                val now = clockMillis()
+                val guestItems = cartDao.getByOwner(CartOwner.GUEST_STORAGE_KEY)
+                var mergedQuantityTotal = 0
+
+                for (guestItem in guestItems) {
+                    if (!CartRules.isValidLineQuantity(guestItem.quantity)) {
+                        throw AbortMergeTransactionException(
+                            CartMergeResult.InvalidInput(
+                                "Stored guest item id=${guestItem.id} has invalid quantity=${guestItem.quantity}"
+                            )
+                        )
+                    }
+                    val existingAccountItem =
+                        cartDao.findByOwnerFoodAndNote(
+                            ownerKey = targetOwnerKey,
+                            foodId = guestItem.foodId,
+                            normalizedNote = guestItem.normalizedNote,
+                        )
+                    if (existingAccountItem != null) {
+                        val mergedQuantity =
+                            CartRules.addWithinLineLimit(
+                                existingAccountItem.quantity,
+                                guestItem.quantity,
+                            )
+                                ?: throw AbortMergeTransactionException(
+                                    CartMergeResult.QuantityLimitExceeded(
+                                        foodId = guestItem.foodId,
+                                        normalizedNote = guestItem.normalizedNote,
+                                        existingAccountQuantity = existingAccountItem.quantity,
+                                        guestQuantity = guestItem.quantity,
+                                    )
+                                )
+                        val takeGuestSnapshot = guestItem.updatedAt >= existingAccountItem.updatedAt
+                        val updatedAccountItem =
+                            existingAccountItem.copy(
+                                foodName =
+                                    if (takeGuestSnapshot) guestItem.foodName
+                                    else existingAccountItem.foodName,
+                                imagePath =
+                                    if (takeGuestSnapshot) guestItem.imagePath
+                                    else existingAccountItem.imagePath,
+                                unitPriceVnd =
+                                    if (takeGuestSnapshot) guestItem.unitPriceVnd
+                                    else existingAccountItem.unitPriceVnd,
+                                quantity = mergedQuantity,
+                                updatedAt = now,
+                            )
+                        val affected = cartDao.update(updatedAccountItem)
+                        if (affected != 1) {
+                            throw IllegalStateException(
+                                "Expected 1 updated account cart row for id=${existingAccountItem.id}, got $affected"
+                            )
+                        }
+                    } else {
+                        cartDao.insert(
+                            CartEntity(
+                                ownerKey = targetOwnerKey,
+                                foodId = guestItem.foodId,
+                                foodName = guestItem.foodName,
+                                imagePath = guestItem.imagePath,
+                                unitPriceVnd = guestItem.unitPriceVnd,
+                                quantity = guestItem.quantity,
+                                normalizedNote = guestItem.normalizedNote,
+                                createdAt = guestItem.createdAt,
+                                updatedAt = now,
+                            )
+                        )
+                    }
+                    mergedQuantityTotal += guestItem.quantity
+                }
+
+                if (guestItems.isNotEmpty()) {
+                    val deletedGuestRows = cartDao.deleteAllByOwner(CartOwner.GUEST_STORAGE_KEY)
+                    if (deletedGuestRows != guestItems.size) {
+                        throw IllegalStateException(
+                            "Expected to clear ${guestItems.size} guest cart rows, deleted $deletedGuestRows"
+                        )
+                    }
+                }
+
+                cartDao.insertGuestMergeReceipt(
+                    GuestCartMergeEntity(
+                        guestSessionId = guestSessionId,
+                        targetOwnerKey = targetOwnerKey,
+                        mergedLineCount = guestItems.size,
+                        mergedTotalQuantity = mergedQuantityTotal,
+                        mergedAt = now,
+                    )
+                )
+
+                CartMergeResult.Merged(
+                    guestSessionId = guestSessionId,
+                    targetOwner = targetOwner,
+                    mergedLineCount = guestItems.size,
+                    mergedTotalQuantity = mergedQuantityTotal,
+                )
+            }
+        } catch (abort: AbortMergeTransactionException) {
+            abort.result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartMergeResult.StorageError(e)
+        }
+    }
+
+    private class AbortMergeTransactionException(val result: CartMergeResult) : RuntimeException()
+}
