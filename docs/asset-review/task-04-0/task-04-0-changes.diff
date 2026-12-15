@@ -1,0 +1,3145 @@
+diff --git "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\build.gradle.kts" "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\build.gradle.kts"
+index 2eb77d9..c85bd92 100644
+--- "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\build.gradle.kts"
++++ "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\build.gradle.kts"
+@@ -63,6 +63,15 @@ android {
+         compose = true
+         buildConfig = true
+     }
++    sourceSets {
++        getByName("androidTest").assets.directories.add("$projectDir/schemas")
++    }
++}
++
++ksp {
++    arg("room.schemaLocation", "$projectDir/schemas")
++    arg("room.incremental", "true")
++    arg("room.generateKotlin", "true")
+ }
+ 
+ dependencies {
+@@ -96,6 +105,8 @@ dependencies {
+     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+     androidTestImplementation(libs.androidx.espresso.core)
+     androidTestImplementation(libs.androidx.junit)
++    androidTestImplementation(libs.androidx.room.testing)
++    androidTestImplementation(libs.kotlinx.coroutines.test)
+     debugImplementation(libs.androidx.compose.ui.test.manifest)
+     debugImplementation(libs.androidx.compose.ui.tooling)
+ }
+
+diff --git "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\src\\androidTest\\java\\com\\example\\foodapp\\data\\FirebaseSdkEmulatorIntegrationTest.kt" "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\src\\androidTest\\java\\com\\example\\foodapp\\data\\FirebaseSdkEmulatorIntegrationTest.kt"
+index 2912d44..deadff0 100644
+--- "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\src\\androidTest\\java\\com\\example\\foodapp\\data\\FirebaseSdkEmulatorIntegrationTest.kt"
++++ "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\src\\androidTest\\java\\com\\example\\foodapp\\data\\FirebaseSdkEmulatorIntegrationTest.kt"
+@@ -29,16 +29,13 @@ import com.example.foodapp.domain.model.UnverifiedReason
+ import com.example.foodapp.feature.fooddetail.FoodDetailUiState
+ import com.example.foodapp.feature.fooddetail.FoodDetailViewModel
+ import com.example.foodapp.feature.home.HomeViewModel
+-import com.google.firebase.database.DataSnapshot
+ import com.google.firebase.database.DatabaseError
+ import com.google.firebase.database.FirebaseDatabase
+-import com.google.firebase.database.ValueEventListener
+ import java.net.HttpURLConnection
+ import java.net.URL
+ import java.net.URLDecoder
+ import java.util.UUID
+ import kotlin.coroutines.resume
+-import kotlin.coroutines.resumeWithException
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.SupervisorJob
+@@ -281,9 +278,20 @@ class FirebaseSdkEmulatorIntegrationTest {
+                     // Mutate food_001 priceVnd to 81234.75 on real RTDB Emulator
+                     emulatorAdminRequest(testNs, "/Foods/food_001/priceVnd", "PUT", "81234.75")
+ 
+-                    // Confirm real Firebase Android SDK snapshot holds raw Double(81234.75)
++                    // Confirm real Firebase Android SDK snapshot holds raw Double(81234.75),
++                    // skipping any stale locally-cached 89000L callback from active /Foods SyncTree
+                     val rawPriceSnap =
+-                        readSingleSnapshot(database.getReference("Foods/food_001/priceVnd"))
++                        awaitMatchingSnapshot(
++                            ref = database.getReference("Foods/food_001/priceVnd"),
++                            timeoutMillis = 15_000L,
++                        ) { snapshot ->
++                            val raw = snapshot.value
++                            raw is Double && raw == 81234.75
++                        }
++                    assertTrue(
++                        "Expected raw Double without lossy cast, got ${rawPriceSnap.value?.javaClass?.name}=${rawPriceSnap.value}",
++                        rawPriceSnap.value is Double,
++                    )
+                     assertEquals(81234.75, rawPriceSnap.value)
+ 
+                     // Repository MUST skip food_001 (keep food_002), Detail MUST become Unavailable
+@@ -942,25 +950,5 @@ class FirebaseSdkEmulatorIntegrationTest {
+         """
+             .trimIndent()
+ 
+-    private suspend fun readSingleSnapshot(
+-        ref: com.google.firebase.database.DatabaseReference
+-    ): DataSnapshot =
+-        withTimeout(15_000L) {
+-            suspendCancellableCoroutine { cont ->
+-                val listener =
+-                    object : ValueEventListener {
+-                        override fun onDataChange(snapshot: DataSnapshot) {
+-                            ref.removeEventListener(this)
+-                            if (cont.isActive) cont.resume(snapshot)
+-                        }
+-
+-                        override fun onCancelled(error: DatabaseError) {
+-                            ref.removeEventListener(this)
+-                            if (cont.isActive) cont.resumeWithException(error.toException())
+-                        }
+-                    }
+-                ref.addValueEventListener(listener)
+-                cont.invokeOnCancellation { ref.removeEventListener(listener) }
+-            }
+-        }
++    // Single-read and conditional snapshot await helpers live in SnapshotAwaitHelper.kt.
+ }
+
+diff --git "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\src\\main\\java\\com\\example\\foodapp\\core\\ui\\components\\FoodAsyncImage.kt" "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\src\\main\\java\\com\\example\\foodapp\\core\\ui\\components\\FoodAsyncImage.kt"
+index 795d5de..dbb8e84 100644
+--- "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\src\\main\\java\\com\\example\\foodapp\\core\\ui\\components\\FoodAsyncImage.kt"
++++ "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\src\\main\\java\\com\\example\\foodapp\\core\\ui\\components\\FoodAsyncImage.kt"
+@@ -1,5 +1,6 @@
+ package com.example.foodapp.core.ui.components
+ 
++import android.util.Log
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.remember
+ import androidx.compose.ui.Modifier
+@@ -9,9 +10,12 @@ import androidx.compose.ui.res.painterResource
+ import coil3.compose.AsyncImage
+ import coil3.request.ImageRequest
+ import coil3.request.crossfade
++import com.example.foodapp.BuildConfig
+ import com.example.foodapp.R
+ import com.example.foodapp.data.mapper.FoodMenuMapper
+ 
++private const val TAG = "FoodAsyncImage"
++
+ @Composable
+ fun FoodAsyncImage(
+     imagePath: String?,
+@@ -34,6 +38,29 @@ fun FoodAsyncImage(
+         error = placeholderPainter,
+         fallback = placeholderPainter,
+         contentScale = contentScale,
++        onSuccess = { state ->
++            if (BuildConfig.DEBUG) {
++                val sanitized = sanitizeUriForDebugLog(safeUri)
++                Log.d(
++                    TAG,
++                    "onSuccess dataSource=${state.result.dataSource} size=${state.result.image.width}x${state.result.image.height} uri=$sanitized",
++                )
++            }
++        },
++        onError = { state ->
++            if (BuildConfig.DEBUG) {
++                val sanitized = sanitizeUriForDebugLog(safeUri)
++                Log.w(
++                    TAG,
++                    "onError error=${state.result.throwable::class.java.simpleName} uri=$sanitized",
++                )
++            }
++        },
+         modifier = modifier,
+     )
+ }
++
++private fun sanitizeUriForDebugLog(uri: String?): String {
++    if (uri.isNullOrBlank()) return "<null>"
++    return uri.substringBefore('?').substringBefore('#')
++}
+
+diff --git "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\src\\main\\java\\com\\example\\foodapp\\di\\RepositoryModule.kt" "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\src\\main\\java\\com\\example\\foodapp\\di\\RepositoryModule.kt"
+index 55e40f8..f9d99b8 100644
+--- "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\src\\main\\java\\com\\example\\foodapp\\di\\RepositoryModule.kt"
++++ "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\src\\main\\java\\com\\example\\foodapp\\di\\RepositoryModule.kt"
+@@ -1,6 +1,8 @@
+ package com.example.foodapp.di
+ 
++import com.example.foodapp.data.repository.CartRepositoryImpl
+ import com.example.foodapp.data.repository.FoodRepositoryImpl
++import com.example.foodapp.domain.repository.CartRepository
+ import com.example.foodapp.domain.repository.FoodRepository
+ import dagger.Binds
+ import dagger.Module
+@@ -14,8 +16,9 @@ abstract class RepositoryModule {
+ 
+     @Binds
+     @Singleton
+-    abstract fun bindFoodRepository(
+-        foodRepositoryImpl: FoodRepositoryImpl
+-    ): FoodRepository
+-}
++    abstract fun bindFoodRepository(foodRepositoryImpl: FoodRepositoryImpl): FoodRepository
+ 
++    @Binds
++    @Singleton
++    abstract fun bindCartRepository(cartRepositoryImpl: CartRepositoryImpl): CartRepository
++}
+
+diff --git "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\src\\main\\java\\com\\example\\foodapp\\domain\\model\\CartItem.kt" "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\src\\main\\java\\com\\example\\foodapp\\domain\\model\\CartItem.kt"
+index 9ca95d8..ca7bf47 100644
+--- "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\app\\src\\main\\java\\com\\example\\foodapp\\domain\\model\\CartItem.kt"
++++ "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\app\\src\\main\\java\\com\\example\\foodapp\\domain\\model\\CartItem.kt"
+@@ -1,12 +1,29 @@
+ package com.example.foodapp.domain.model
+ 
+-data class CartItem(
++/**
++ * Domain model representing one cart line item.
++ *
++ * Preserves the exact 5-argument Java constructor signature via [@JvmOverloads] for legacy
++ * [com.example.foodapp.Helper.TinyDB] compatibility until UI migration completes in a later task.
++ */
++data class CartItem
++@JvmOverloads
++constructor(
+     val foodId: String,
+     val foodName: String,
+     val imagePath: String,
+     val unitPriceVnd: Long,
+     val quantity: Int,
++    val note: String = "",
++    val id: Long = 0L,
++    val owner: CartOwner = CartOwner.Guest,
++    val createdAt: Long = 0L,
++    val updatedAt: Long = 0L,
+ ) {
++    /**
++     * Exact integer line total (`unitPriceVnd * quantity`) in VNĐ. Throws [ArithmeticException] on
++     * `Long` multiplication overflow so callers never silently wrap to negative amounts.
++     */
+     val lineTotalVnd: Long
+-        get() = unitPriceVnd * quantity.toLong()
++        get() = CartRules.multiplyExactLineTotalVnd(unitPriceVnd, quantity)
+ }
+
+diff --git "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\gradle\\libs.versions.toml" "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\gradle\\libs.versions.toml"
+index 2244f0b..add8986 100644
+--- "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\gradle\\libs.versions.toml"
++++ "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\gradle\\libs.versions.toml"
+@@ -51,6 +51,7 @@ hilt-compiler = { group = "com.google.dagger", name = "hilt-compiler", version.r
+ androidx-hilt-lifecycle-viewmodel-compose = { group = "androidx.hilt", name = "hilt-lifecycle-viewmodel-compose", version.ref = "hiltLifecycleViewmodelCompose" }
+ androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
+ androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
++androidx-room-testing = { group = "androidx.room", name = "room-testing", version.ref = "room" }
+ kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "kotlinxCoroutines" }
+ mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
+ 
+
+diff --git "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\scripts\\firebase\\harness-lifecycle.mjs" "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\scripts\\firebase\\harness-lifecycle.mjs"
+index 75cad45..8a44327 100644
+--- "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\scripts\\firebase\\harness-lifecycle.mjs"
++++ "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\scripts\\firebase\\harness-lifecycle.mjs"
+@@ -52,18 +52,32 @@ export async function allocateDistinctLoopbackPorts(count = 3) {
+   }
+ }
+ 
++const DEFAULT_OS_COMMAND_TIMEOUT_MS = 5000;
++
++function sanitizePositiveTimeoutMs(timeoutMs, fallbackMs = DEFAULT_OS_COMMAND_TIMEOUT_MS) {
++  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
++    return Math.max(1, Math.floor(timeoutMs));
++  }
++  return Math.max(1, Math.floor(fallbackMs));
++}
++
+ /**
+  * Verifies whether `childPid` equals `ancestorPid` or is a descendant of `ancestorPid`
+  * in the OS process tree. Used to prove that the RTDB Emulator PID reported by the
+  * Emulator Hub actually belongs to the child process spawned by this harness.
+  */
+-export async function isProcessDescendantOf(childPid, ancestorPid) {
++export async function isProcessDescendantOf(
++  childPid,
++  ancestorPid,
++  { platform = process.platform, spawnSyncImpl = spawnSync, timeoutMs = DEFAULT_OS_COMMAND_TIMEOUT_MS } = {}
++) {
+   if (!Number.isInteger(childPid) || !Number.isInteger(ancestorPid) || childPid <= 0 || ancestorPid <= 0) {
+     return false;
+   }
+   if (childPid === ancestorPid) return true;
++  const effectiveTimeoutMs = sanitizePositiveTimeoutMs(timeoutMs);
+ 
+-  if (process.platform === "win32") {
++  if (platform === "win32") {
+     const psScript = `
+       $map = @{}
+       Get-CimInstance Win32_Process | ForEach-Object { $map[[int]$_.ProcessId] = [int]$_.ParentProcessId }
+@@ -75,19 +89,29 @@ export async function isProcessDescendantOf(childPid, ancestorPid) {
+       }
+       Write-Output 'FALSE'
+     `;
+-    const res = spawnSync("powershell", ["-NoProfile", "-Command", psScript], { encoding: "utf8" });
+-    return res.status === 0 && res.stdout.trim() === "TRUE";
++    const res = spawnSyncImpl("powershell", ["-NoProfile", "-Command", psScript], {
++      encoding: "utf8",
++      timeout: effectiveTimeoutMs,
++      killSignal: "SIGKILL",
++    });
++    return Boolean(
++      res && !res.error && !res.signal && res.status === 0 && String(res.stdout || "").trim() === "TRUE"
++    );
+   }
+ 
+-  // POSIX fallback
++  // POSIX ancestry traversal via `ps -o ppid= -p <pid>`
+   let cur = childPid;
+   const seen = new Set();
+   while (cur > 0 && !seen.has(cur)) {
+     if (cur === ancestorPid) return true;
+     seen.add(cur);
+-    const res = spawnSync("ps", ["-o", "ppid=", "-p", String(cur)], { encoding: "utf8" });
+-    if (res.status !== 0) break;
+-    const parent = Number.parseInt(res.stdout.trim(), 10);
++    const res = spawnSyncImpl("ps", ["-o", "ppid=", "-p", String(cur)], {
++      encoding: "utf8",
++      timeout: effectiveTimeoutMs,
++      killSignal: "SIGKILL",
++    });
++    if (!res || res.error || res.signal || res.status !== 0) break;
++    const parent = Number.parseInt(String(res.stdout || "").trim(), 10);
+     if (!Number.isInteger(parent) || parent <= 0) break;
+     cur = parent;
+   }
+@@ -151,21 +175,34 @@ function parseWindowsProcessIdentityOutput(expectedPid, stdout, stderr) {
+       stderr: redactSensitiveText(trimmedErr),
+     };
+   }
+-  if (
+-    !parsed ||
+-    typeof parsed !== "object" ||
+-    !Number.isInteger(parsed.pid) ||
+-    parsed.pid !== expectedPid ||
+-    typeof parsed.name !== "string" ||
+-    parsed.name.trim().length === 0 ||
+-    typeof parsed.creationDate !== "string" ||
+-    parsed.creationDate.trim().length === 0 ||
+-    typeof parsed.commandLine !== "string"
+-  ) {
++  const missingFields = [];
++  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
++    return {
++      state: "unknown",
++      pid: expectedPid,
++      reason: "corrupted_query_output",
++      stdout: redactSensitiveText(trimmed),
++      stderr: redactSensitiveText(trimmedErr),
++    };
++  }
++  if (!Number.isInteger(parsed.pid) || parsed.pid !== expectedPid) {
++    missingFields.push("pid");
++  }
++  if (typeof parsed.name !== "string" || parsed.name.trim().length === 0) {
++    missingFields.push("name");
++  }
++  if (typeof parsed.creationDate !== "string" || parsed.creationDate.trim().length === 0) {
++    missingFields.push("creationDate");
++  }
++  if (typeof parsed.commandLine !== "string" || parsed.commandLine.trim().length === 0) {
++    missingFields.push("commandLine");
++  }
++  if (missingFields.length > 0) {
+     return {
+       state: "unknown",
+       pid: expectedPid,
+       reason: "missing_identity_fields",
++      missingFields,
+       stdout: redactSensitiveText(trimmed),
+       stderr: redactSensitiveText(trimmedErr),
+     };
+@@ -175,9 +212,9 @@ function parseWindowsProcessIdentityOutput(expectedPid, stdout, stderr) {
+     identity: {
+       pid: parsed.pid,
+       parentPid: Number.isInteger(parsed.parentPid) ? parsed.parentPid : null,
+-      name: parsed.name,
+-      creationDate: parsed.creationDate,
+-      commandLine: parsed.commandLine,
++      name: parsed.name.trim(),
++      creationDate: parsed.creationDate.trim(),
++      commandLine: parsed.commandLine.trim(),
+     },
+   };
+ }
+@@ -200,14 +237,24 @@ function parsePosixProcessIdentityOutput(expectedPid, stdout, stderr) {
+       stderr: redactSensitiveText(trimmedErr),
+     };
+   }
++  const creationDate = match[3].trim();
++  const commandLine = match[4].trim();
++  if (!creationDate || !commandLine) {
++    return {
++      state: "unknown",
++      pid: expectedPid,
++      reason: "missing_identity_fields",
++      stdout: redactSensitiveText(line),
++      stderr: redactSensitiveText(trimmedErr),
++    };
++  }
+   return {
+     state: "alive",
+     identity: {
+       pid: expectedPid,
+       parentPid: Number.parseInt(match[2], 10),
+-      creationDate: match[3],
+-      commandLine: match[4],
+-      rawLine: line,
++      creationDate,
++      commandLine,
+     },
+   };
+ }
+@@ -221,11 +268,12 @@ function parsePosixProcessIdentityOutput(expectedPid, stdout, stderr) {
+  */
+ export function queryProcessIdentity(
+   pid,
+-  { platform = process.platform, spawnSyncImpl = spawnSync, timeoutMs = 5000 } = {}
++  { platform = process.platform, spawnSyncImpl = spawnSync, timeoutMs = DEFAULT_OS_COMMAND_TIMEOUT_MS } = {}
+ ) {
+   if (!Number.isInteger(pid) || pid <= 0) {
+     return { state: "unknown", pid, reason: "invalid_pid" };
+   }
++  const effectiveTimeoutMs = sanitizePositiveTimeoutMs(timeoutMs);
+ 
+   if (platform === "win32") {
+     const psScript = `
+@@ -239,9 +287,9 @@ export function queryProcessIdentity(
+         [pscustomobject]@{
+           pid = [int]$p.ProcessId
+           parentPid = if ($null -ne $p.ParentProcessId) { [int]$p.ParentProcessId } else { $null }
+-          name = [string]$p.Name
+-          creationDate = if ($null -ne $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') } else { '' }
+-          commandLine = if ($null -ne $p.CommandLine) { [string]$p.CommandLine } else { '' }
++          name = if ($null -ne $p.Name) { [string]$p.Name } else { $null }
++          creationDate = if ($null -ne $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') } else { $null }
++          commandLine = if ($null -ne $p.CommandLine) { [string]$p.CommandLine } else { $null }
+         } | ConvertTo-Json -Compress
+         exit 0
+       } catch {
+@@ -251,7 +299,8 @@ export function queryProcessIdentity(
+     `;
+     const res = spawnSyncImpl("powershell", ["-NoProfile", "-Command", psScript], {
+       encoding: "utf8",
+-      timeout: timeoutMs,
++      timeout: effectiveTimeoutMs,
++      killSignal: "SIGKILL",
+     });
+     if (!res || typeof res !== "object") {
+       return { state: "unknown", pid, reason: "invalid_query_result" };
+@@ -259,11 +308,12 @@ export function queryProcessIdentity(
+     const stdout = typeof res.stdout === "string" ? res.stdout.trim() : "";
+     const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
+     if (res.error) {
++      const errorCode = res.error?.code ?? null;
+       return {
+         state: "unknown",
+         pid,
+-        reason: "query_exec_error",
+-        errorCode: res.error?.code ?? null,
++        reason: errorCode === "ETIMEDOUT" ? "query_timeout" : "query_exec_error",
++        errorCode,
+         errorMessage: redactSensitiveText(res.error?.message || String(res.error)),
+         status: res.status ?? null,
+         signal: res.signal ?? null,
+@@ -297,7 +347,8 @@ export function queryProcessIdentity(
+ 
+   const res = spawnSyncImpl("ps", ["-p", String(pid), "-o", "pid=,ppid=,lstart=,args="], {
+     encoding: "utf8",
+-    timeout: timeoutMs,
++    timeout: effectiveTimeoutMs,
++    killSignal: "SIGKILL",
+   });
+   if (!res || typeof res !== "object") {
+     return { state: "unknown", pid, reason: "invalid_query_result" };
+@@ -305,11 +356,12 @@ export function queryProcessIdentity(
+   const stdout = typeof res.stdout === "string" ? res.stdout.trim() : "";
+   const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
+   if (res.error) {
++    const errorCode = res.error?.code ?? null;
+     return {
+       state: "unknown",
+       pid,
+-      reason: "query_exec_error",
+-      errorCode: res.error?.code ?? null,
++      reason: errorCode === "ETIMEDOUT" ? "query_timeout" : "query_exec_error",
++      errorCode,
+       errorMessage: redactSensitiveText(res.error?.message || String(res.error)),
+       status: res.status ?? null,
+       signal: res.signal ?? null,
+@@ -344,8 +396,11 @@ export function queryProcessIdentity(
+   return parsePosixProcessIdentityOutput(pid, stdout, stderr);
+ }
+ 
+-export function captureProcessIdentity(pid, { platform = process.platform, spawnSyncImpl = spawnSync } = {}) {
+-  const result = queryProcessIdentity(pid, { platform, spawnSyncImpl });
++export function captureProcessIdentity(
++  pid,
++  { platform = process.platform, spawnSyncImpl = spawnSync, timeoutMs = DEFAULT_OS_COMMAND_TIMEOUT_MS } = {}
++) {
++  const result = queryProcessIdentity(pid, { platform, spawnSyncImpl, timeoutMs });
+   if (result.state === "alive") return result.identity;
+   if (result.state === "not_found") return null;
+   throw new ImportError(
+@@ -360,41 +415,43 @@ export function captureProcessIdentity(pid, { platform = process.platform, spawn
+   );
+ }
+ 
+-export function isProcessIdentityMatch(currentIdentity, expectedIdentity) {
+-  if (!currentIdentity || !expectedIdentity) return false;
+-  if (currentIdentity.pid !== expectedIdentity.pid) return false;
+-  if (expectedIdentity.rawLine !== undefined && currentIdentity.rawLine !== undefined) {
+-    if (typeof expectedIdentity.rawLine !== "string" || !expectedIdentity.rawLine.trim()) return false;
+-    return currentIdentity.rawLine === expectedIdentity.rawLine;
+-  }
+-  if (
+-    typeof expectedIdentity.creationDate !== "string" ||
+-    !expectedIdentity.creationDate.trim() ||
+-    currentIdentity.creationDate !== expectedIdentity.creationDate
+-  ) {
++function hasRequiredIdentityFields(identity, { requireName = false } = {}) {
++  if (!identity || typeof identity !== "object") return false;
++  if (!Number.isInteger(identity.pid) || identity.pid <= 0) return false;
++  if (typeof identity.creationDate !== "string" || identity.creationDate.trim().length === 0) {
+     return false;
+   }
+-  if (expectedIdentity.name !== undefined) {
+-    if (
+-      typeof expectedIdentity.name !== "string" ||
+-      !expectedIdentity.name.trim() ||
+-      currentIdentity.name !== expectedIdentity.name
+-    ) {
+-      return false;
+-    }
++  if (typeof identity.commandLine !== "string" || identity.commandLine.trim().length === 0) {
++    return false;
+   }
+-  if (expectedIdentity.commandLine && currentIdentity.commandLine !== expectedIdentity.commandLine) {
++  if (requireName && (typeof identity.name !== "string" || identity.name.trim().length === 0)) {
+     return false;
+   }
+   return true;
+ }
+ 
++/**
++ * Compares stable process identity fields (`pid`, `creationDate`, `commandLine`, and `name`
++ * when present). Intentionally ignores mutable `parentPid` so reparented POSIX children
++ * (e.g. `ppid -> 1` after parent exits) are still recognized as owned processes during cleanup.
++ */
++export function isProcessIdentityMatch(currentIdentity, expectedIdentity) {
++  const requireName = expectedIdentity?.name !== undefined;
++  if (!hasRequiredIdentityFields(expectedIdentity, { requireName })) return false;
++  if (!hasRequiredIdentityFields(currentIdentity, { requireName })) return false;
++  if (currentIdentity.pid !== expectedIdentity.pid) return false;
++  if (currentIdentity.creationDate.trim() !== expectedIdentity.creationDate.trim()) return false;
++  if (currentIdentity.commandLine.trim() !== expectedIdentity.commandLine.trim()) return false;
++  if (requireName && currentIdentity.name.trim() !== expectedIdentity.name.trim()) return false;
++  return true;
++}
++
+ /**
+  * Classifies an owned PID against its immutable startup baseline identity into one of four states:
+  *  - `"alive_owned"`: running and matches baseline identity
+  *  - `"exited_confirmed"`: OS query proved PID no longer exists
+- *  - `"reused_foreign"`: PID exists but belongs to a different process (must NOT be killed)
+- *  - `"unknown"`: baseline missing or OS query failed/corrupted (must NOT assume exited or kill blindly)
++ *  - `"reused_foreign"`: PID exists with complete identity fields that belong to a different process (must NOT be killed)
++ *  - `"unknown"`: baseline missing/incomplete or OS query failed/corrupted/missing required fields (must NOT assume exited or kill blindly)
+  */
+ export function verifyOwnedProcessState(
+   pid,
+@@ -403,15 +460,17 @@ export function verifyOwnedProcessState(
+     platform = process.platform,
+     spawnSyncImpl = spawnSync,
+     queryProcessIdentityImpl = queryProcessIdentity,
++    timeoutMs = DEFAULT_OS_COMMAND_TIMEOUT_MS,
+   } = {}
+ ) {
+   if (!Number.isInteger(pid) || pid <= 0) {
+     return { status: "unknown", reason: "invalid_pid", query: null };
+   }
+-  if (!expectedIdentity || typeof expectedIdentity !== "object") {
++  const requireName = expectedIdentity?.name !== undefined;
++  if (!hasRequiredIdentityFields(expectedIdentity, { requireName })) {
+     return { status: "unknown", reason: "missing_baseline_identity", query: null };
+   }
+-  const query = queryProcessIdentityImpl(pid, { platform, spawnSyncImpl });
++  const query = queryProcessIdentityImpl(pid, { platform, spawnSyncImpl, timeoutMs });
+   if (!query || typeof query !== "object") {
+     return { status: "unknown", reason: "invalid_query_result", query: null };
+   }
+@@ -419,6 +478,13 @@ export function verifyOwnedProcessState(
+     return { status: "exited_confirmed", query };
+   }
+   if (query.state === "alive") {
++    if (!hasRequiredIdentityFields(query.identity, { requireName })) {
++      return {
++        status: "unknown",
++        reason: "missing_identity_fields",
++        query,
++      };
++    }
+     if (isProcessIdentityMatch(query.identity, expectedIdentity)) {
+       return { status: "alive_owned", identity: query.identity, query };
+     }
+@@ -440,11 +506,16 @@ export function verifyOwnedProcessState(
+ export function isOwnedProcessAlive(
+   pid,
+   expectedIdentity = null,
+-  { platform = process.platform, spawnSyncImpl = spawnSync, processKillImpl = process.kill } = {}
++  {
++    platform = process.platform,
++    spawnSyncImpl = spawnSync,
++    processKillImpl = process.kill,
++    timeoutMs = DEFAULT_OS_COMMAND_TIMEOUT_MS,
++  } = {}
+ ) {
+   if (!Number.isInteger(pid) || pid <= 0) return false;
+   if (expectedIdentity) {
+-    const check = verifyOwnedProcessState(pid, expectedIdentity, { platform, spawnSyncImpl });
++    const check = verifyOwnedProcessState(pid, expectedIdentity, { platform, spawnSyncImpl, timeoutMs });
+     if (check.status === "alive_owned") return true;
+     if (check.status === "exited_confirmed" || check.status === "reused_foreign") return false;
+     throw new ImportError(
+@@ -459,7 +530,7 @@ export function isOwnedProcessAlive(
+     );
+   }
+   if (platform === "win32") {
+-    const query = queryProcessIdentity(pid, { platform, spawnSyncImpl });
++    const query = queryProcessIdentity(pid, { platform, spawnSyncImpl, timeoutMs });
+     if (query.state === "alive") return true;
+     if (query.state === "not_found") return false;
+     throw new ImportError(
+@@ -503,12 +574,49 @@ export function killProcessTree(pid, procOrOptions = {}, maybeOptions = undefine
+     spawnSyncImpl = spawnSync,
+     processKillImpl = process.kill,
+     isProcessAliveImpl = null,
++    queryProcessIdentityImpl = queryProcessIdentity,
+     childExited = false,
+     expectedIdentity = null,
+     ownerContext = null,
++    timeoutMs = DEFAULT_OS_COMMAND_TIMEOUT_MS,
++    deadlineMs = null,
++    nowImpl = Date.now,
+   } = normalizeKillProcessTreeArgs(procOrOptions, maybeOptions);
+   const stage = ownerContext?.stage || "harness_cleanup_kill";
+-  const safeOwnerContext = ownerContext ? { ...ownerContext, stage } : { stage };
++  const { cleanupStartedAt: ownerCleanupStartedAt, ...publicOwnerContext } = ownerContext || {};
++  const safeOwnerContext = ownerContext ? { ...publicOwnerContext, stage } : { stage };
++  const startedAt = ownerCleanupStartedAt ?? nowImpl();
++  const configuredBudgetMs =
++    typeof ownerContext?.cleanupTimeoutMs === "number" && Number.isFinite(ownerContext.cleanupTimeoutMs)
++      ? ownerContext.cleanupTimeoutMs
++      : sanitizePositiveTimeoutMs(timeoutMs);
++  const effectiveDeadlineMs =
++    typeof deadlineMs === "number" && Number.isFinite(deadlineMs)
++      ? deadlineMs
++      : nowImpl() + sanitizePositiveTimeoutMs(timeoutMs);
++
++  const buildKillTimeoutError = (stageName = stage, extraDetails = {}) => {
++    const elapsedMs = Math.max(0, nowImpl() - startedAt);
++    const remainingMs = Math.max(0, effectiveDeadlineMs - nowImpl());
++    const targetRole = safeOwnerContext.targetRole || "process";
++    return new ImportError(
++      "HARNESS_CLEANUP_TIMEOUT_ERROR",
++      `Cleanup timed out while terminating ${targetRole} PID ${pid} at stage=${stageName} (elapsed=${elapsedMs}ms, budget=${configuredBudgetMs}ms).`,
++      {
++        pid,
++        platform,
++        targetRole,
++        targetPid: safeOwnerContext.targetPid ?? pid,
++        cleanupTimeoutMs: configuredBudgetMs,
++        elapsedMs,
++        remainingMs,
++        childExited,
++        ...safeOwnerContext,
++        stage: stageName,
++        ...extraDetails,
++      }
++    );
++  };
+ 
+   if (!Number.isInteger(pid) || pid <= 0) {
+     throw new ImportError("HARNESS_CLEANUP_ERROR", `Refusing to terminate invalid PID "${pid}".`, {
+@@ -518,10 +626,18 @@ export function killProcessTree(pid, procOrOptions = {}, maybeOptions = undefine
+     });
+   }
+ 
++  const remainingBeforeKill = effectiveDeadlineMs - nowImpl();
++  if (remainingBeforeKill <= 0) {
++    throw buildKillTimeoutError(stage, { remainingMs: 0 });
++  }
++  const killCommandTimeoutMs = Math.max(1, Math.floor(remainingBeforeKill));
++
+   if (platform === "win32") {
+     const res = spawnSyncImpl("taskkill", ["/PID", String(pid), "/T", "/F"], {
+       encoding: "utf8",
+       stdio: ["ignore", "pipe", "pipe"],
++      timeout: killCommandTimeoutMs,
++      killSignal: "SIGKILL",
+     });
+     if (!res || typeof res !== "object") {
+       throw new ImportError(
+@@ -538,6 +654,16 @@ export function killProcessTree(pid, procOrOptions = {}, maybeOptions = undefine
+     if (res.error) {
+       const errorCode = res.error?.code ?? null;
+       const errorMessage = redactSensitiveText(res.error?.message || String(res.error));
++      if (errorCode === "ETIMEDOUT") {
++        throw buildKillTimeoutError(stage, {
++          errorCode,
++          errorMessage,
++          status: res.status ?? null,
++          signal: res.signal ?? null,
++          stdout,
++          stderr,
++        });
++      }
+       throw new ImportError(
+         "HARNESS_CLEANUP_ERROR",
+         `Failed to execute taskkill for PID ${pid}: ${errorCode ? `${errorCode} - ` : ""}${errorMessage}`,
+@@ -557,6 +683,14 @@ export function killProcessTree(pid, procOrOptions = {}, maybeOptions = undefine
+     }
+ 
+     if (res.signal) {
++      if (nowImpl() >= effectiveDeadlineMs) {
++        throw buildKillTimeoutError(stage, {
++          status: res.status ?? null,
++          signal: res.signal,
++          stdout,
++          stderr,
++        });
++      }
+       throw new ImportError(
+         "HARNESS_CLEANUP_ERROR",
+         `taskkill for PID ${pid} was terminated by signal ${res.signal}.`,
+@@ -576,34 +710,73 @@ export function killProcessTree(pid, procOrOptions = {}, maybeOptions = undefine
+     if (res.status !== 0) {
+       const hasAccessDenied = /access\s+is\s+denied|EACCES|EPERM/i.test(combinedOutput);
+       const isNotFoundMessage = /not\s+found|no\s+running\s+instance/i.test(combinedOutput);
++      const remainingForProbe = effectiveDeadlineMs - nowImpl();
++      if (remainingForProbe <= 0) {
++        throw buildKillTimeoutError("harness_cleanup_kill_probe", {
++          status: res.status,
++          stdout,
++          stderr,
++          remainingMs: 0,
++        });
++      }
++      const probeTimeoutMs = Math.max(1, Math.floor(remainingForProbe));
+       let stillAlive = null;
+       let probeFailure = null;
++      let probeTimedOut = false;
+       if (typeof isProcessAliveImpl === "function") {
+         try {
+-          stillAlive = Boolean(isProcessAliveImpl(pid));
++          stillAlive = Boolean(isProcessAliveImpl(pid, { timeoutMs: probeTimeoutMs }));
+         } catch (probeErr) {
+           probeFailure = redactSensitiveText(probeErr?.message || String(probeErr));
++          if (probeErr?.code === "ETIMEDOUT" || probeErr?.code === "HARNESS_CLEANUP_TIMEOUT_ERROR") {
++            probeTimedOut = true;
++          }
+         }
+       } else if (expectedIdentity) {
+-        const verifyRes = verifyOwnedProcessState(pid, expectedIdentity, { platform, spawnSyncImpl });
++        const verifyRes = verifyOwnedProcessState(pid, expectedIdentity, {
++          platform,
++          spawnSyncImpl,
++          queryProcessIdentityImpl,
++          timeoutMs: probeTimeoutMs,
++        });
+         if (verifyRes.status === "alive_owned") {
+           stillAlive = true;
+         } else if (verifyRes.status === "exited_confirmed" || verifyRes.status === "reused_foreign") {
+           stillAlive = false;
+         } else {
+           probeFailure = sanitizeQueryDiagnostic(verifyRes.query) || { reason: verifyRes.reason };
++          if (verifyRes.query?.errorCode === "ETIMEDOUT" || verifyRes.reason === "query_timeout") {
++            probeTimedOut = true;
++          }
+         }
+       } else {
+-        const queryRes = queryProcessIdentity(pid, { platform, spawnSyncImpl });
++        const queryRes = queryProcessIdentityImpl(pid, {
++          platform,
++          spawnSyncImpl,
++          timeoutMs: probeTimeoutMs,
++        });
+         if (queryRes.state === "alive") {
+           stillAlive = true;
+         } else if (queryRes.state === "not_found") {
+           stillAlive = false;
+         } else {
+           probeFailure = sanitizeQueryDiagnostic(queryRes);
++          if (queryRes.errorCode === "ETIMEDOUT" || queryRes.reason === "query_timeout") {
++            probeTimedOut = true;
++          }
+         }
+       }
+ 
++      if (probeTimedOut || nowImpl() >= effectiveDeadlineMs) {
++        throw buildKillTimeoutError("harness_cleanup_kill_probe", {
++          status: res.status,
++          stillAlive,
++          probeFailure,
++          stdout,
++          stderr,
++        });
++      }
++
+       const confirmedAlreadyExited =
+         !hasAccessDenied &&
+         res.status === 128 &&
+@@ -640,6 +813,15 @@ export function killProcessTree(pid, procOrOptions = {}, maybeOptions = undefine
+       );
+     }
+ 
++    if (nowImpl() >= effectiveDeadlineMs) {
++      throw buildKillTimeoutError(stage, {
++        status: 0,
++        stdout,
++        stderr,
++        lateStatusZero: true,
++      });
++    }
++
+     return {
+       terminated: true,
+       alreadyExited: false,
+@@ -652,6 +834,13 @@ export function killProcessTree(pid, procOrOptions = {}, maybeOptions = undefine
+ 
+   try {
+     processKillImpl(pid, "SIGTERM");
++    if (nowImpl() >= effectiveDeadlineMs) {
++      throw buildKillTimeoutError(stage, {
++        status: 0,
++        signal: "SIGTERM",
++        lateStatusZero: true,
++      });
++    }
+     return {
+       terminated: true,
+       alreadyExited: false,
+@@ -659,7 +848,18 @@ export function killProcessTree(pid, procOrOptions = {}, maybeOptions = undefine
+       signal: "SIGTERM",
+     };
+   } catch (err) {
++    if (err instanceof ImportError && err.code === "HARNESS_CLEANUP_TIMEOUT_ERROR") {
++      throw err;
++    }
+     if (err?.code === "ESRCH") {
++      if (nowImpl() >= effectiveDeadlineMs) {
++        throw buildKillTimeoutError(stage, {
++          status: 0,
++          signal: "SIGTERM",
++          alreadyExited: true,
++          lateStatusZero: true,
++        });
++      }
+       return {
+         terminated: true,
+         alreadyExited: true,
+@@ -766,10 +966,16 @@ async function queryHubOwnership(
+   return { ready: true, dbPid, hubJson };
+ }
+ 
+-function defaultSpawnEmulator(tmpDir, tmpFirebaseConfigPath, projectId) {
+-  const emuCmd = process.platform === "win32" ? "cmd.exe" : "firebase";
++function defaultSpawnEmulator(
++  tmpDir,
++  tmpFirebaseConfigPath,
++  projectId,
++  _ports = null,
++  { platform = process.platform } = {}
++) {
++  const emuCmd = platform === "win32" ? "cmd.exe" : "firebase";
+   const emuArgs =
+-    process.platform === "win32"
++    platform === "win32"
+       ? [
+           "/c",
+           "firebase.cmd",
+@@ -941,13 +1147,20 @@ export async function startOwnedIsolatedEmulator({
+   pollIntervalMs = 300,
+   cleanupTimeoutMs = 5000,
+   cleanupPollIntervalMs = 50,
++  platform = process.platform,
++  nowImpl = Date.now,
++  sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
+   processAdapter = null,
+   spawnImpl = null,
+   killProcessTreeImpl = null,
+-  checkPidDescendantImpl = isProcessDescendantOf,
++  checkPidDescendantImpl = null,
+   queryProcessIdentityImpl = queryProcessIdentity,
+   fetchImpl = globalThis.fetch,
+ } = {}) {
++  const activeCheckPidDescendant =
++    typeof checkPidDescendantImpl === "function"
++      ? checkPidDescendantImpl
++      : (childPid, ancestorPid) => isProcessDescendantOf(childPid, ancestorPid, { platform });
+   const {
+     spawn: activeSpawn,
+     killProcessTree: activeKillProcessTree,
+@@ -994,7 +1207,15 @@ export async function startOwnedIsolatedEmulator({
+ 
+     let emuProc;
+     try {
+-      emuProc = activeSpawn(tmpDir, tmpFirebaseConfigPath, projectId, { dbPort, hubPort, loggingPort });
++      emuProc = isDefaultAdapter
++        ? activeSpawn(
++            tmpDir,
++            tmpFirebaseConfigPath,
++            projectId,
++            { dbPort, hubPort, loggingPort },
++            { platform }
++          )
++        : activeSpawn(tmpDir, tmpFirebaseConfigPath, projectId, { dbPort, hubPort, loggingPort });
+     } catch (err) {
+       fs.rmSync(tmpDir, { recursive: true, force: true });
+       throw new ImportError(
+@@ -1023,7 +1244,7 @@ export async function startOwnedIsolatedEmulator({
+     let activeStopPromise = null;
+ 
+     if (isDefaultAdapter && Number.isInteger(emuProc?.pid) && emuProc.pid > 0) {
+-      const initialOwnerQuery = queryProcessIdentityImpl(emuProc.pid);
++      const initialOwnerQuery = queryProcessIdentityImpl(emuProc.pid, { platform });
+       if (initialOwnerQuery?.state === "alive") {
+         ownerIdentity = Object.freeze({ ...initialOwnerQuery.identity });
+       } else if (initialOwnerQuery?.state === "not_found") {
+@@ -1067,17 +1288,117 @@ export async function startOwnedIsolatedEmulator({
+ 
+       activeStopPromise = (async () => {
+         const ownerPid = emuProc?.pid ?? null;
++        const cleanupStartedAt = nowImpl();
++        const effectiveCleanupTimeoutMs = sanitizePositiveTimeoutMs(cleanupTimeoutMs, 5000);
++        const cleanupDeadline = cleanupStartedAt + effectiveCleanupTimeoutMs;
+         const cleanupMeta = {
+           ownerPid,
+           dbPid: verifiedDbPid,
+           dbPort,
+           hubPort,
+           tmpDir,
++          cleanupTimeoutMs: effectiveCleanupTimeoutMs,
++          cleanupStartedAt,
++        };
++        const publicCleanupMeta = {
++          ownerPid,
++          dbPid: verifiedDbPid,
++          dbPort,
++          hubPort,
++          tmpDir,
++          cleanupTimeoutMs: effectiveCleanupTimeoutMs,
++        };
++
++        const computeRemainingMs = () => cleanupDeadline - nowImpl();
++
++        const buildTimeoutError = ({
++          stage,
++          targetRole,
++          targetPid,
++          remainingPids,
++          queryFailure = null,
++          extra = {},
++        }) => {
++          const elapsedMs = Math.max(0, nowImpl() - cleanupStartedAt);
++          const remainingMs = Math.max(0, cleanupDeadline - nowImpl());
++          const pidListText =
++            Array.isArray(remainingPids) && remainingPids.length > 0
++              ? remainingPids.join(", ")
++              : String(targetPid ?? ownerPid ?? "unknown");
++          return new ImportError(
++            "HARNESS_CLEANUP_TIMEOUT_ERROR",
++            `Cleanup timed out for ${targetRole} PID(s) [${pidListText}] on dbPort=${dbPort}/hubPort=${hubPort} at stage=${stage} (elapsed=${elapsedMs}ms, budget=${effectiveCleanupTimeoutMs}ms). Preserving tmpDir (${tmpDir}) for safe retry.`,
++            {
++              stage,
++              targetRole,
++              targetPid: targetPid ?? null,
++              ...publicCleanupMeta,
++              remainingPids: Array.isArray(remainingPids) ? [...remainingPids] : [],
++              elapsedMs,
++              remainingMs,
++              ...(queryFailure ? { queryFailure: sanitizeQueryDiagnostic(queryFailure) } : {}),
++              ...extra,
++            }
++          );
++        };
++
++        const isQueryTimeout = (checkOrQuery) => {
++          const q = checkOrQuery?.query ?? checkOrQuery;
++          return (
++            q?.errorCode === "ETIMEDOUT" ||
++            q?.reason === "query_timeout" ||
++            checkOrQuery?.reason === "query_timeout"
++          );
+         };
+ 
+         if (isDefaultAdapter) {
+           let ownerConfirmedGone = Boolean(exited || ownerStartupExitedConfirmed || !ownerPid);
+           let ownerKilledThisAttempt = false;
++          const hasDistinctDbPid = Boolean(verifiedDbPid && verifiedDbPid !== ownerPid);
++          let dbConfirmedGone = !hasDistinctDbPid;
++          let dbKilledThisAttempt = false;
++
++          const currentRemainingPids = () => {
++            const list = [];
++            if (!ownerConfirmedGone && ownerPid) list.push(ownerPid);
++            if (!dbConfirmedGone && verifiedDbPid && !list.includes(verifiedDbPid)) {
++              list.push(verifiedDbPid);
++            }
++            return list;
++          };
++
++          const requireStepBudgetMs = ({ stage, targetRole, targetPid }) => {
++            const rem = computeRemainingMs();
++            if (rem <= 0) {
++              throw buildTimeoutError({
++                stage,
++                targetRole,
++                targetPid,
++                remainingPids: currentRemainingPids(),
++              });
++            }
++            return Math.max(1, Math.floor(rem));
++          };
++
++          const assertWithinDeadline = ({
++            stage,
++            targetRole,
++            targetPid,
++            allowExactEnd = false,
++            queryFailure = null,
++          }) => {
++            const now = nowImpl();
++            const expired = allowExactEnd ? now > cleanupDeadline : now >= cleanupDeadline;
++            if (expired) {
++              throw buildTimeoutError({
++                stage,
++                targetRole,
++                targetPid,
++                remainingPids: currentRemainingPids(),
++                queryFailure,
++              });
++            }
++          };
+ 
+           // 1. Pre-kill identity verification on root owner PID BEFORE every termination attempt
+           //    (never rely solely on `exited`, numeric PID, process name, or port; never replace baseline identity).
+@@ -1090,19 +1411,47 @@ export async function startOwnedIsolatedEmulator({
+                   stage: "harness_cleanup_precheck",
+                   targetRole: "owner",
+                   targetPid: ownerPid,
+-                  ...cleanupMeta,
++                  ...publicCleanupMeta,
+                   queryFailure: sanitizeQueryDiagnostic(ownerStartupQueryFailure),
+                 }
+               );
+             }
+ 
++            const ownerPreBudgetMs = requireStepBudgetMs({
++              stage: "harness_cleanup_precheck",
++              targetRole: "owner",
++              targetPid: ownerPid,
++            });
+             const ownerPreCheck = verifyOwnedProcessState(ownerPid, ownerIdentity, {
++              platform,
+               queryProcessIdentityImpl,
++              timeoutMs: ownerPreBudgetMs,
+             });
++            if (
++              ownerPreCheck.status === "unknown" &&
++              (isQueryTimeout(ownerPreCheck) || computeRemainingMs() <= 0)
++            ) {
++              throw buildTimeoutError({
++                stage: "harness_cleanup_precheck",
++                targetRole: "owner",
++                targetPid: ownerPid,
++                remainingPids: currentRemainingPids(),
++                queryFailure: ownerPreCheck.query,
++              });
++            }
+             if (ownerPreCheck.status === "alive_owned") {
++              requireStepBudgetMs({
++                stage: "harness_cleanup_kill",
++                targetRole: "owner",
++                targetPid: ownerPid,
++              });
+               await activeKillProcessTree(ownerPid, emuProc, {
++                platform,
+                 childExited: exited,
+                 expectedIdentity: ownerIdentity,
++                deadlineMs: cleanupDeadline,
++                nowImpl,
++                queryProcessIdentityImpl,
+                 ownerContext: {
+                   ...cleanupMeta,
+                   stage: "harness_cleanup_kill",
+@@ -1111,12 +1460,23 @@ export async function startOwnedIsolatedEmulator({
+                 },
+               });
+               ownerKilledThisAttempt = true;
++              assertWithinDeadline({
++                stage: "harness_cleanup_kill",
++                targetRole: "owner",
++                targetPid: ownerPid,
++              });
+             } else if (
+               ownerPreCheck.status === "exited_confirmed" ||
+               ownerPreCheck.status === "reused_foreign"
+             ) {
+               // Confirmed exited or PID reassigned to another process -> 0 kill calls to ownerPid.
+               ownerConfirmedGone = true;
++              assertWithinDeadline({
++                stage: "harness_cleanup_precheck",
++                targetRole: "owner",
++                targetPid: ownerPid,
++                allowExactEnd: dbConfirmedGone,
++              });
+             } else {
+               throw new ImportError(
+                 "HARNESS_CLEANUP_ERROR",
+@@ -1125,7 +1485,7 @@ export async function startOwnedIsolatedEmulator({
+                   stage: "harness_cleanup_precheck",
+                   targetRole: "owner",
+                   targetPid: ownerPid,
+-                  ...cleanupMeta,
++                  ...publicCleanupMeta,
+                   queryFailure: sanitizeQueryDiagnostic(ownerPreCheck.query),
+                 }
+               );
+@@ -1134,10 +1494,6 @@ export async function startOwnedIsolatedEmulator({
+ 
+           // 2. Independent pre-kill identity verification on DB child PID whenever it is distinct
+           //    from ownerPid and was not already covered by a tree kill on ownerPid in this attempt.
+-          const hasDistinctDbPid = Boolean(verifiedDbPid && verifiedDbPid !== ownerPid);
+-          let dbConfirmedGone = !hasDistinctDbPid;
+-          let dbKilledThisAttempt = false;
+-
+           if (hasDistinctDbPid && !ownerKilledThisAttempt) {
+             if (!verifiedDbIdentity) {
+               throw new ImportError(
+@@ -1147,18 +1503,46 @@ export async function startOwnedIsolatedEmulator({
+                   stage: "harness_cleanup_precheck",
+                   targetRole: "database",
+                   targetPid: verifiedDbPid,
+-                  ...cleanupMeta,
++                  ...publicCleanupMeta,
+                 }
+               );
+             }
+ 
++            const dbPreBudgetMs = requireStepBudgetMs({
++              stage: "harness_cleanup_precheck",
++              targetRole: "database",
++              targetPid: verifiedDbPid,
++            });
+             const dbPreCheck = verifyOwnedProcessState(verifiedDbPid, verifiedDbIdentity, {
++              platform,
+               queryProcessIdentityImpl,
++              timeoutMs: dbPreBudgetMs,
+             });
++            if (
++              dbPreCheck.status === "unknown" &&
++              (isQueryTimeout(dbPreCheck) || computeRemainingMs() <= 0)
++            ) {
++              throw buildTimeoutError({
++                stage: "harness_cleanup_precheck",
++                targetRole: "database",
++                targetPid: verifiedDbPid,
++                remainingPids: currentRemainingPids(),
++                queryFailure: dbPreCheck.query,
++              });
++            }
+             if (dbPreCheck.status === "alive_owned") {
++              requireStepBudgetMs({
++                stage: "harness_cleanup_kill",
++                targetRole: "database",
++                targetPid: verifiedDbPid,
++              });
+               await activeKillProcessTree(verifiedDbPid, emuProc, {
++                platform,
+                 childExited: false,
+                 expectedIdentity: verifiedDbIdentity,
++                deadlineMs: cleanupDeadline,
++                nowImpl,
++                queryProcessIdentityImpl,
+                 ownerContext: {
+                   ...cleanupMeta,
+                   stage: "harness_cleanup_kill",
+@@ -1167,8 +1551,19 @@ export async function startOwnedIsolatedEmulator({
+                 },
+               });
+               dbKilledThisAttempt = true;
++              assertWithinDeadline({
++                stage: "harness_cleanup_kill",
++                targetRole: "database",
++                targetPid: verifiedDbPid,
++              });
+             } else if (dbPreCheck.status === "exited_confirmed" || dbPreCheck.status === "reused_foreign") {
+               dbConfirmedGone = true;
++              assertWithinDeadline({
++                stage: "harness_cleanup_precheck",
++                targetRole: "database",
++                targetPid: verifiedDbPid,
++                allowExactEnd: ownerConfirmedGone,
++              });
+             } else {
+               throw new ImportError(
+                 "HARNESS_CLEANUP_ERROR",
+@@ -1177,27 +1572,51 @@ export async function startOwnedIsolatedEmulator({
+                   stage: "harness_cleanup_precheck",
+                   targetRole: "database",
+                   targetPid: verifiedDbPid,
+-                  ...cleanupMeta,
++                  ...publicCleanupMeta,
+                   queryFailure: sanitizeQueryDiagnostic(dbPreCheck.query),
+                 }
+               );
+             }
+           }
+ 
+-          // 3. Post-kill verification within bounded cleanupTimeoutMs: distinguish confirmed exit /
+-          //    PID reuse from still-alive (timeout) and from query failure (HARNESS_CLEANUP_ERROR).
+-          const cleanupDeadline = Date.now() + cleanupTimeoutMs;
+-          while ((!ownerConfirmedGone || !dbConfirmedGone) && Date.now() < cleanupDeadline) {
++          // 3. Post-kill verification within the SAME single cleanupDeadline started before step 1:
++          //    distinguish confirmed exit / PID reuse from still-alive (timeout) and query errors.
++          while (!ownerConfirmedGone || !dbConfirmedGone) {
++            if (computeRemainingMs() <= 0) {
++              break;
++            }
+             if (!ownerConfirmedGone) {
+               if (exited) {
+                 ownerConfirmedGone = true;
+               } else {
++                const ownerPostBudgetMs = requireStepBudgetMs({
++                  stage: "harness_cleanup_verify",
++                  targetRole: "owner",
++                  targetPid: ownerPid,
++                });
+                 const ownerPost = verifyOwnedProcessState(ownerPid, ownerIdentity, {
++                  platform,
+                   queryProcessIdentityImpl,
++                  timeoutMs: ownerPostBudgetMs,
+                 });
+                 if (ownerPost.status === "exited_confirmed" || ownerPost.status === "reused_foreign") {
+                   ownerConfirmedGone = true;
++                  assertWithinDeadline({
++                    stage: "harness_cleanup_verify",
++                    targetRole: "owner",
++                    targetPid: ownerPid,
++                    allowExactEnd: dbConfirmedGone,
++                  });
+                 } else if (ownerPost.status === "unknown") {
++                  if (isQueryTimeout(ownerPost) || computeRemainingMs() <= 0) {
++                    throw buildTimeoutError({
++                      stage: "harness_cleanup_verify",
++                      targetRole: "owner",
++                      targetPid: ownerPid,
++                      remainingPids: currentRemainingPids(),
++                      queryFailure: ownerPost.query,
++                    });
++                  }
+                   if (exited) {
+                     ownerConfirmedGone = true;
+                   } else {
+@@ -1208,7 +1627,7 @@ export async function startOwnedIsolatedEmulator({
+                         stage: "harness_cleanup_verify",
+                         targetRole: "owner",
+                         targetPid: ownerPid,
+-                        ...cleanupMeta,
++                        ...publicCleanupMeta,
+                         queryFailure: sanitizeQueryDiagnostic(ownerPost.query),
+                       }
+                     );
+@@ -1226,16 +1645,38 @@ export async function startOwnedIsolatedEmulator({
+                     stage: "harness_cleanup_verify",
+                     targetRole: "database",
+                     targetPid: verifiedDbPid,
+-                    ...cleanupMeta,
++                    ...publicCleanupMeta,
+                   }
+                 );
+               }
++              const dbPostBudgetMs = requireStepBudgetMs({
++                stage: "harness_cleanup_verify",
++                targetRole: "database",
++                targetPid: verifiedDbPid,
++              });
+               const dbPost = verifyOwnedProcessState(verifiedDbPid, verifiedDbIdentity, {
++                platform,
+                 queryProcessIdentityImpl,
++                timeoutMs: dbPostBudgetMs,
+               });
+               if (dbPost.status === "exited_confirmed" || dbPost.status === "reused_foreign") {
+                 dbConfirmedGone = true;
++                assertWithinDeadline({
++                  stage: "harness_cleanup_verify",
++                  targetRole: "database",
++                  targetPid: verifiedDbPid,
++                  allowExactEnd: ownerConfirmedGone,
++                });
+               } else if (dbPost.status === "unknown") {
++                if (isQueryTimeout(dbPost) || computeRemainingMs() <= 0) {
++                  throw buildTimeoutError({
++                    stage: "harness_cleanup_verify",
++                    targetRole: "database",
++                    targetPid: verifiedDbPid,
++                    remainingPids: currentRemainingPids(),
++                    queryFailure: dbPost.query,
++                  });
++                }
+                 throw new ImportError(
+                   "HARNESS_CLEANUP_ERROR",
+                   `Cannot confirm Emulator DB PID ${verifiedDbPid} exited (${dbPost.reason}). Preserving tmpDir (${tmpDir}) for retry.`,
+@@ -1243,15 +1684,25 @@ export async function startOwnedIsolatedEmulator({
+                     stage: "harness_cleanup_verify",
+                     targetRole: "database",
+                     targetPid: verifiedDbPid,
+-                    ...cleanupMeta,
++                    ...publicCleanupMeta,
+                     queryFailure: sanitizeQueryDiagnostic(dbPost.query),
+                   }
+                 );
+               } else if (dbPost.status === "alive_owned" && ownerConfirmedGone && !dbKilledThisAttempt) {
+-                // DB child survived root tree termination; its identity was just re-verified above.
++                // DB child survived root termination (e.g. reparented to ppid=1 on POSIX);
++                // its stable identity was just verified immediately above -> stop DB now.
++                requireStepBudgetMs({
++                  stage: "harness_cleanup_kill",
++                  targetRole: "database",
++                  targetPid: verifiedDbPid,
++                });
+                 await activeKillProcessTree(verifiedDbPid, emuProc, {
++                  platform,
+                   childExited: false,
+                   expectedIdentity: verifiedDbIdentity,
++                  deadlineMs: cleanupDeadline,
++                  nowImpl,
++                  queryProcessIdentityImpl,
+                   ownerContext: {
+                     ...cleanupMeta,
+                     stage: "harness_cleanup_kill",
+@@ -1260,34 +1711,51 @@ export async function startOwnedIsolatedEmulator({
+                   },
+                 });
+                 dbKilledThisAttempt = true;
++                assertWithinDeadline({
++                  stage: "harness_cleanup_kill",
++                  targetRole: "database",
++                  targetPid: verifiedDbPid,
++                });
++                continue;
+               }
+             }
+ 
+             if (ownerConfirmedGone && dbConfirmedGone) {
+               break;
+             }
+-            await new Promise((r) => setTimeout(r, cleanupPollIntervalMs));
++            const remBeforeSleep = computeRemainingMs();
++            if (remBeforeSleep <= 0) {
++              break;
++            }
++            await sleepImpl(Math.min(cleanupPollIntervalMs, remBeforeSleep));
+           }
+ 
+           if (!ownerConfirmedGone || !dbConfirmedGone) {
+-            const remainingPids = [];
+-            if (!ownerConfirmedGone && ownerPid) remainingPids.push(ownerPid);
+-            if (!dbConfirmedGone && verifiedDbPid && !remainingPids.includes(verifiedDbPid)) {
+-              remainingPids.push(verifiedDbPid);
+-            }
+-            throw new ImportError(
+-              "HARNESS_CLEANUP_TIMEOUT_ERROR",
+-              `Owned Firebase Emulator process(es) [${remainingPids.join(", ")}] did not exit within ${cleanupTimeoutMs}ms. Preserving tmpDir (${tmpDir}) for manual inspection/retry.`,
+-              {
+-                stage: "harness_cleanup_timeout",
+-                ...cleanupMeta,
+-                remainingPids,
+-                cleanupTimeoutMs,
+-              }
+-            );
++            const remainingPids = currentRemainingPids();
++            const targetRole =
++              !ownerConfirmedGone && !dbConfirmedGone
++                ? "owner_and_database"
++                : !ownerConfirmedGone
++                  ? "owner"
++                  : "database";
++            const targetPid = !ownerConfirmedGone ? ownerPid : verifiedDbPid;
++            throw buildTimeoutError({
++              stage: "harness_cleanup_timeout",
++              targetRole,
++              targetPid,
++              remainingPids,
++            });
++          }
++          if (nowImpl() > cleanupDeadline) {
++            throw buildTimeoutError({
++              stage: "harness_cleanup_timeout",
++              targetRole: hasDistinctDbPid ? "owner_and_database" : "owner",
++              targetPid: ownerPid,
++              remainingPids: [],
++            });
+           }
+         } else {
+-          // Custom test processAdapter path
++          // Custom test processAdapter path — shares the SAME single deadline from before first step
+           const checkCustomAlive = (targetPid) => {
+             if (!targetPid) return false;
+             if (targetPid === ownerPid && exited) return false;
+@@ -1298,27 +1766,76 @@ export async function startOwnedIsolatedEmulator({
+           };
+ 
+           if (!exited && ownerPid) {
++            if (computeRemainingMs() <= 0) {
++              throw buildTimeoutError({
++                stage: "harness_cleanup_kill",
++                targetRole: "owner",
++                targetPid: ownerPid,
++                remainingPids: [ownerPid],
++              });
++            }
+             await activeKillProcessTree(ownerPid, emuProc, {
++              platform,
+               childExited: exited,
+-              ownerContext: { ...cleanupMeta, stage: "harness_cleanup_kill", targetRole: "owner" },
++              deadlineMs: cleanupDeadline,
++              nowImpl,
++              ownerContext: {
++                ...cleanupMeta,
++                stage: "harness_cleanup_kill",
++                targetRole: "owner",
++                targetPid: ownerPid,
++              },
+             });
++            if (nowImpl() >= cleanupDeadline) {
++              throw buildTimeoutError({
++                stage: "harness_cleanup_kill",
++                targetRole: "owner",
++                targetPid: ownerPid,
++                remainingPids: [ownerPid],
++              });
++            }
+           }
+ 
+           if (exited && verifiedDbPid && verifiedDbPid !== ownerPid && checkCustomAlive(verifiedDbPid)) {
++            if (computeRemainingMs() <= 0) {
++              throw buildTimeoutError({
++                stage: "harness_cleanup_kill",
++                targetRole: "database",
++                targetPid: verifiedDbPid,
++                remainingPids: [verifiedDbPid],
++              });
++            }
+             await activeKillProcessTree(verifiedDbPid, emuProc, {
++              platform,
+               childExited: false,
+-              ownerContext: { ...cleanupMeta, stage: "harness_cleanup_kill", targetRole: "database" },
++              deadlineMs: cleanupDeadline,
++              nowImpl,
++              ownerContext: {
++                ...cleanupMeta,
++                stage: "harness_cleanup_kill",
++                targetRole: "database",
++                targetPid: verifiedDbPid,
++              },
+             });
++            if (nowImpl() >= cleanupDeadline) {
++              throw buildTimeoutError({
++                stage: "harness_cleanup_kill",
++                targetRole: "database",
++                targetPid: verifiedDbPid,
++                remainingPids: [verifiedDbPid],
++              });
++            }
+           }
+ 
+           if (typeof activeIsProcessAlive === "function") {
+-            const cleanupDeadline = Date.now() + cleanupTimeoutMs;
+             let ownerStillAlive = checkCustomAlive(ownerPid);
+             let dbStillAlive =
+               verifiedDbPid && verifiedDbPid !== ownerPid ? checkCustomAlive(verifiedDbPid) : false;
+ 
+-            while ((ownerStillAlive || dbStillAlive) && Date.now() < cleanupDeadline) {
+-              await new Promise((r) => setTimeout(r, cleanupPollIntervalMs));
++            while ((ownerStillAlive || dbStillAlive) && computeRemainingMs() > 0) {
++              const remBeforeSleep = computeRemainingMs();
++              if (remBeforeSleep <= 0) break;
++              await sleepImpl(Math.min(cleanupPollIntervalMs, remBeforeSleep));
+               ownerStillAlive = checkCustomAlive(ownerPid);
+               dbStillAlive =
+                 verifiedDbPid && verifiedDbPid !== ownerPid ? checkCustomAlive(verifiedDbPid) : false;
+@@ -1330,21 +1847,23 @@ export async function startOwnedIsolatedEmulator({
+               if (dbStillAlive && verifiedDbPid && !remainingPids.includes(verifiedDbPid)) {
+                 remainingPids.push(verifiedDbPid);
+               }
+-              throw new ImportError(
+-                "HARNESS_CLEANUP_TIMEOUT_ERROR",
+-                `Owned Firebase Emulator process(es) [${remainingPids.join(", ")}] did not exit within ${cleanupTimeoutMs}ms. Preserving tmpDir (${tmpDir}) for manual inspection/retry.`,
+-                {
+-                  stage: "harness_cleanup_timeout",
+-                  ...cleanupMeta,
+-                  remainingPids,
+-                  cleanupTimeoutMs,
+-                }
+-              );
++              const targetRole =
++                ownerStillAlive && dbStillAlive
++                  ? "owner_and_database"
++                  : ownerStillAlive
++                    ? "owner"
++                    : "database";
++              throw buildTimeoutError({
++                stage: "harness_cleanup_timeout",
++                targetRole,
++                targetPid: ownerStillAlive ? ownerPid : verifiedDbPid,
++                remainingPids,
++              });
+             }
+           }
+         }
+ 
+-        // 4. Only remove tmpDir and mark stopped AFTER exit verification completes
++        // 4. Only remove tmpDir and mark stopped AFTER exit verification completes within deadline
+         fs.rmSync(tmpDir, { recursive: true, force: true });
+         stopped = true;
+       })();
+@@ -1356,9 +1875,9 @@ export async function startOwnedIsolatedEmulator({
+       }
+     };
+ 
+-    const deadline = Date.now() + startupTimeoutMs;
++    const deadline = nowImpl() + startupTimeoutMs;
+     try {
+-      while (Date.now() < deadline) {
++      while (nowImpl() < deadline) {
+         if (spawnError) {
+           throw new ImportError(
+             "HARNESS_STARTUP_ERROR",
+@@ -1386,7 +1905,7 @@ export async function startOwnedIsolatedEmulator({
+         if (processReadySignal) {
+           const hubCheck = await queryHubOwnership(hubOrigin, dbPort, hubPort, emuProc.pid, {
+             fetchImpl,
+-            checkPidDescendantImpl,
++            checkPidDescendantImpl: activeCheckPidDescendant,
+           });
+           if (hubCheck.fatalOwnershipMismatch) {
+             throw new ImportError(
+@@ -1412,7 +1931,7 @@ export async function startOwnedIsolatedEmulator({
+             verifiedDbPid = hubCheck.dbPid;
+             if (isDefaultAdapter) {
+               if (!ownerIdentity && Number.isInteger(emuProc?.pid) && emuProc.pid > 0) {
+-                const retryOwnerQuery = queryProcessIdentityImpl(emuProc.pid);
++                const retryOwnerQuery = queryProcessIdentityImpl(emuProc.pid, { platform });
+                 if (retryOwnerQuery?.state === "alive") {
+                   ownerIdentity = Object.freeze({ ...retryOwnerQuery.identity });
+                 } else {
+@@ -1437,7 +1956,7 @@ export async function startOwnedIsolatedEmulator({
+               if (verifiedDbPid === emuProc.pid) {
+                 verifiedDbIdentity = ownerIdentity;
+               } else {
+-                const dbIdentityQuery = queryProcessIdentityImpl(verifiedDbPid);
++                const dbIdentityQuery = queryProcessIdentityImpl(verifiedDbPid, { platform });
+                 if (dbIdentityQuery?.state !== "alive") {
+                   throw new ImportError(
+                     "HARNESS_OWNERSHIP_ERROR",
+@@ -1460,7 +1979,7 @@ export async function startOwnedIsolatedEmulator({
+           }
+         }
+ 
+-        await new Promise((r) => setTimeout(r, pollIntervalMs));
++        await sleepImpl(pollIntervalMs);
+       }
+ 
+       if (!verifiedDbPid) {
+@@ -1488,7 +2007,7 @@ export async function startOwnedIsolatedEmulator({
+         const hubCheck = await queryHubOwnership(hubOrigin, dbPort, hubPort, emuProc.pid, {
+           expectedDbPid: verifiedDbPid,
+           fetchImpl,
+-          checkPidDescendantImpl,
++          checkPidDescendantImpl: activeCheckPidDescendant,
+         });
+         if (!hubCheck.ready || hubCheck.dbPid !== verifiedDbPid) {
+           throw new ImportError(
+
+diff --git "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\scripts\\firebase\\tests\\harness-isolation.test.mjs" "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\scripts\\firebase\\tests\\harness-isolation.test.mjs"
+index 7084002..cfcac26 100644
+--- "a/C:\\Users\\hai.tran3\\.gemini\\antigravity\\brain\\73e1da59-781a-483a-b161-6291afc6fd84\\scratch\\baseline-400\\snapshots\\scripts\\firebase\\tests\\harness-isolation.test.mjs"
++++ "b/C:\\BACKUP\\IdeaProjects\\UILoveFoodApp\\scripts\\firebase\\tests\\harness-isolation.test.mjs"
+@@ -19,8 +19,11 @@ const origProcessKill = process.kill;
+ let activeOsGuard = { mode: "throw", attempts: null, sim: null };
+ 
+ cjsChildProcess.spawn = function boundaryGuardedSpawn(command, args, options) {
+-  if (activeOsGuard.sim && typeof activeOsGuard.sim.onSpawn === "function") {
+-    return activeOsGuard.sim.onSpawn(command, args, options);
++  if (activeOsGuard.sim) {
++    if (typeof activeOsGuard.sim.onSpawn === "function") {
++      return activeOsGuard.sim.onSpawn(command, args, options);
++    }
++    throw new Error(`UNEXPECTED_OS_COMMAND_IN_SIMULATION: Blocked spawn(${String(command)})`);
+   }
+   return origSpawn.call(this, command, args, options);
+ };
+@@ -28,12 +31,12 @@ cjsChildProcess.spawn = function boundaryGuardedSpawn(command, args, options) {
+ cjsChildProcess.spawnSync = function boundaryGuardedSpawnSync(command, args, options) {
+   const cmd = String(command || "").toLowerCase();
+   if (activeOsGuard.sim) {
+-    if (cmd.includes("taskkill") || cmd === "kill") {
+-      return activeOsGuard.sim.onProcessKill(command, args, options);
+-    }
+-    if (cmd.includes("powershell") || cmd === "ps") {
+-      return activeOsGuard.sim.onProcessQuery(command, args, options);
++    if (typeof activeOsGuard.sim.onSpawnSync === "function") {
++      return activeOsGuard.sim.onSpawnSync(command, args, options);
+     }
++    throw new Error(
++      `UNEXPECTED_OS_COMMAND_IN_SIMULATION: Blocked spawnSync(${String(command)}, ${JSON.stringify(args || [])})`
++    );
+   }
+   if (cmd.includes("taskkill") || cmd === "kill") {
+     if (activeOsGuard.mode === "allow_real_emulator_test") {
+@@ -55,8 +58,11 @@ cjsChildProcess.spawnSync = function boundaryGuardedSpawnSync(command, args, opt
+ syncBuiltinESMExports();
+ 
+ process.kill = function boundaryGuardedProcessKill(pid, signal) {
+-  if (activeOsGuard.sim && typeof activeOsGuard.sim.onPosixKill === "function") {
+-    return activeOsGuard.sim.onPosixKill(pid, signal);
++  if (activeOsGuard.sim) {
++    if (typeof activeOsGuard.sim.onPosixKill === "function") {
++      return activeOsGuard.sim.onPosixKill(pid, signal);
++    }
++    throw new Error(`UNEXPECTED_OS_COMMAND_IN_SIMULATION: Blocked process.kill(${pid}, ${String(signal)})`);
+   }
+   if (activeOsGuard.mode === "allow_real_emulator_test") {
+     return origProcessKill.call(this, pid, signal);
+@@ -1674,17 +1680,33 @@ test("P3-02-03: resolveProcessAdapter rejects missing, wrong-type, contradictory
+ });
+ 
+ /**
+- * Runs a simulated OS process table at the pre-loaded `node:child_process` boundary so
+- * `startOwnedIsolatedEmulator` + `handle.stop()` execute 100% through `DEFAULT_PROCESS_ADAPTER`
+- * (`isDefault === true`) while making 0 real OS spawns and 0 real OS termination calls.
++ * Runs a platform-faithful simulated OS process table at the pre-loaded `node:child_process`
++ * and `process.kill` boundaries so `startOwnedIsolatedEmulator` + `handle.stop()` execute 100%
++ * through `DEFAULT_PROCESS_ADAPTER` (`isDefault === true`) on either `"win32"` (PowerShell CIM
++ * + `taskkill`) or `"linux"` (simulated POSIX `ps -o ppid=`, `ps -o pid=,ppid=,lstart=,args=`,
++ * and `SIGTERM` with kernel init reparenting) while making 0 real OS spawns and 0 real OS kills.
++ * Unexpected OS commands for the active platform are strictly rejected.
+  */
+-async function withDefaultAdapterOsSimulation({ ownerPid = 55789, dbPid = 52525, dbPort }, fn) {
++async function withDefaultAdapterOsSimulation(
++  {
++    platform = process.platform,
++    ownerPid = 55789,
++    dbPid = 52525,
++    dbPort,
++    cascadeDbOnOwnerKill = true,
++    overrideProcessPlatform = true,
++  },
++  fn
++) {
+   const prevGuard = activeOsGuard;
++  const origPlatformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+   const osKillAttempts = [];
+   const events = [];
++  const recordedOsCalls = [];
+   const killCountsByPid = new Map();
+   let recordingEvents = false;
+   let spawnedProc = null;
++  const isWin = platform === "win32";
+ 
+   const processTable = new Map([
+     [
+@@ -1692,9 +1714,12 @@ async function withDefaultAdapterOsSimulation({ ownerPid = 55789, dbPid = 52525,
+       {
+         pid: ownerPid,
+         parentPid: 1000,
+-        name: "cmd.exe",
++        name: isWin ? "cmd.exe" : "firebase",
+         creationDate: "2026-12-15T01:00:00.0000000Z",
+-        commandLine: `cmd.exe /c firebase.cmd emulators:start --only database --port ${dbPort}`,
++        posixLstart: "Tue Dec 15 01:00:00 2026",
++        commandLine: isWin
++          ? `cmd.exe /c firebase.cmd emulators:start --only database --port ${dbPort}`
++          : `firebase emulators:start --only database --port ${dbPort}`,
+       },
+     ],
+     [
+@@ -1702,8 +1727,9 @@ async function withDefaultAdapterOsSimulation({ ownerPid = 55789, dbPid = 52525,
+       {
+         pid: dbPid,
+         parentPid: ownerPid,
+-        name: "java.exe",
++        name: isWin ? "java.exe" : "java",
+         creationDate: "2026-12-15T01:00:01.0000000Z",
++        posixLstart: "Tue Dec 15 01:00:01 2026",
+         commandLine: `java -jar firebase-database-emulator.jar --port ${dbPort}`,
+       },
+     ],
+@@ -1716,115 +1742,243 @@ async function withDefaultAdapterOsSimulation({ ownerPid = 55789, dbPid = 52525,
+     killCountsByPid.set(pid, (killCountsByPid.get(pid) || 0) + 1);
+   };
+ 
++  const formatPosixEntry = (entry) => {
++    const lstart = entry.posixLstart || entry.creationDate;
++    return `${entry.pid} ${entry.parentPid} ${lstart} ${entry.commandLine}\n`;
++  };
++
+   const sim = {
+-    onSpawn() {
++    onSpawn(command, args) {
++      if (isWin) {
++        if (command !== "cmd.exe" || !Array.isArray(args) || args[0] !== "/c" || args[1] !== "firebase.cmd") {
++          throw new Error(
++            `UNEXPECTED_OS_COMMAND_IN_SIMULATION: Unexpected win32 spawn(${String(command)}, ${JSON.stringify(args)})`
++          );
++        }
++      } else {
++        if (command !== "firebase" || !Array.isArray(args) || args[0] !== "emulators:start") {
++          throw new Error(
++            `UNEXPECTED_OS_COMMAND_IN_SIMULATION: Unexpected posix spawn(${String(command)}, ${JSON.stringify(args)})`
++          );
++        }
++      }
+       spawnedProc = createFakeProcess(ownerPid);
+       setTimeout(() => {
+         spawnedProc.stdout.emit("data", Buffer.from(`All emulators ready! 127.0.0.1:${dbPort} Emulator Hub`));
+       }, 15);
+       return spawnedProc;
+     },
+-    onProcessQuery(_command, args) {
+-      const joined = Array.isArray(args) ? args.join(" ") : "";
+-      if (joined.includes("$map = @{}")) {
+-        const childMatch = joined.match(/\$cur\s*=\s*(\d+)/);
+-        const ancMatch = joined.match(/\$cur\s*-eq\s*(\d+)/);
+-        const child = childMatch ? Number(childMatch[1]) : -1;
+-        const anc = ancMatch ? Number(ancMatch[1]) : -2;
+-        let cur = child;
+-        let isDesc = false;
+-        const seen = new Set();
+-        while (cur > 0 && !seen.has(cur)) {
+-          if (cur === anc) {
+-            isDesc = true;
+-            break;
++    onSpawnSync(command, args, options) {
++      const cmd = String(command || "");
++      const cmdLower = cmd.toLowerCase();
++      const argList = Array.isArray(args) ? args : [];
++
++      if (isWin) {
++        if (cmdLower === "powershell") {
++          const joined = argList.join(" ");
++          if (joined.includes("$map = @{}")) {
++            const childMatch = joined.match(/\$cur\s*=\s*(\d+)/);
++            const ancMatch = joined.match(/\$cur\s*-eq\s*(\d+)/);
++            const child = childMatch ? Number(childMatch[1]) : -1;
++            const anc = ancMatch ? Number(ancMatch[1]) : -2;
++            let cur = child;
++            let isDesc = false;
++            const seen = new Set();
++            while (cur > 0 && !seen.has(cur)) {
++              if (cur === anc) {
++                isDesc = true;
++                break;
++              }
++              seen.add(cur);
++              const entry = processTable.get(cur);
++              cur = entry && Number.isInteger(entry.parentPid) ? entry.parentPid : 0;
++            }
++            return { status: 0, signal: null, stdout: isDesc ? "TRUE\n" : "FALSE\n", stderr: "" };
++          }
++          const winMatch = joined.match(/ProcessId\s*=\s*(\d+)/);
++          if (!winMatch) {
++            throw new Error(`UNEXPECTED_OS_COMMAND_IN_SIMULATION: Unexpected powershell script`);
++          }
++          const pid = Number(winMatch[1]);
++          if (recordingEvents) {
++            events.push(`identity_check:${pid}`);
++            recordedOsCalls.push({
++              op: "identity_check",
++              platform,
++              command: cmd,
++              pid,
++              timeout: options?.timeout,
++            });
++          }
++          if (typeof queryHook === "function") {
++            const hooked = queryHook(pid, { processTable, events, options, platform });
++            if (hooked !== undefined) return hooked;
+           }
+-          seen.add(cur);
+-          const entry = processTable.get(cur);
+-          cur = entry && Number.isInteger(entry.parentPid) ? entry.parentPid : 0;
++          const procInfo = processTable.get(pid);
++          if (!procInfo) {
++            return { status: 0, signal: null, stdout: "NOT_FOUND\n", stderr: "" };
++          }
++          return {
++            status: 0,
++            signal: null,
++            stdout: JSON.stringify({
++              pid: procInfo.pid,
++              parentPid: procInfo.parentPid,
++              name: procInfo.name,
++              creationDate: procInfo.creationDate,
++              commandLine: procInfo.commandLine,
++            }),
++            stderr: "",
++          };
+         }
+-        return { status: 0, signal: null, stdout: isDesc ? "TRUE\n" : "FALSE\n", stderr: "" };
+-      }
+-
+-      const winMatch = joined.match(/ProcessId\s*=\s*(\d+)/);
+-      const posixIdx = Array.isArray(args) ? args.indexOf("-p") : -1;
+-      const pid = winMatch
+-        ? Number(winMatch[1])
+-        : posixIdx >= 0 && args[posixIdx + 1]
+-          ? Number(args[posixIdx + 1])
+-          : -1;
+ 
+-      if (recordingEvents) {
+-        events.push(`identity_check:${pid}`);
+-      }
+-      if (typeof queryHook === "function") {
+-        const hooked = queryHook(pid, { processTable, events });
+-        if (hooked !== undefined) return hooked;
+-      }
+-
+-      const procInfo = processTable.get(pid);
+-      if (!procInfo) {
+-        return { status: 0, signal: null, stdout: "NOT_FOUND\n", stderr: "" };
+-      }
+-      return { status: 0, signal: null, stdout: JSON.stringify(procInfo), stderr: "" };
+-    },
+-    onProcessKill(_command, args) {
+-      const pidIdx = Array.isArray(args) ? args.indexOf("/PID") : -1;
+-      const pid = pidIdx >= 0 ? Number(args[pidIdx + 1]) : Number(args?.[args.length - 1] ?? -1);
+-      if (recordingEvents) {
+-        events.push(`kill:${pid}`);
+-      }
+-      recordKillCount(pid);
++        if (cmdLower === "taskkill") {
++          const pidIdx = argList.indexOf("/PID");
++          if (pidIdx < 0 || !argList[pidIdx + 1]) {
++            throw new Error(
++              `UNEXPECTED_OS_COMMAND_IN_SIMULATION: Malformed taskkill args ${JSON.stringify(argList)}`
++            );
++          }
++          const pid = Number(argList[pidIdx + 1]);
++          if (recordingEvents) {
++            events.push(`kill:${pid}`);
++            recordedOsCalls.push({ op: "kill", platform, command: cmd, pid, timeout: options?.timeout });
++          }
++          recordKillCount(pid);
++          if (typeof killHook === "function") {
++            const hooked = killHook(pid, { processTable, spawnedProc, events, options, platform });
++            if (hooked !== undefined) return hooked;
++          }
++          if (pid === ownerPid) {
++            processTable.delete(ownerPid);
++            if (cascadeDbOnOwnerKill) {
++              const dbEntry = processTable.get(dbPid);
++              if (dbEntry && dbEntry.parentPid === ownerPid) {
++                processTable.delete(dbPid);
++              }
++            }
++          } else {
++            processTable.delete(pid);
++          }
++          return { status: 0, signal: null, stdout: `SUCCESS: Terminated PID ${pid}.`, stderr: "" };
++        }
+ 
+-      if (typeof killHook === "function") {
+-        const hooked = killHook(pid, { processTable, spawnedProc, events });
+-        if (hooked !== undefined) return hooked;
++        throw new Error(
++          `UNEXPECTED_OS_COMMAND_IN_SIMULATION: Unexpected win32 spawnSync(${cmd}, ${JSON.stringify(argList)})`
++        );
+       }
+ 
+-      if (pid === ownerPid) {
+-        processTable.delete(ownerPid);
+-        const dbEntry = processTable.get(dbPid);
+-        if (dbEntry && dbEntry.parentPid === ownerPid) {
+-          processTable.delete(dbPid);
++      // Simulated POSIX (`linux` / `darwin`) protocol
++      if (cmdLower === "ps") {
++        // 1. Ancestry check: `ps -o ppid= -p <pid>`
++        if (argList.length === 4 && argList[0] === "-o" && argList[1] === "ppid=" && argList[2] === "-p") {
++          const pid = Number(argList[3]);
++          const entry = processTable.get(pid);
++          if (!entry) {
++            return { status: 1, signal: null, stdout: "", stderr: "" };
++          }
++          return { status: 0, signal: null, stdout: `${entry.parentPid}\n`, stderr: "" };
+         }
+-      } else {
+-        processTable.delete(pid);
++        // 2. Identity check: `ps -p <pid> -o pid=,ppid=,lstart=,args=`
++        if (
++          argList.length === 4 &&
++          argList[0] === "-p" &&
++          argList[2] === "-o" &&
++          argList[3] === "pid=,ppid=,lstart=,args="
++        ) {
++          const pid = Number(argList[1]);
++          if (recordingEvents) {
++            events.push(`identity_check:${pid}`);
++            recordedOsCalls.push({
++              op: "identity_check",
++              platform,
++              command: cmd,
++              pid,
++              timeout: options?.timeout,
++            });
++          }
++          if (typeof queryHook === "function") {
++            const hooked = queryHook(pid, { processTable, events, options, platform });
++            if (hooked !== undefined) return hooked;
++          }
++          const entry = processTable.get(pid);
++          if (!entry) {
++            return { status: 1, signal: null, stdout: "", stderr: "" };
++          }
++          return { status: 0, signal: null, stdout: formatPosixEntry(entry), stderr: "" };
++        }
++        throw new Error(`UNEXPECTED_OS_COMMAND_IN_SIMULATION: Unexpected ps args ${JSON.stringify(argList)}`);
+       }
+-      return { status: 0, signal: null, stdout: `SUCCESS: Terminated PID ${pid}.`, stderr: "" };
++
++      throw new Error(
++        `UNEXPECTED_OS_COMMAND_IN_SIMULATION: Unexpected posix spawnSync(${cmd}, ${JSON.stringify(argList)})`
++      );
+     },
+     onPosixKill(pid, signal) {
++      if (isWin) {
++        throw new Error(
++          `UNEXPECTED_OS_COMMAND_IN_SIMULATION: process.kill(${pid}, ${String(signal)}) must not be called on win32`
++        );
++      }
+       if (signal === 0) {
+         if (!processTable.has(pid)) {
+           throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+         }
+         return true;
+       }
++      if (signal !== "SIGTERM") {
++        throw new Error(`UNEXPECTED_OS_COMMAND_IN_SIMULATION: Unexpected POSIX signal ${String(signal)}`);
++      }
+       if (recordingEvents) {
+         events.push(`kill:${pid}`);
++        recordedOsCalls.push({ op: "kill", platform, command: "process.kill", pid, signal, timeout: null });
+       }
+       recordKillCount(pid);
+       if (typeof killHook === "function") {
+-        const hooked = killHook(pid, { processTable, spawnedProc, events, signal });
++        const hooked = killHook(pid, { processTable, spawnedProc, events, signal, platform });
+         if (hooked !== undefined) return hooked;
+       }
+-      processTable.delete(pid);
++      if (!processTable.has(pid)) {
++        throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
++      }
++      if (pid === ownerPid) {
++        processTable.delete(ownerPid);
++        const dbEntry = processTable.get(dbPid);
++        if (dbEntry && dbEntry.parentPid === ownerPid) {
++          if (cascadeDbOnOwnerKill) {
++            processTable.delete(dbPid);
++          } else {
++            // Authentic POSIX kernel reparenting to init (PID 1) when parent exits and child survives
++            dbEntry.parentPid = 1;
++          }
++        }
++      } else {
++        processTable.delete(pid);
++      }
+       return true;
+     },
+   };
+ 
+   activeOsGuard = { mode: "throw", attempts: osKillAttempts, sim };
++  if (overrideProcessPlatform) {
++    Object.defineProperty(process, "platform", { value: platform, configurable: true });
++  }
+   try {
+     return await fn({
++      platform,
+       processTable,
+       events,
++      recordedOsCalls,
+       killCountsByPid,
+       getSpawnedProc: () => spawnedProc,
+       startRecordingEvents: () => {
+         events.length = 0;
++        recordedOsCalls.length = 0;
+         recordingEvents = true;
+       },
+       clearEvents: () => {
+         events.length = 0;
++        recordedOsCalls.length = 0;
+       },
+       setQueryHook: (fnHook) => {
+         queryHook = fnHook;
+@@ -1836,17 +1990,35 @@ async function withDefaultAdapterOsSimulation({ ownerPid = 55789, dbPid = 52525,
+     });
+   } finally {
+     activeOsGuard = prevGuard;
++    if (overrideProcessPlatform && origPlatformDescriptor) {
++      Object.defineProperty(process, "platform", origPlatformDescriptor);
++    }
+   }
+ }
+ 
+-test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup PID identity BEFORE initial stop and every retry with 0 kill requests to replacement PIDs and 0 real OS calls", async () => {
++async function runTask324P201SuiteForPlatform(simPlatform) {
++  const isWin = simPlatform === "win32";
++  const makeKillEaccesResult = () => {
++    if (isWin) {
++      return {
++        status: 1,
++        signal: null,
++        error: Object.assign(new Error("spawnSync taskkill EACCES"), { code: "EACCES" }),
++        stdout: "",
++        stderr: "Access is denied.",
++      };
++    }
++    throw Object.assign(new Error("kill EACCES"), { code: "EACCES" });
++  };
++
+   // Subcase 1: Reviewer's exact repro — 1st stop() hits EACCES on owner 55789, then 55789 is
+   // reassigned to a foreign process BEFORE retry while child 'exit' callback has NOT fired,
+-  // and owned DB child 52525 is STILL alive -> retry MUST NOT kill 55789 and MUST verify + kill 52525!
++  // and owned DB child 52525 is STILL alive (even reparented to ppid=1 on POSIX) ->
++  // retry MUST NOT kill 55789 and MUST verify + kill 52525!
+   await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
+     state.reportedDbPid = 52525;
+     await withDefaultAdapterOsSimulation(
+-      { ownerPid: 55789, dbPid: 52525, dbPort },
++      { platform: simPlatform, ownerPid: 55789, dbPid: 52525, dbPort },
+       async ({
+         processTable,
+         events,
+@@ -1868,18 +2040,11 @@ test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup
+         startRecordingEvents();
+         setKillHook((pid) => {
+           if (pid === 55789) {
+-            return {
+-              status: 1,
+-              signal: null,
+-              error: Object.assign(new Error("spawnSync taskkill EACCES"), { code: "EACCES" }),
+-              stdout: "",
+-              stderr: "Access is denied.",
+-            };
++            return makeKillEaccesResult();
+           }
+           return undefined;
+         });
+ 
+-        // First stop() verifies 55789 identity first, then attempts kill 55789 -> fails with EACCES
+         await assert.rejects(
+           () => handle.stop(),
+           (err) =>
+@@ -1897,15 +2062,19 @@ test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup
+         assert.equal(handle.isStopped(), false);
+         assert.equal(fs.existsSync(handle.tmpDir), true);
+ 
+-        // Before retry: original 55789 dies WITHOUT emitting Node 'exit', and OS reuses PID 55789
+-        // for an unrelated process; owned DB child 52525 remains alive with its original identity!
++        // Before retry: original 55789 dies WITHOUT emitting Node 'exit', OS reuses PID 55789,
++        // and DB 52525 survives (reparented to ppid=1 on POSIX).
+         processTable.set(55789, {
+           pid: 55789,
+           parentPid: 400,
+-          name: "notepad.exe",
++          name: isWin ? "notepad.exe" : "vim",
+           creationDate: "2026-12-15T01:02:00.0000000Z",
+-          commandLine: "notepad.exe C:\\notes.txt",
++          posixLstart: "Tue Dec 15 01:02:00 2026",
++          commandLine: isWin ? "notepad.exe C:\\notes.txt" : "vim /tmp/notes.txt",
+         });
++        if (!isWin) {
++          processTable.get(52525).parentPid = 1;
++        }
+         setKillHook(null);
+         clearEvents();
+ 
+@@ -1913,15 +2082,24 @@ test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup
+         assert.deepEqual(
+           events,
+           ["identity_check:55789", "identity_check:52525", "kill:52525", "identity_check:52525"],
+-          "Retry must check 55789 identity BEFORE kill, skip reused 55789, and independently verify + stop owned DB 52525"
++          `[${simPlatform}] Retry must check 55789 identity BEFORE kill, skip reused 55789, and independently verify + stop owned DB 52525`
+         );
+         assert.equal(
+           killCountsByPid.get(55789),
+           1,
+-          "Replacement process on PID 55789 must receive 0 kill calls on retry"
++          `[${simPlatform}] Replacement process on PID 55789 must receive 0 kill calls on retry`
++        );
++        assert.equal(
++          killCountsByPid.get(52525),
++          1,
++          `[${simPlatform}] Owned surviving DB PID 52525 must be stopped once`
++        );
++        assert.equal(
++          processTable.get(55789)?.name,
++          isWin ? "notepad.exe" : "vim",
++          `[${simPlatform}] Replacement process 55789 must survive`
+         );
+-        assert.equal(killCountsByPid.get(52525), 1, "Owned surviving DB PID 52525 must be stopped once");
+-        assert.equal(processTable.get(55789)?.name, "notepad.exe", "Replacement process 55789 must survive");
++        assert.equal(processTable.has(52525), false);
+         assert.equal(handle.isStopped(), true);
+         assert.equal(fs.existsSync(handle.tmpDir), false);
+         assert.equal(osKillAttempts.length, 0);
+@@ -1934,7 +2112,7 @@ test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup
+   await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
+     state.reportedDbPid = 52525;
+     await withDefaultAdapterOsSimulation(
+-      { ownerPid: 55789, dbPid: 52525, dbPort },
++      { platform: simPlatform, ownerPid: 55789, dbPid: 52525, dbPort },
+       async ({ processTable, events, killCountsByPid, startRecordingEvents, osKillAttempts }) => {
+         const handle = await startOwnedIsolatedEmulator({
+           ports: { dbPort, hubPort, loggingPort: hubPort + 161 },
+@@ -1945,19 +2123,20 @@ test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup
+           cleanupPollIntervalMs: 20,
+         });
+ 
+-        // Both PIDs reassigned before first stop()!
+         processTable.set(55789, {
+           pid: 55789,
+           parentPid: 400,
+-          name: "cmd.exe", // even SAME process name, different creationDate & commandLine!
++          name: isWin ? "cmd.exe" : "firebase",
+           creationDate: "2026-12-15T01:03:00.0000000Z",
+-          commandLine: "cmd.exe /c echo other_job",
++          posixLstart: "Tue Dec 15 01:03:00 2026",
++          commandLine: isWin ? "cmd.exe /c echo other_job" : "firebase login",
+         });
+         processTable.set(52525, {
+           pid: 52525,
+           parentPid: 500,
+-          name: "java.exe", // even SAME java.exe name, different creationDate & commandLine!
++          name: isWin ? "java.exe" : "java",
+           creationDate: "2026-12-15T01:03:01.0000000Z",
++          posixLstart: "Tue Dec 15 01:03:01 2026",
+           commandLine: "java -jar unrelated-service.jar",
+         });
+ 
+@@ -1965,8 +2144,8 @@ test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup
+         await handle.stop();
+ 
+         assert.deepEqual(events, ["identity_check:55789", "identity_check:52525"]);
+-        assert.equal(killCountsByPid.get(55789) || 0, 0, "0 kills to replacement owner PID 55789");
+-        assert.equal(killCountsByPid.get(52525) || 0, 0, "0 kills to replacement DB PID 52525");
++        assert.equal(killCountsByPid.get(55789) || 0, 0);
++        assert.equal(killCountsByPid.get(52525) || 0, 0);
+         assert.equal(handle.isStopped(), true);
+         assert.equal(fs.existsSync(handle.tmpDir), false);
+         assert.equal(osKillAttempts.length, 0);
+@@ -1978,7 +2157,7 @@ test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup
+   await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
+     state.reportedDbPid = 52525;
+     await withDefaultAdapterOsSimulation(
+-      { ownerPid: 55789, dbPid: 52525, dbPort },
++      { platform: simPlatform, ownerPid: 55789, dbPid: 52525, dbPort },
+       async ({ events, killCountsByPid, startRecordingEvents, clearEvents, setKillHook, osKillAttempts }) => {
+         const handle = await startOwnedIsolatedEmulator({
+           ports: { dbPort, hubPort, loggingPort: hubPort + 162 },
+@@ -1990,13 +2169,7 @@ test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup
+         });
+ 
+         startRecordingEvents();
+-        setKillHook(() => ({
+-          status: 1,
+-          signal: null,
+-          error: Object.assign(new Error("EACCES"), { code: "EACCES" }),
+-          stdout: "",
+-          stderr: "",
+-        }));
++        setKillHook(() => makeKillEaccesResult());
+ 
+         await assert.rejects(() => handle.stop(), /HARNESS_CLEANUP_ERROR|EACCES/);
+         assert.deepEqual(events, ["identity_check:55789", "kill:55789"]);
+@@ -2020,9 +2193,108 @@ test("Task 3.2.4 P2-01: Default adapter handle.stop() verifies immutable startup
+       }
+     );
+   });
++}
++
++async function runTask324P302HandleStopSuiteForPlatform(simPlatform) {
++  const isWin = simPlatform === "win32";
++  const makeQueryEaccesResult = () => ({
++    status: 1,
++    signal: null,
++    error: Object.assign(new Error(`spawnSync ${isWin ? "powershell" : "ps"} EACCES`), { code: "EACCES" }),
++    stdout: "",
++    stderr: "",
++  });
++
++  await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
++    state.reportedDbPid = 52525;
++    await withDefaultAdapterOsSimulation(
++      { platform: simPlatform, ownerPid: 55789, dbPid: 52525, dbPort },
++      async ({
++        events,
++        killCountsByPid,
++        startRecordingEvents,
++        clearEvents,
++        setQueryHook,
++        osKillAttempts,
++      }) => {
++        const handle = await startOwnedIsolatedEmulator({
++          ports: { dbPort, hubPort, loggingPort: hubPort + 163 },
++          maxPortRetries: 0,
++          startupTimeoutMs: 2000,
++          pollIntervalMs: 20,
++          cleanupTimeoutMs: 250,
++          cleanupPollIntervalMs: 20,
++        });
++
++        // (a) Pre-kill query EACCES -> 0 kill requests!
++        startRecordingEvents();
++        setQueryHook(() => makeQueryEaccesResult());
++        await assert.rejects(
++          () => handle.stop(),
++          (err) =>
++            err instanceof ImportError &&
++            err.code === "HARNESS_CLEANUP_ERROR" &&
++            err.details?.stage === "harness_cleanup_precheck" &&
++            err.details?.ownerPid === 55789 &&
++            err.details?.dbPid === 52525 &&
++            err.details?.dbPort === dbPort &&
++            err.details?.hubPort === hubPort &&
++            err.details?.tmpDir === handle.tmpDir
++        );
++        assert.deepEqual(events, ["identity_check:55789"]);
++        assert.equal(killCountsByPid.get(55789) || 0, 0);
++        assert.equal(handle.isStopped(), false);
++        assert.equal(fs.existsSync(handle.tmpDir), true);
++
++        // (b) Pre-kill query succeeds, kill returns status 0 (removing 55789 & 52525),
++        //     but post-kill query fails with EACCES -> MUST reject, isStopped()=false, tmpDir intact!
++        let queryCallInAttempt = 0;
++        setQueryHook(() => {
++          queryCallInAttempt++;
++          if (queryCallInAttempt === 1) {
++            return undefined;
++          }
++          return makeQueryEaccesResult();
++        });
++        clearEvents();
++
++        await assert.rejects(
++          () => handle.stop(),
++          (err) =>
++            err instanceof ImportError &&
++            err.code === "HARNESS_CLEANUP_ERROR" &&
++            err.details?.stage === "harness_cleanup_verify" &&
++            err.details?.ownerPid === 55789 &&
++            err.details?.dbPid === 52525 &&
++            err.details?.tmpDir === handle.tmpDir
++        );
++        assert.deepEqual(events, ["identity_check:55789", "kill:55789", "identity_check:55789"]);
++        assert.equal(handle.isStopped(), false);
++        assert.equal(fs.existsSync(handle.tmpDir), true);
++
++        // (c) Query recovers -> confirms both 55789 & 52525 are gone -> 0 extra kills, cleans tmpDir!
++        setQueryHook(null);
++        clearEvents();
++        await handle.stop();
++        assert.deepEqual(events, ["identity_check:55789", "identity_check:52525"]);
++        assert.equal(killCountsByPid.get(55789), 1);
++        assert.equal(handle.isStopped(), true);
++        assert.equal(fs.existsSync(handle.tmpDir), false);
++        assert.equal(osKillAttempts.length, 0);
++      }
++    );
++  });
++}
++
++test("Task 3.2.4 P2-01 [win32]: Default adapter handle.stop() verifies immutable startup PID identity BEFORE initial stop and every retry with 0 kill requests to replacement PIDs and 0 real OS calls", async () => {
++  await runTask324P201SuiteForPlatform("win32");
++});
++
++test("Task 3.2.4 P2-01 [linux simulated]: Default adapter handle.stop() verifies immutable startup PID identity across POSIX ps/SIGTERM protocols with 0 kill requests to replacement PIDs and 0 real OS calls", async () => {
++  await runTask324P201SuiteForPlatform("linux");
+ });
+ 
+-test("Task 3.2.4 P3-02: Process identity queries distinguish confirmed exit from EACCES/tool/corrupt errors before & after kill, preserve tmpDir & isStopped()=false, and carry sanitized metadata", async () => {
++test("Task 3.2.4 P3-02 [win32]: Process identity queries distinguish confirmed exit from EACCES/tool/corrupt errors before & after kill, preserve tmpDir & isStopped()=false, and carry sanitized metadata", async () => {
+   await withOsKillBoundaryGuard(async ({ osKillAttempts }) => {
+     const baseWinIdentity = {
+       pid: 57001,
+@@ -2144,7 +2416,7 @@ test("Task 3.2.4 P3-02: Process identity queries distinguish confirmed exit from
+       childExited: true,
+       spawnSyncImpl: (cmd) => {
+         if (String(cmd).toLowerCase().includes("taskkill")) {
+-          return { status: 128, signal: null, stdout: "", stderr: "" }; // empty message relies on childExited=true!
++          return { status: 128, signal: null, stdout: "", stderr: "" };
+         }
+         return { status: 0, signal: null, stdout: "NOT_FOUND", stderr: "" };
+       },
+@@ -2192,115 +2464,782 @@ test("Task 3.2.4 P3-02: Process identity queries distinguish confirmed exit from
+     assert.equal(osKillAttempts.length, 0);
+   });
+ 
+-  // 3. Reviewer's exact P3-02 scenario through DEFAULT_PROCESS_ADAPTER handle.stop():
+-  //    (a) Pre-kill query EACCES -> 0 kills, rejects, isStopped()=false, tmpDir preserved.
+-  //    (b) taskkill returns status 0, then post-kill identity query fails with EACCES / corrupted JSON
+-  //        -> MUST reject, keep isStopped()=false, preserve tmpDir!
+-  //    (c) Once query recovers and confirms NOT_FOUND -> retry stop() cleans tmpDir with 0 extra kills.
++  await runTask324P302HandleStopSuiteForPlatform("win32");
++
++  // 4. Mandatory cleanup failure propagates non-zero/rejection from withOwnedIsolatedEmulator
++  await assert.rejects(
++    () =>
++      withOwnedIsolatedEmulator({}, async () => "body_ok", {
++        startEmulatorImpl: async () => ({
++          stop: async () => {
++            throw new ImportError("HARNESS_CLEANUP_ERROR", "Post-kill verification failed", {
++              stage: "harness_cleanup_verify",
++            });
++          },
++        }),
++      }),
++    (err) => err instanceof ImportError && err.code === "HARNESS_CLEANUP_ERROR"
++  );
++});
++
++test("Task 3.2.4 P3-02 [linux simulated]: Default adapter handle.stop() distinguishes confirmed exit from ps EACCES before & after SIGTERM and preserves tmpDir", async () => {
++  await runTask324P302HandleStopSuiteForPlatform("linux");
++});
++
++test("Task 4.0 A1 (P2-01) [win32]: Missing/null/blank CIM CommandLine is classified as unknown (never reused_foreign) at baseline and cleanup, preserves tmpDir, and recovers safely on retry", async () => {
++  await withOsKillBoundaryGuard(async ({ osKillAttempts }) => {
++    const baseDb = {
++      pid: 52525,
++      parentPid: 55789,
++      name: "java.exe",
++      creationDate: "2026-12-15T01:00:01.0000000Z",
++      commandLine: "java -jar firebase-database-emulator.jar --port 50000",
++    };
++    for (const badCmd of [null, "", "   "]) {
++      const q = queryProcessIdentity(52525, {
++        platform: "win32",
++        spawnSyncImpl: () => ({
++          status: 0,
++          stdout: JSON.stringify({ ...baseDb, commandLine: badCmd }),
++          stderr: "",
++        }),
++      });
++      assert.equal(q.state, "unknown");
++      assert.equal(q.reason, "missing_identity_fields");
++
++      const v = verifyOwnedProcessState(52525, baseDb, {
++        platform: "win32",
++        spawnSyncImpl: () => ({
++          status: 0,
++          stdout: JSON.stringify({ ...baseDb, commandLine: badCmd }),
++          stderr: "",
++        }),
++      });
++      assert.equal(
++        v.status,
++        "unknown",
++        `commandLine=${JSON.stringify(badCmd)} must be unknown, never reused_foreign`
++      );
++    }
++    assert.equal(osKillAttempts.length, 0);
++  });
++
++  // 1. Baseline capture with CommandLine=null MUST fail startup cleanly (no incomplete baseline accepted)
++  await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
++    state.reportedDbPid = 52525;
++    await withDefaultAdapterOsSimulation(
++      { platform: "win32", ownerPid: 55789, dbPid: 52525, dbPort },
++      async ({ processTable, killCountsByPid, osKillAttempts }) => {
++        processTable.get(52525).commandLine = null;
++        let preservedMockTmpDir = null;
++        try {
++          await assert.rejects(
++            () =>
++              startOwnedIsolatedEmulator({
++                ports: { dbPort, hubPort, loggingPort: hubPort + 170 },
++                maxPortRetries: 0,
++                startupTimeoutMs: 2000,
++                pollIntervalMs: 20,
++                cleanupTimeoutMs: 250,
++                cleanupPollIntervalMs: 20,
++              }),
++            (err) => {
++              preservedMockTmpDir = err?.details?.tmpDir ?? null;
++              return err instanceof ImportError && err.code === "HARNESS_OWNERSHIP_ERROR";
++            }
++          );
++          assert.ok(
++            preservedMockTmpDir && fs.existsSync(preservedMockTmpDir),
++            "Must preserve tmpDir when startup baseline identity failed"
++          );
++          assert.equal(
++            killCountsByPid.get(52525) || 0,
++            0,
++            "Must never blindly kill DB when baseline identity failed"
++          );
++          assert.equal(osKillAttempts.length, 0);
++        } finally {
++          if (preservedMockTmpDir && fs.existsSync(preservedMockTmpDir)) {
++            fs.rmSync(preservedMockTmpDir, { recursive: true, force: true });
++          }
++        }
++      }
++    );
++  });
++
++  // 2. Reviewer's exact Windows repro through handle.stop():
++  //    Owner 55789 stops and exits, DB 52525 survives with CommandLine=null (or "") while keeping
++  //    same PID/name/creationDate -> MUST reject HARNESS_CLEANUP_ERROR, 0 blind kills to 52525,
++  //    isStopped()=false, tmpDir preserved. Then test 3 retry outcomes when CIM recovers:
++  //    (a) DB still alive -> verified + killed + re-verified, (b) DB exited -> 0 extra kills,
++  //    (c) DB replaced by foreign process -> 0 kills to replacement PID!
++  for (const outcome of ["db_still_alive", "db_exited", "db_reused_foreign"]) {
++    await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
++      state.reportedDbPid = 52525;
++      await withDefaultAdapterOsSimulation(
++        { platform: "win32", ownerPid: 55789, dbPid: 52525, dbPort, cascadeDbOnOwnerKill: false },
++        async ({
++          processTable,
++          events,
++          killCountsByPid,
++          startRecordingEvents,
++          clearEvents,
++          setQueryHook,
++          osKillAttempts,
++        }) => {
++          const handle = await startOwnedIsolatedEmulator({
++            ports: { dbPort, hubPort, loggingPort: hubPort + 171 },
++            maxPortRetries: 0,
++            startupTimeoutMs: 2000,
++            pollIntervalMs: 20,
++            cleanupTimeoutMs: 300,
++            cleanupPollIntervalMs: 20,
++          });
++          const originalDbCmd = processTable.get(52525).commandLine;
++
++          // Pre-kill missing CommandLine on owner -> 0 kills, tmpDir preserved
++          startRecordingEvents();
++          setQueryHook((pid) => {
++            if (pid === 55789) {
++              return {
++                status: 0,
++                signal: null,
++                stdout: JSON.stringify({ ...processTable.get(55789), commandLine: null }),
++                stderr: "",
++              };
++            }
++            return undefined;
++          });
++          await assert.rejects(
++            () => handle.stop(),
++            (err) =>
++              err instanceof ImportError &&
++              err.code === "HARNESS_CLEANUP_ERROR" &&
++              err.details?.stage === "harness_cleanup_precheck" &&
++              err.details?.targetRole === "owner" &&
++              err.details?.targetPid === 55789
++          );
++          assert.equal(killCountsByPid.get(55789) || 0, 0);
++          assert.equal(handle.isStopped(), false);
++          assert.equal(fs.existsSync(handle.tmpDir), true);
++
++          // Now owner stops cleanly, DB 52525 survives and loses CommandLine (null)
++          setQueryHook((pid) => {
++            if (pid === 52525) {
++              return {
++                status: 0,
++                signal: null,
++                stdout: JSON.stringify({ ...processTable.get(52525), commandLine: null }),
++                stderr: "",
++              };
++            }
++            return undefined;
++          });
++          clearEvents();
++          await assert.rejects(
++            () => handle.stop(),
++            (err) =>
++              err instanceof ImportError &&
++              err.code === "HARNESS_CLEANUP_ERROR" &&
++              err.details?.stage === "harness_cleanup_verify" &&
++              err.details?.targetRole === "database" &&
++              err.details?.targetPid === 52525 &&
++              err.details?.ownerPid === 55789 &&
++              err.details?.dbPid === 52525
++          );
++          assert.deepEqual(events, [
++            "identity_check:55789",
++            "kill:55789",
++            "identity_check:55789",
++            "identity_check:52525",
++          ]);
++          assert.equal(
++            killCountsByPid.get(52525) || 0,
++            0,
++            "Must NOT blindly kill DB with missing CommandLine"
++          );
++          assert.equal(handle.isStopped(), false, "Must NOT report stopped when DB identity is unknown");
++          assert.equal(
++            fs.existsSync(handle.tmpDir),
++            true,
++            "Must preserve tmpDir when DB identity is unknown"
++          );
++
++          // CIM recovers for retry
++          setQueryHook(null);
++          if (outcome === "db_still_alive") {
++            processTable.get(52525).commandLine = originalDbCmd;
++          } else if (outcome === "db_exited") {
++            processTable.delete(52525);
++          } else {
++            processTable.set(52525, {
++              pid: 52525,
++              parentPid: 900,
++              name: "java.exe",
++              creationDate: "2026-12-15T01:09:00.0000000Z",
++              commandLine: "java -jar unrelated-replacement.jar",
++            });
++          }
++
++          clearEvents();
++          await handle.stop();
++          if (outcome === "db_still_alive") {
++            assert.deepEqual(events, [
++              "identity_check:55789",
++              "identity_check:52525",
++              "kill:52525",
++              "identity_check:52525",
++            ]);
++            assert.equal(killCountsByPid.get(52525), 1);
++            assert.equal(processTable.has(52525), false);
++          } else if (outcome === "db_exited") {
++            assert.deepEqual(events, ["identity_check:55789", "identity_check:52525"]);
++            assert.equal(killCountsByPid.get(52525) || 0, 0);
++          } else {
++            assert.deepEqual(events, ["identity_check:55789", "identity_check:52525"]);
++            assert.equal(
++              killCountsByPid.get(52525) || 0,
++              0,
++              "Replacement DB PID must receive 0 kill commands"
++            );
++            assert.equal(processTable.get(52525)?.commandLine, "java -jar unrelated-replacement.jar");
++          }
++          assert.equal(handle.isStopped(), true);
++          assert.equal(fs.existsSync(handle.tmpDir), false);
++          assert.equal(osKillAttempts.length, 0);
++        }
++      );
++    });
++  }
++});
++
++test("Task 4.0 A1 (P2-01) [linux simulated]: Reparented DB child (ppid 55789 -> 1) after owner exits stays alive_owned, is verified + stopped + re-verified via handle.stop(), while startup ancestry & replacement PID protection stay intact", async () => {
++  await withOsKillBoundaryGuard(async ({ osKillAttempts }) => {
++    const basePosix = queryProcessIdentity(52525, {
++      platform: "linux",
++      spawnSyncImpl: () => ({
++        status: 0,
++        stdout: "52525 55789 Tue Dec 15 01:00:01 2026 java -jar firebase-database-emulator.jar --port 50000",
++        stderr: "",
++      }),
++    });
++    assert.equal(basePosix.state, "alive");
++    const reparented = verifyOwnedProcessState(52525, basePosix.identity, {
++      platform: "linux",
++      spawnSyncImpl: () => ({
++        status: 0,
++        stdout: "52525 1 Tue Dec 15 01:00:01 2026 java -jar firebase-database-emulator.jar --port 50000",
++        stderr: "",
++      }),
++    });
++    assert.equal(reparented.status, "alive_owned", "Reparented ppid 55789 -> 1 must stay alive_owned");
++    assert.equal(osKillAttempts.length, 0);
++  });
++
++  // 1. Reviewer's exact POSIX repro through DEFAULT_PROCESS_ADAPTER + handle.stop():
++  //    Owner 55789 exits on SIGTERM, DB 52525 survives and is reparented to ppid=1 ->
++  //    handle.stop() MUST recognize 52525 as alive_owned, SIGTERM 52525, re-verify exit, then remove tmpDir.
++  //    Also verify concurrent stop() coalescing and safe repeat stop()!
+   await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
+     state.reportedDbPid = 52525;
+     await withDefaultAdapterOsSimulation(
+-      { ownerPid: 55789, dbPid: 52525, dbPort },
++      { platform: "linux", ownerPid: 55789, dbPid: 52525, dbPort, cascadeDbOnOwnerKill: false },
++      async ({ processTable, events, killCountsByPid, startRecordingEvents, osKillAttempts }) => {
++        const handle = await startOwnedIsolatedEmulator({
++          ports: { dbPort, hubPort, loggingPort: hubPort + 172 },
++          maxPortRetries: 0,
++          startupTimeoutMs: 2000,
++          pollIntervalMs: 20,
++          cleanupTimeoutMs: 300,
++          cleanupPollIntervalMs: 20,
++        });
++
++        // Startup ancestry check passed (52525 parentPid === 55789).
++        assert.equal(processTable.get(52525).parentPid, 55789);
++        await handle.assertStillOwned();
++
++        startRecordingEvents();
++        await Promise.all([handle.stop(), handle.stop()]);
++
++        assert.deepEqual(
++          events,
++          [
++            "identity_check:55789",
++            "kill:55789",
++            "identity_check:55789",
++            "identity_check:52525",
++            "kill:52525",
++            "identity_check:52525",
++          ],
++          "Owner SIGTERM -> reparented DB (ppid=1) verified alive_owned -> DB SIGTERM -> DB exit verified"
++        );
++        assert.equal(killCountsByPid.get(55789), 1);
++        assert.equal(killCountsByPid.get(52525), 1);
++        assert.equal(processTable.has(55789), false);
++        assert.equal(processTable.has(52525), false);
++        assert.equal(handle.isStopped(), true);
++        assert.equal(fs.existsSync(handle.tmpDir), false);
++
++        // Idempotent repeat stop() does 0 extra work
++        const prevLen = events.length;
++        await handle.stop();
++        assert.equal(events.length, prevLen);
++        assert.equal(osKillAttempts.length, 0);
++      }
++    );
++  });
++
++  // 2. POSIX reparented PID that was ACTUALLY reused by a foreign process -> 0 SIGTERM to replacement!
++  await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
++    state.reportedDbPid = 52525;
++    await withDefaultAdapterOsSimulation(
++      { platform: "linux", ownerPid: 55789, dbPid: 52525, dbPort, cascadeDbOnOwnerKill: false },
+       async ({
++        processTable,
+         events,
+         killCountsByPid,
+         startRecordingEvents,
+-        clearEvents,
+-        setQueryHook,
++        setKillHook,
+         osKillAttempts,
+       }) => {
+         const handle = await startOwnedIsolatedEmulator({
+-          ports: { dbPort, hubPort, loggingPort: hubPort + 163 },
++          ports: { dbPort, hubPort, loggingPort: hubPort + 173 },
+           maxPortRetries: 0,
+           startupTimeoutMs: 2000,
+           pollIntervalMs: 20,
+-          cleanupTimeoutMs: 250,
++          cleanupTimeoutMs: 300,
+           cleanupPollIntervalMs: 20,
+         });
+ 
+-        // (a) Pre-kill query EACCES -> 0 kill requests!
+         startRecordingEvents();
+-        setQueryHook(() => ({
+-          status: 1,
+-          signal: null,
+-          error: Object.assign(new Error("spawnSync powershell EACCES"), { code: "EACCES" }),
+-          stdout: "",
+-          stderr: "",
+-        }));
+-        await assert.rejects(
+-          () => handle.stop(),
+-          (err) =>
+-            err instanceof ImportError &&
+-            err.code === "HARNESS_CLEANUP_ERROR" &&
+-            err.details?.stage === "harness_cleanup_precheck" &&
+-            err.details?.ownerPid === 55789 &&
+-            err.details?.dbPid === 52525 &&
+-            err.details?.dbPort === dbPort &&
+-            err.details?.hubPort === hubPort &&
+-            err.details?.tmpDir === handle.tmpDir
+-        );
+-        assert.deepEqual(events, ["identity_check:55789"]);
+-        assert.equal(killCountsByPid.get(55789) || 0, 0, "Pre-check query failure must issue 0 kills");
+-        assert.equal(handle.isStopped(), false);
+-        assert.equal(fs.existsSync(handle.tmpDir), true);
+-
+-        // (b) Pre-kill query succeeds, taskkill returns status 0 (removing 55789 & 52525 from table),
+-        //     but post-kill query fails with EACCES -> MUST reject, isStopped()=false, tmpDir intact!
+-        let queryCallInAttempt = 0;
+-        setQueryHook(() => {
+-          queryCallInAttempt++;
+-          if (queryCallInAttempt === 1) {
+-            return undefined; // allow pre-check to see alive_owned
++        setKillHook((pid) => {
++          if (pid === 55789) {
++            processTable.delete(55789);
++            // Simulate DB exiting and PID 52525 immediately reused by unrelated process with ppid=1
++            processTable.set(52525, {
++              pid: 52525,
++              parentPid: 1,
++              name: "sleep",
++              creationDate: "2026-12-15T01:05:00.0000000Z",
++              posixLstart: "Tue Dec 15 01:05:00 2026",
++              commandLine: "/bin/sleep 3600",
++            });
++            return true;
+           }
+-          return {
+-            status: 1,
+-            signal: null,
+-            error: Object.assign(new Error("spawnSync powershell EACCES"), { code: "EACCES" }),
+-            stdout: "",
+-            stderr: "",
+-          };
++          return undefined;
+         });
+-        clearEvents();
+ 
++        await handle.stop();
++        assert.deepEqual(events, [
++          "identity_check:55789",
++          "kill:55789",
++          "identity_check:55789",
++          "identity_check:52525",
++        ]);
++        assert.equal(
++          killCountsByPid.get(52525) || 0,
++          0,
++          "0 SIGTERM calls to foreign replacement DB PID 52525"
++        );
++        assert.equal(processTable.get(52525)?.commandLine, "/bin/sleep 3600");
++        assert.equal(handle.isStopped(), true);
++        assert.equal(fs.existsSync(handle.tmpDir), false);
++        assert.equal(osKillAttempts.length, 0);
++      }
++    );
++  });
++
++  // 3. POSIX reparented DB with corrupted/failed ps query after owner exits -> 0 kills to DB,
++  //    isStopped()=false, tmpDir preserved, primary error + redacted cleanupError preserved, retry succeeds!
++  await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
++    state.reportedDbPid = 52525;
++    await withDefaultAdapterOsSimulation(
++      { platform: "linux", ownerPid: 55789, dbPid: 52525, dbPort, cascadeDbOnOwnerKill: false },
++      async ({
++        processTable,
++        events,
++        killCountsByPid,
++        startRecordingEvents,
++        clearEvents,
++        setQueryHook,
++        osKillAttempts,
++      }) => {
++        let capturedHandle = null;
+         await assert.rejects(
+-          () => handle.stop(),
+-          (err) =>
+-            err instanceof ImportError &&
+-            err.code === "HARNESS_CLEANUP_ERROR" &&
+-            err.details?.stage === "harness_cleanup_verify" &&
+-            err.details?.ownerPid === 55789 &&
+-            err.details?.dbPid === 52525 &&
+-            err.details?.tmpDir === handle.tmpDir
++          () =>
++            withOwnedIsolatedEmulator(
++              {
++                ports: { dbPort, hubPort, loggingPort: hubPort + 178 },
++                maxPortRetries: 0,
++                startupTimeoutMs: 2000,
++                pollIntervalMs: 20,
++                cleanupTimeoutMs: 300,
++                cleanupPollIntervalMs: 20,
++              },
++              async (handle) => {
++                capturedHandle = handle;
++                startRecordingEvents();
++                setQueryHook((pid) => {
++                  if (pid === 52525) {
++                    return {
++                      status: 1,
++                      signal: null,
++                      stdout: "",
++                      stderr: "ps: permission denied Bearer secret_posix_tok",
++                    };
++                  }
++                  return undefined;
++                });
++                throw new Error("PRIMARY_POSIX_FAILURE");
++              }
++            ),
++          (err) => {
++            const cErr = err?.cleanupError;
++            const serialized = JSON.stringify(cErr?.details || {});
++            return (
++              err?.message === "PRIMARY_POSIX_FAILURE" &&
++              cErr instanceof ImportError &&
++              cErr.code === "HARNESS_CLEANUP_ERROR" &&
++              cErr.details?.stage === "harness_cleanup_verify" &&
++              cErr.details?.targetRole === "database" &&
++              cErr.details?.targetPid === 52525 &&
++              !serialized.includes("secret_posix_tok") &&
++              serialized.includes("[REDACTED]")
++            );
++          }
+         );
+-        assert.deepEqual(events, ["identity_check:55789", "kill:55789", "identity_check:55789"]);
+-        assert.equal(handle.isStopped(), false, "Must NOT mark stopped when post-kill query fails");
+-        assert.equal(fs.existsSync(handle.tmpDir), true, "Must NOT delete tmpDir when post-kill query fails");
++        assert.equal(killCountsByPid.get(52525) || 0, 0, "Must not kill DB when ps query fails");
++        assert.equal(capturedHandle.isStopped(), false);
++        assert.equal(fs.existsSync(capturedHandle.tmpDir), true);
+ 
+-        // (c) Query recovers -> confirms both 55789 & 52525 are NOT_FOUND -> 0 extra kills, cleans tmpDir!
++        // Retry once ps recovers -> detects reparented DB (ppid=1) as alive_owned and cleans up cleanly
+         setQueryHook(null);
+         clearEvents();
+-        await handle.stop();
+-        assert.deepEqual(events, ["identity_check:55789", "identity_check:52525"]);
+-        assert.equal(killCountsByPid.get(55789), 1, "No second kill after query recovers and confirms exit");
+-        assert.equal(handle.isStopped(), true);
+-        assert.equal(fs.existsSync(handle.tmpDir), false);
++        await capturedHandle.stop();
++        assert.deepEqual(events, [
++          "identity_check:55789",
++          "identity_check:52525",
++          "kill:52525",
++          "identity_check:52525",
++        ]);
++        assert.equal(processTable.has(52525), false);
++        assert.equal(capturedHandle.isStopped(), true);
++        assert.equal(fs.existsSync(capturedHandle.tmpDir), false);
+         assert.equal(osKillAttempts.length, 0);
+       }
+     );
+   });
+ 
+-  // 4. Mandatory cleanup failure propagates non-zero/rejection from withOwnedIsolatedEmulator
++  // 4. Startup/pre-write ancestry guard remains strictly enforced on POSIX (unrelated DB ppid fails!)
++  await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
++    state.reportedDbPid = 52525;
++    await withDefaultAdapterOsSimulation(
++      { platform: "linux", ownerPid: 55789, dbPid: 52525, dbPort },
++      async ({ processTable, osKillAttempts }) => {
++        processTable.get(52525).parentPid = 1; // NOT a descendant of 55789 at startup!
++        await assert.rejects(
++          () =>
++            startOwnedIsolatedEmulator({
++              ports: { dbPort, hubPort, loggingPort: hubPort + 174 },
++              maxPortRetries: 0,
++              startupTimeoutMs: 1000,
++              pollIntervalMs: 20,
++              cleanupTimeoutMs: 250,
++              cleanupPollIntervalMs: 20,
++            }),
++          (err) => err instanceof ImportError && err.code === "HARNESS_OWNERSHIP_ERROR"
++        );
++        assert.equal(osKillAttempts.length, 0);
++      }
++    );
++  });
++});
++
++test("Task 4.0 A2 (P3-01): Single cleanup deadline bounds precheck, kill, non-zero probe, and post-verify with strictly decreasing OS budgets, fails on late status=0, preserves tmpDir, and grants fresh budget on retry", async () => {
++  // 1. Decreasing budget passed to OS commands within cleanupTimeoutMs=100 (succeeds within budget on both win32 & linux)
++  for (const simPlatform of ["win32", "linux"]) {
++    await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
++      state.reportedDbPid = 52525;
++      await withDefaultAdapterOsSimulation(
++        { platform: simPlatform, ownerPid: 55789, dbPid: 52525, dbPort },
++        async ({ recordedOsCalls, startRecordingEvents, setQueryHook, setKillHook, osKillAttempts }) => {
++          let virtualNow = 10_000;
++          let inCleanup = false;
++          const handle = await startOwnedIsolatedEmulator({
++            ports: { dbPort, hubPort, loggingPort: hubPort + 175 },
++            maxPortRetries: 0,
++            startupTimeoutMs: 2000,
++            pollIntervalMs: 20,
++            cleanupTimeoutMs: 100,
++            cleanupPollIntervalMs: 20,
++            nowImpl: () => (inCleanup ? virtualNow : Date.now()),
++            sleepImpl: async (ms) => {
++              if (!inCleanup) {
++                await new Promise((r) => setTimeout(r, ms));
++                return;
++              }
++              virtualNow += ms;
++            },
++          });
++
++          inCleanup = true;
++          startRecordingEvents();
++          setQueryHook((_pid, { options }) => {
++            assert.ok(options.timeout > 0, `OS query timeout must be > 0, got ${options.timeout}`);
++            virtualNow += 15; // each OS query consumes 15ms of the single 100ms budget
++            return undefined;
++          });
++          setKillHook((_pid, { options }) => {
++            if (simPlatform === "win32") {
++              assert.ok(options.timeout > 0, `OS kill timeout must be > 0, got ${options.timeout}`);
++            }
++            virtualNow += 30; // kill consumes 30ms
++            return undefined;
++          });
++
++          await handle.stop();
++          const spawnSyncTimeouts = recordedOsCalls.filter((c) => c.timeout !== null).map((c) => c.timeout);
++          if (simPlatform === "win32") {
++            // owner precheck (100) -> owner kill (85) -> owner postcheck (55) -> db postcheck (40)
++            assert.deepEqual(spawnSyncTimeouts, [100, 85, 55, 40]);
++          } else {
++            // owner precheck ps (100) -> [SIGTERM consumes 30ms] -> owner postcheck ps (55) -> db postcheck ps (40)
++            assert.deepEqual(spawnSyncTimeouts, [100, 55, 40]);
++          }
++          assert.equal(handle.isStopped(), true);
++          assert.equal(fs.existsSync(handle.tmpDir), false);
++          assert.equal(osKillAttempts.length, 0);
++        }
++      );
++    });
++  }
++
++  // 2. Reviewer's exact repro across BOTH win32 and simulated linux:
++  //    cleanupTimeoutMs=100, slow kill takes 250ms and returns status=0 at t=260ms ->
++  //    MUST reject HARNESS_CLEANUP_TIMEOUT_ERROR, initiate 0 post-kill queries, keep isStopped()=false
++  //    and tmpDir intact, include PID/role/port/stage/timing metadata, and allow clean retry with fresh 100ms budget!
++  for (const simPlatform of ["win32", "linux"]) {
++    await withControllableSimulatedEmulator(async ({ dbPort, hubPort, state }) => {
++      state.reportedDbPid = 52525;
++      await withDefaultAdapterOsSimulation(
++        { platform: simPlatform, ownerPid: 55789, dbPid: 52525, dbPort },
++        async ({
++          events,
++          recordedOsCalls,
++          startRecordingEvents,
++          clearEvents,
++          setQueryHook,
++          setKillHook,
++          osKillAttempts,
++        }) => {
++          let virtualNow = 20_000;
++          let inCleanup = false;
++          const handle = await startOwnedIsolatedEmulator({
++            ports: { dbPort, hubPort, loggingPort: hubPort + 176 },
++            maxPortRetries: 0,
++            startupTimeoutMs: 2000,
++            pollIntervalMs: 20,
++            cleanupTimeoutMs: 100,
++            cleanupPollIntervalMs: 20,
++            nowImpl: () => (inCleanup ? virtualNow : Date.now()),
++            sleepImpl: async (ms) => {
++              if (!inCleanup) {
++                await new Promise((r) => setTimeout(r, ms));
++                return;
++              }
++              virtualNow += ms;
++            },
++          });
++
++          inCleanup = true;
++          startRecordingEvents();
++          setQueryHook(() => {
++            virtualNow += 10;
++            return undefined;
++          });
++          setKillHook(() => {
++            virtualNow += 250; // slow kill blows the 100ms budget even though OS returns status 0!
++            return undefined;
++          });
++
++          await assert.rejects(
++            () => handle.stop(),
++            (err) =>
++              err instanceof ImportError &&
++              err.code === "HARNESS_CLEANUP_TIMEOUT_ERROR" &&
++              err.details?.stage === "harness_cleanup_kill" &&
++              err.details?.targetRole === "owner" &&
++              err.details?.targetPid === 55789 &&
++              err.details?.ownerPid === 55789 &&
++              err.details?.dbPid === 52525 &&
++              err.details?.dbPort === dbPort &&
++              err.details?.hubPort === hubPort &&
++              err.details?.cleanupTimeoutMs === 100 &&
++              err.details?.elapsedMs === 260 &&
++              err.details?.remainingMs === 0 &&
++              err.details?.lateStatusZero === true
++          );
++          // Zero post-kill operations started after deadline expired!
++          assert.deepEqual(events, ["identity_check:55789", "kill:55789"]);
++          if (simPlatform === "win32") {
++            assert.deepEqual(
++              recordedOsCalls.map((c) => c.timeout),
++              [100, 90]
++            );
++          } else {
++            assert.equal(recordedOsCalls[0].timeout, 100);
++          }
++          assert.equal(handle.isStopped(), false);
++          assert.equal(fs.existsSync(handle.tmpDir), true);
++
++          // Separate retry gets a brand-new 100ms deadline and completes cleanly (0 extra kills)
++          setKillHook(null);
++          setQueryHook(() => {
++            virtualNow += 10;
++            return undefined;
++          });
++          clearEvents();
++          await handle.stop();
++          assert.deepEqual(events, ["identity_check:55789", "identity_check:52525"]);
++          assert.deepEqual(
++            recordedOsCalls.map((c) => c.timeout),
++            [100, 90],
++            "Retry must receive a fresh 100ms budget that decreases across steps"
++          );
++          assert.equal(handle.isStopped(), true);
++          assert.equal(fs.existsSync(handle.tmpDir), false);
++          assert.equal(osKillAttempts.length, 0);
++        }
++      );
++    });
++  }
++
++  // 3. Non-zero taskkill probe receives only remaining budget (and never starts if expired);
++  //    ETIMEDOUT from OS returns HARNESS_CLEANUP_TIMEOUT_ERROR without ever passing timeout=0.
++  await withOsKillBoundaryGuard(async ({ osKillAttempts }) => {
++    let clock = 50_000;
++    const seenCalls = [];
++    assert.throws(
++      () =>
++        killProcessTree(
++          57010,
++          {},
++          {
++            platform: "win32",
++            deadlineMs: clock + 100,
++            nowImpl: () => clock,
++            ownerContext: {
++              ownerPid: 57010,
++              dbPid: 57011,
++              dbPort: 49200,
++              hubPort: 49201,
++              tmpDir: "C:\\temp\\budget",
++              cleanupTimeoutMs: 100,
++              cleanupStartedAt: clock,
++              targetRole: "owner",
++              targetPid: 57010,
++            },
++            spawnSyncImpl: (cmd, _args, opts) => {
++              seenCalls.push({ cmd, timeout: opts?.timeout });
++              if (cmd === "taskkill") {
++                clock += 75; // leaves 25ms for non-zero status probe
++                return { status: 1, signal: null, stdout: "", stderr: "ERROR: transient" };
++              }
++              clock += 30; // probe overruns remaining 25ms
++              return {
++                status: null,
++                signal: "SIGKILL",
++                error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }),
++                stdout: "",
++                stderr: "",
++              };
++            },
++          }
++        ),
++      (err) =>
++        err instanceof ImportError &&
++        err.code === "HARNESS_CLEANUP_TIMEOUT_ERROR" &&
++        err.details?.stage === "harness_cleanup_kill_probe" &&
++        err.details?.dbPort === 49200 &&
++        err.details?.hubPort === 49201 &&
++        err.details?.targetRole === "owner"
++    );
++    assert.deepEqual(seenCalls, [
++      { cmd: "taskkill", timeout: 100 },
++      { cmd: "powershell", timeout: 25 },
++    ]);
++
++    // When taskkill already exhausts full budget (105ms > 100ms), probe MUST NOT be called at all (0 probe calls!)
++    clock = 60_000;
++    const callsWhenExpired = [];
++    assert.throws(
++      () =>
++        killProcessTree(
++          57010,
++          {},
++          {
++            platform: "win32",
++            deadlineMs: clock + 100,
++            nowImpl: () => clock,
++            ownerContext: {
++              ownerPid: 57010,
++              dbPort: 49200,
++              hubPort: 49201,
++              cleanupTimeoutMs: 100,
++              cleanupStartedAt: clock,
++              targetRole: "owner",
++            },
++            spawnSyncImpl: (cmd, _args, opts) => {
++              callsWhenExpired.push({ cmd, timeout: opts?.timeout });
++              clock += 105;
++              return { status: 1, signal: null, stdout: "", stderr: "ERROR: failed" };
++            },
++          }
++        ),
++      (err) =>
++        err instanceof ImportError &&
++        err.code === "HARNESS_CLEANUP_TIMEOUT_ERROR" &&
++        err.details?.stage === "harness_cleanup_kill_probe"
++    );
++    assert.deepEqual(callsWhenExpired, [{ cmd: "taskkill", timeout: 100 }]);
++    assert.equal(osKillAttempts.length, 0);
++  });
++
++  // 4. Mandatory cleanup timeout propagates non-zero/rejection through withOwnedIsolatedEmulator
+   await assert.rejects(
+     () =>
+-      withOwnedIsolatedEmulator({}, async () => "body_ok", {
++      withOwnedIsolatedEmulator({}, async () => "ok", {
+         startEmulatorImpl: async () => ({
+           stop: async () => {
+-            throw new ImportError("HARNESS_CLEANUP_ERROR", "Post-kill verification failed", {
+-              stage: "harness_cleanup_verify",
++            throw new ImportError("HARNESS_CLEANUP_TIMEOUT_ERROR", "Timed out stopping emulator", {
++              stage: "harness_cleanup_timeout",
+             });
+           },
+         }),
+       }),
+-    (err) => err instanceof ImportError && err.code === "HARNESS_CLEANUP_ERROR"
++    (err) => err instanceof ImportError && err.code === "HARNESS_CLEANUP_TIMEOUT_ERROR"
+   );
+ });
++
++test("Task 4.0 A3 (P3-02): Simulation guard blocks unexpected OS commands per platform and restores process.platform cleanly in finally", async () => {
++  const originalPlatform = process.platform;
++  await assert.rejects(async () => {
++    await withDefaultAdapterOsSimulation({ platform: "linux", dbPort: 50000 }, async () => {
++      assert.equal(process.platform, "linux");
++      // Calling Windows-only taskkill while simulating Linux MUST be blocked immediately
++      cjsChildProcess.spawnSync("taskkill", ["/PID", "55789", "/T", "/F"], { encoding: "utf8" });
++    });
++  }, /UNEXPECTED_OS_COMMAND_IN_SIMULATION/);
++  assert.equal(process.platform, originalPlatform, "process.platform must be restored after exception");
++
++  await assert.rejects(async () => {
++    await withDefaultAdapterOsSimulation({ platform: "win32", dbPort: 50000 }, async () => {
++      assert.equal(process.platform, "win32");
++      // Calling POSIX ps while simulating Windows MUST be blocked immediately
++      cjsChildProcess.spawnSync("ps", ["-p", "55789", "-o", "pid=,ppid=,lstart=,args="], {
++        encoding: "utf8",
++      });
++    });
++  }, /UNEXPECTED_OS_COMMAND_IN_SIMULATION/);
++  assert.equal(process.platform, originalPlatform, "process.platform must be restored after win32 sim");
++});
