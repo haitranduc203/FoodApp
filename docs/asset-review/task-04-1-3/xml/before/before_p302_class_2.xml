@@ -1,0 +1,14 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="6" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-16T06:55:03" hostname="redacted-host">
+  <testsuite name="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" tests="6" failures="0" errors="0" skipped="0" time="30.318" timestamp="2026-12-16T06:55:03" hostname="redacted-host">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="cartScreen_ownerSwitchClosesDialog_clearCancelConfirmPreservesSession_andLongListScrollsAboveSummary" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="6.232" />
+    <testcase name="p301_constrainedLandscapeAndLargeFont_movesSummaryInline_allowsUpdatePriceStepNoteAndScrollToSummary" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="6.513" />
+    <testcase name="p203_realRoomAndCompose_ownerSwitchWhileOffCart_neverReplaysOldGuestDataAndUpdatesHomeBadge" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="3.417" />
+    <testcase name="tc03_04_homeToDetailToCart_noteMergeLiveBadgeSingleTopAndBackStack" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="9.520" />
+    <testcase name="task412_p301_realRoomCompose_cartResumeBefore5sTimeoutAfterOwnerSwitch_neverEmitsOrRendersGuestA" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="1.961" />
+    <testcase name="task412_p202_realRoomCompose_detailDraftResetsOnOwnerSwitch_andBAddsWithoutLeakingGuestA" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="2.675" />
+  </testsuite>
+</testsuites>

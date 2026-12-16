@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="2" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-16T09:52:17" hostname="redacted">
+  <testsuite name="com.example.foodapp.feature.CodexRoom412" tests="2" failures="0" errors="0" skipped="0" time="5.654" timestamp="2026-12-16T09:52:17" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="rotatedDraftCrossesGuest" classname="com.example.foodapp.feature.CodexRoom412" time="4.493" />
+    <testcase name="retryAfterFirstReadError" classname="com.example.foodapp.feature.CodexRoom412" time="1.161" />
+  </testsuite>
+</testsuites>

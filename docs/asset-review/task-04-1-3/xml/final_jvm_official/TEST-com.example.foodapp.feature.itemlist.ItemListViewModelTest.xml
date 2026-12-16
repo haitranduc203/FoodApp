@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.feature.itemlist.ItemListViewModelTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-16T07:29:37.356Z" hostname="redacted-host" time="0.031">
+  <properties/>
+  <testcase name="savedStateHandleCategoryId_filtersVisibleIncludingOutOfStockExcludingHiddenAndResolvesLiveTitle" classname="com.example.foodapp.feature.itemlist.ItemListViewModelTest" time="0.009"/>
+  <testcase name="p301_dualCategoryAndFoodsError_singleRetryCallsRetryMenuSyncOnce_andCategoryOnlyErrorCallsRetryCategories" classname="com.example.foodapp.feature.itemlist.ItemListViewModelTest" time="0.006"/>
+  <testcase name="errorState_staysStableOnRepeatedLoadCategoryAndRetriesOncePerRetryCall" classname="com.example.foodapp.feature.itemlist.ItemListViewModelTest" time="0.009"/>
+  <testcase name="rapidCategorySwitch_immediatelyFiltersTargetCategoryWithoutStaleOverwrite" classname="com.example.foodapp.feature.itemlist.ItemListViewModelTest" time="0.007"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

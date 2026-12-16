@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="1" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-16T06:53:02" hostname="redacted-host">
+  <testsuite name="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" tests="1" failures="0" errors="0" skipped="0" time="5.163" timestamp="2026-12-16T06:53:02" hostname="redacted-host">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="task412_p202_realRoomCompose_detailDraftResetsOnOwnerSwitch_andBAddsWithoutLeakingGuestA" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="5.163" />
+  </testsuite>
+</testsuites>

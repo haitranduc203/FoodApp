@@ -1,0 +1,3392 @@
+diff --git a/app/src/main/java/com/example/foodapp/domain/model/CartOperationResult.kt b/app/src/main/java/com/example/foodapp/domain/model/CartOperationResult.kt
+index b963ad9..565a808 100644
+--- a/app/src/main/java/com/example/foodapp/domain/model/CartOperationResult.kt
++++ b/app/src/main/java/com/example/foodapp/domain/model/CartOperationResult.kt
+@@ -13,6 +13,7 @@ enum class GuestSessionInactiveReason {
+     NOT_FOUND,
+     ENDED,
+     MERGED,
++    ALREADY_ACTIVE,
+ }
+ 
+ sealed interface CartOperationResult<out T> {
+diff --git a/app/src/main/java/com/example/foodapp/domain/model/MenuSyncState.kt b/app/src/main/java/com/example/foodapp/domain/model/MenuSyncState.kt
+index 664912d..a9fed5c 100644
+--- a/app/src/main/java/com/example/foodapp/domain/model/MenuSyncState.kt
++++ b/app/src/main/java/com/example/foodapp/domain/model/MenuSyncState.kt
+@@ -15,8 +15,12 @@ enum class UnverifiedReason {
+ }
+ 
+ sealed interface FoodVerificationResult {
+-    data class Orderable(val food: Food, val verifiedSyncGeneration: Long? = null) :
+-        FoodVerificationResult
++    data class Orderable(
++        val food: Food,
++        val verifiedSyncGeneration: Long? = null,
++        val verificationEpoch: Long? = null,
++        val foodMutationEpoch: Long? = null,
++    ) : FoodVerificationResult
+ 
+     data class OutOfStock(val food: Food) : FoodVerificationResult
+ 
+diff --git a/app/src/main/java/com/example/foodapp/domain/repository/CartRepository.kt b/app/src/main/java/com/example/foodapp/domain/repository/CartRepository.kt
+index 42c9321..0dd7317 100644
+--- a/app/src/main/java/com/example/foodapp/domain/repository/CartRepository.kt
++++ b/app/src/main/java/com/example/foodapp/domain/repository/CartRepository.kt
+@@ -36,6 +36,19 @@ interface CartRepository {
+         isWriteStillValid: () -> Boolean = { true },
+     ): CartOperationResult<CartItem>
+ 
++    /**
++     * Atomically creates the first active guest session and inserts [food] inside a single Room
++     * transaction ONLY when no active guest session exists at commit time. If another active guest
++     * session already exists, returns [CartOperationResult.SessionInactive] without modifying that
++     * session or creating an orphan session.
++     */
++    suspend fun addItemToNewFirstGuestIfNone(
++        food: Food,
++        quantity: Int,
++        note: String? = null,
++        isWriteStillValid: () -> Boolean = { true },
++    ): CartOperationResult<CartItem>
++
+     suspend fun updateItemQuantity(
+         owner: CartOwner,
+         cartItemId: Long,
+diff --git a/app/src/main/java/com/example/foodapp/domain/repository/FoodRepository.kt b/app/src/main/java/com/example/foodapp/domain/repository/FoodRepository.kt
+index 7a943d0..5ca5e6d 100644
+--- a/app/src/main/java/com/example/foodapp/domain/repository/FoodRepository.kt
++++ b/app/src/main/java/com/example/foodapp/domain/repository/FoodRepository.kt
+@@ -31,6 +31,39 @@ interface FoodRepository {
+     val isAppInForeground: StateFlow<Boolean>
+         get() = MutableStateFlow(true)
+ 
++    /**
++     * Monotonically increasing counter incremented whenever menu verification continuity breaks
++     * (app backgrounded, RTDB disconnected, sync entering Unverified/Error, or foreground/manual
++     * resync). Any verification captured at an earlier epoch is permanently invalidated even if
++     * connectivity later recovers with a newer sync generation.
++     */
++    val verificationEpoch: Long
++        get() = 0L
++
++    /**
++     * Monotonically increasing per-food revision incremented whenever [foodId]'s orderable state
++     * (visibility, availability, active flag, price, or schema validity) changes on a live
++     * snapshot. Detects ABA transitions (e.g., OOS -> available or 89k -> 97k -> 89k).
++     */
++    fun foodMutationEpoch(foodId: String): Long = 0L
++
++    fun isVerificationContinuityIntact(
++        foodId: String,
++        verifiedEpoch: Long?,
++        verifiedFoodMutationEpoch: Long? = null,
++    ): Boolean {
++        if (verifiedEpoch != null && verificationEpoch != verifiedEpoch) {
++            return false
++        }
++        if (
++            verifiedFoodMutationEpoch != null &&
++                foodMutationEpoch(foodId.trim()) != verifiedFoodMutationEpoch
++        ) {
++            return false
++        }
++        return true
++    }
++
+     val lastKnownStoreSettings: StoreSettings?
+         get() = null
+ 
+diff --git a/app/src/main/java/com/example/foodapp/data/repository/CartRepositoryImpl.kt b/app/src/main/java/com/example/foodapp/data/repository/CartRepositoryImpl.kt
+index 327fc1a..9994914 100644
+--- a/app/src/main/java/com/example/foodapp/data/repository/CartRepositoryImpl.kt
++++ b/app/src/main/java/com/example/foodapp/data/repository/CartRepositoryImpl.kt
+@@ -287,6 +287,69 @@ internal constructor(
+         }
+     }
+ 
++    override suspend fun addItemToNewFirstGuestIfNone(
++        food: Food,
++        quantity: Int,
++        note: String?,
++        isWriteStillValid: () -> Boolean,
++    ): CartOperationResult<CartItem> {
++        val invalidFoodReason = CartRules.validateFoodForCart(food)
++        if (invalidFoodReason != null) {
++            return CartOperationResult.InvalidFood(invalidFoodReason)
++        }
++        if (quantity < CartRules.MIN_LINE_QUANTITY) {
++            return CartOperationResult.InvalidQuantity(quantity)
++        }
++        if (quantity > CartRules.MAX_LINE_QUANTITY) {
++            return CartOperationResult.QuantityLimitExceeded(
++                currentQuantity = 0,
++                requestedQuantity = quantity,
++            )
++        }
++
++        val normalizedNote = CartRules.normalizeNote(note)
++
++        return try {
++            transactionRunner.run {
++                if (!isWriteStillValid()) {
++                    return@run CartOperationResult.WriteAborted
++                }
++                val existing = cartDao.findActiveGuestSession()
++                if (existing != null) {
++                    return@run CartOperationResult.SessionInactive(
++                        guestSessionId = existing.sessionId,
++                        reason = GuestSessionInactiveReason.ALREADY_ACTIVE,
++                    )
++                }
++                val now = clockMillis()
++                val createdOwner = createFreshActiveGuestSessionLocked(now)
++                if (!isWriteStillValid()) {
++                    throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
++                }
++                val entity =
++                    CartEntity(
++                        ownerKey = createdOwner.storageKey,
++                        foodId = food.id,
++                        foodName = food.name,
++                        imagePath = food.imagePath,
++                        unitPriceVnd = food.priceVnd,
++                        quantity = quantity,
++                        normalizedNote = normalizedNote,
++                        createdAt = now,
++                        updatedAt = now,
++                    )
++                val insertedId = cartDao.insert(entity)
++                CartOperationResult.Success(CartEntityMapper.toDomain(entity.copy(id = insertedId)))
++            }
++        } catch (abort: AbortOperationTransactionException) {
++            abort.result
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            CartOperationResult.StorageError(e)
++        }
++    }
++
+     override suspend fun updateItemQuantity(
+         owner: CartOwner,
+         cartItemId: Long,
+diff --git a/app/src/main/java/com/example/foodapp/data/repository/FoodRepositoryImpl.kt b/app/src/main/java/com/example/foodapp/data/repository/FoodRepositoryImpl.kt
+index 2fae4cc..4244d0b 100644
+--- a/app/src/main/java/com/example/foodapp/data/repository/FoodRepositoryImpl.kt
++++ b/app/src/main/java/com/example/foodapp/data/repository/FoodRepositoryImpl.kt
+@@ -10,6 +10,7 @@ import com.example.foodapp.domain.model.Category
+ import com.example.foodapp.domain.model.DataStreamState
+ import com.example.foodapp.domain.model.Food
+ import com.example.foodapp.domain.model.FoodVerificationResult
++import com.example.foodapp.domain.model.LiveFoodWriteValidity
+ import com.example.foodapp.domain.model.MenuFilters
+ import com.example.foodapp.domain.model.MenuSyncState
+ import com.example.foodapp.domain.model.StoreSettings
+@@ -19,6 +20,7 @@ import com.google.firebase.database.DataSnapshot
+ import com.google.firebase.database.DatabaseError
+ import com.google.firebase.database.FirebaseDatabase
+ import com.google.firebase.database.ValueEventListener
++import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.atomic.AtomicBoolean
+ import java.util.concurrent.atomic.AtomicLong
+ import java.util.concurrent.atomic.AtomicReference
+@@ -38,9 +40,10 @@ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.flow.callbackFlow
+-import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.flatMapLatest
++import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.flow.update
+ import kotlinx.coroutines.launch
+@@ -112,7 +115,20 @@ internal constructor(
+         val preserveLastSuccessOnReload: Boolean,
+     )
+ 
++    private data class FoodOrderableSignature(
++        val visible: Boolean,
++        val isAvailable: Boolean,
++        val canBeOrdered: Boolean,
++        val priceVnd: Long,
++        val isInvalid: Boolean,
++    )
++
+     private val syncGenerationCounter = AtomicLong(1L)
++    private val lastVerifiedSyncGeneration = AtomicLong(0L)
++    private val activeSyncIsCartVerifyOnly = AtomicBoolean(false)
++    private val verificationEpochCounter = AtomicLong(0L)
++    private val foodSignatures = ConcurrentHashMap<String, FoodOrderableSignature>()
++    private val foodMutationEpochs = ConcurrentHashMap<String, AtomicLong>()
+     private val completedCategoriesGen = AtomicLong(0L)
+     private val completedFoodsGen = AtomicLong(0L)
+     private val rtdbConnected = AtomicBoolean(!observeConnectionStatus)
+@@ -120,6 +136,12 @@ internal constructor(
+     private val isAppInForegroundFlag = AtomicBoolean(true)
+     private val _isAppInForeground = MutableStateFlow(true)
+     override val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
++    override val verificationEpoch: Long
++        get() = verificationEpochCounter.get()
++
++    override fun foodMutationEpoch(foodId: String): Long =
++        foodMutationEpochs[foodId.trim()]?.get() ?: 0L
++
+     private val lastReconnectMillis = AtomicLong(Long.MIN_VALUE)
+     private val activeSyncWatchdog = AtomicReference<Job?>(null)
+     private val verifyMutex = Mutex()
+@@ -172,13 +194,37 @@ internal constructor(
+             }
+         }
+ 
+-    override val menuSyncState: StateFlow<MenuSyncState> =
+-        combine(_menuSyncState, connectionObserverFlow) { syncState, _ -> syncState }
+-            .stateIn(
+-                scope = applicationScope,
+-                started = SharingStarted.WhileSubscribed(stopTimeoutMillis),
+-                initialValue = _menuSyncState.value,
+-            )
++    override val menuSyncState: StateFlow<MenuSyncState> = _menuSyncState.asStateFlow()
++
++    init {
++        if (observeConnectionStatus) {
++            applicationScope.launch {
++                var connectionJob: Job? = null
++                var stopJob: Job? = null
++                _menuSyncState.subscriptionCount
++                    .map { it > 0 }
++                    .distinctUntilChanged()
++                    .collect { hasSubscribers ->
++                        if (hasSubscribers) {
++                            stopJob?.cancel()
++                            stopJob = null
++                            if (connectionJob == null || connectionJob?.isActive != true) {
++                                connectionJob = launch { connectionObserverFlow.collect {} }
++                            }
++                        } else {
++                            stopJob?.cancel()
++                            stopJob = launch {
++                                if (stopTimeoutMillis > 0L) {
++                                    delay(stopTimeoutMillis)
++                                }
++                                connectionJob?.cancel()
++                                connectionJob = null
++                            }
++                        }
++                    }
++            }
++        }
++    }
+ 
+     override val lastKnownStoreSettings: StoreSettings?
+         get() = lastKnownStoreSettingsRef.get()
+@@ -249,6 +295,7 @@ internal constructor(
+             )
+ 
+     override fun retryCategories() {
++        verificationEpochCounter.incrementAndGet()
+         startBoundedMenuResync(
+             reason = "retry_categories",
+             triggerReconnectIfDisconnected = true,
+@@ -259,6 +306,7 @@ internal constructor(
+     }
+ 
+     override fun retryFoods() {
++        verificationEpochCounter.incrementAndGet()
+         startBoundedMenuResync(
+             reason = "retry_foods",
+             triggerReconnectIfDisconnected = true,
+@@ -276,6 +324,7 @@ internal constructor(
+     }
+ 
+     override fun retryMenuSync() {
++        verificationEpochCounter.incrementAndGet()
+         startBoundedMenuResync(
+             reason = "manual_retry_menu_sync",
+             triggerReconnectIfDisconnected = true,
+@@ -288,12 +337,16 @@ internal constructor(
+     override fun onAppBackgrounded() {
+         isAppInForegroundFlag.set(false)
+         _isAppInForeground.value = false
++        activeSyncIsCartVerifyOnly.set(false)
++        verificationEpochCounter.incrementAndGet()
+         cancelActiveSyncWatchdog()
+     }
+ 
+     override fun onAppForegrounded() {
+         isAppInForegroundFlag.set(true)
+         _isAppInForeground.value = true
++        activeSyncIsCartVerifyOnly.set(false)
++        verificationEpochCounter.incrementAndGet()
+         LOGGER.log(
+             Level.INFO,
+             "App returned to foreground (rtdbConnected=${rtdbConnected.get()}); starting fresh menu verification",
+@@ -315,6 +368,48 @@ internal constructor(
+         }
+     }
+ 
++    override fun validateLiveFoodForCartWrite(
++        foodId: String,
++        expectedPriceVnd: Long,
++        verifiedSyncGeneration: Long?,
++    ): LiveFoodWriteValidity {
++        if (!isAppInForegroundFlag.get()) return LiveFoodWriteValidity.Unverified
++        if (observeConnectionStatus && !rtdbConnected.get()) {
++            return LiveFoodWriteValidity.Unverified
++        }
++        val currentSync = _menuSyncState.value
++        val lastVerifiedGen = lastVerifiedSyncGeneration.get()
++        val syncValid =
++            when (currentSync) {
++                is MenuSyncState.Verified ->
++                    verifiedSyncGeneration == null ||
++                        currentSync.syncGeneration >= verifiedSyncGeneration
++                is MenuSyncState.Syncing ->
++                    verifiedSyncGeneration != null &&
++                        lastVerifiedGen >= verifiedSyncGeneration &&
++                        activeSyncIsCartVerifyOnly.get()
++                is MenuSyncState.Unverified -> false
++            }
++        if (!syncValid) return LiveFoodWriteValidity.Unverified
++        val cleanFoodId = foodId.trim()
++        if (cleanFoodId.isBlank()) return LiveFoodWriteValidity.Unavailable
++        if (cleanFoodId in _invalidFoodIds.value) return LiveFoodWriteValidity.Unavailable
++        val categories = lastValidCategories.get() ?: return LiveFoodWriteValidity.Unverified
++        val foods = lastValidFoods.get() ?: return LiveFoodWriteValidity.Unverified
++        val liveFood =
++            MenuFilters.findVisibleFoodById(
++                foods = foods,
++                categories = categories,
++                foodId = cleanFoodId,
++            ) ?: return LiveFoodWriteValidity.Unavailable
++        if (!liveFood.isAvailable) return LiveFoodWriteValidity.OutOfStock(liveFood)
++        if (!liveFood.canBeOrdered) return LiveFoodWriteValidity.Unavailable
++        if (liveFood.priceVnd != expectedPriceVnd) {
++            return LiveFoodWriteValidity.PriceChanged(liveFood)
++        }
++        return LiveFoodWriteValidity.Valid(liveFood)
++    }
++
+     override suspend fun verifyOrderableFoodForCart(foodId: String): FoodVerificationResult =
+         verifyMutex.withLock {
+             val cleanFoodId = foodId.trim()
+@@ -322,7 +417,7 @@ internal constructor(
+                 return@withLock FoodVerificationResult.Unavailable
+             }
+             if (observeConnectionStatus && !rtdbConnected.get()) {
+-                _menuSyncState.value = MenuSyncState.Unverified(UnverifiedReason.DISCONNECTED)
++                markMenuUnverified(UnverifiedReason.DISCONNECTED)
+                 return@withLock FoodVerificationResult.Unverified(UnverifiedReason.DISCONNECTED)
+             }
+             if (!isAppInForegroundFlag.get()) {
+@@ -331,6 +426,7 @@ internal constructor(
+                 )
+             }
+ 
++            val epochAtStart = verificationEpochCounter.get()
+             coroutineScope {
+                 val syncKeeper = launch { menuSyncState.collect {} }
+                 val categoriesKeeper = launch { categoriesState.collect {} }
+@@ -343,6 +439,7 @@ internal constructor(
+                             allowHalfOpenReconnect = false,
+                             forceReloadCategories = false,
+                             forceReloadFoods = false,
++                            isCartVerifyOnly = true,
+                         )
+ 
+                     val terminalState =
+@@ -368,7 +465,7 @@ internal constructor(
+                             }
+                         if (syncGenerationCounter.get() == verifyGen) {
+                             cancelActiveSyncWatchdog()
+-                            _menuSyncState.value = MenuSyncState.Unverified(reason)
++                            markMenuUnverified(reason)
+                         }
+                         return@coroutineScope FoodVerificationResult.Unverified(reason)
+                     }
+@@ -397,7 +494,11 @@ internal constructor(
+                     if (!freshFood.canBeOrdered) {
+                         return@coroutineScope FoodVerificationResult.Unavailable
+                     }
+-                    if (!isAppInForegroundFlag.get()) {
++                    if (
++                        !isAppInForegroundFlag.get() ||
++                            (observeConnectionStatus && !rtdbConnected.get()) ||
++                            verificationEpochCounter.get() != epochAtStart
++                    ) {
+                         return@coroutineScope FoodVerificationResult.Unverified(
+                             UnverifiedReason.VERIFICATION_FAILED
+                         )
+@@ -405,6 +506,8 @@ internal constructor(
+                     FoodVerificationResult.Orderable(
+                         food = freshFood,
+                         verifiedSyncGeneration = terminalState.syncGeneration,
++                        verificationEpoch = epochAtStart,
++                        foodMutationEpoch = foodMutationEpoch(cleanFoodId),
+                     )
+                 } finally {
+                     syncKeeper.cancel()
+@@ -457,13 +560,14 @@ internal constructor(
+             }
+         } else {
+             if (previouslyConnected || hasEverConnected.get()) {
++                val inForegroundAtDrop = isAppInForegroundFlag.get()
+                 LOGGER.log(
+                     Level.WARNING,
+-                    "RTDB .info/connected dropped to false (inForeground=${isAppInForegroundFlag.get()})",
++                    "RTDB .info/connected dropped to false (inForeground=$inForegroundAtDrop)",
+                 )
+                 cancelActiveSyncWatchdog()
+-                _menuSyncState.value = MenuSyncState.Unverified(UnverifiedReason.DISCONNECTED)
+-                if (previouslyConnected && isAppInForegroundFlag.get()) {
++                markMenuUnverified(UnverifiedReason.DISCONNECTED)
++                if (previouslyConnected && inForegroundAtDrop) {
+                     startBoundedMenuResync(
+                         reason = "foreground_connection_drop",
+                         triggerReconnectIfDisconnected = true,
+@@ -482,10 +586,17 @@ internal constructor(
+         allowHalfOpenReconnect: Boolean,
+         forceReloadCategories: Boolean,
+         forceReloadFoods: Boolean,
++        isCartVerifyOnly: Boolean = false,
+     ): Long {
+         val nextGen = syncGenerationCounter.incrementAndGet()
+         completedCategoriesGen.set(0L)
+         completedFoodsGen.set(0L)
++        activeSyncIsCartVerifyOnly.set(
++            isCartVerifyOnly &&
++                isAppInForegroundFlag.get() &&
++                (!observeConnectionStatus || rtdbConnected.get()) &&
++                lastVerifiedSyncGeneration.get() > 0L
++        )
+         _menuSyncState.value = MenuSyncState.Syncing
+ 
+         val reconnectedAtStart =
+@@ -503,23 +614,35 @@ internal constructor(
+             "Menu resync gen=$nextGen reason=$reason preserveCategories=$preserveCategories preserveFoods=$preserveFoods",
+         )
+ 
+-        categoriesRequest.update {
+-            StreamRequest(
+-                sequence = it.sequence + 1L,
+-                syncGeneration = nextGen,
+-                preserveLastSuccessOnReload = preserveCategories,
+-            )
++        categoriesRequest.update { current ->
++            if (nextGen < current.syncGeneration) {
++                current
++            } else {
++                StreamRequest(
++                    sequence = current.sequence + 1L,
++                    syncGeneration = nextGen,
++                    preserveLastSuccessOnReload = preserveCategories,
++                )
++            }
+         }
+-        foodsRequest.update {
+-            StreamRequest(
+-                sequence = it.sequence + 1L,
+-                syncGeneration = nextGen,
+-                preserveLastSuccessOnReload = preserveFoods,
+-            )
++        foodsRequest.update { current ->
++            if (nextGen < current.syncGeneration) {
++                current
++            } else {
++                StreamRequest(
++                    sequence = current.sequence + 1L,
++                    syncGeneration = nextGen,
++                    preserveLastSuccessOnReload = preserveFoods,
++                )
++            }
+         }
+ 
+         val totalTimeoutMs = initialConnectTimeoutMillis
+-        if (totalTimeoutMs != null && observeConnectionStatus) {
++        if (
++            totalTimeoutMs != null &&
++                observeConnectionStatus &&
++                syncGenerationCounter.get() == nextGen
++        ) {
+             val watchdog =
+                 applicationScope.launch {
+                     val halfOpenMs =
+@@ -571,7 +694,7 @@ internal constructor(
+                         Level.WARNING,
+                         "Menu sync gen=$nextGen ($reason) timed out after ${totalTimeoutMs}ms -> Unverified($timeoutReason)",
+                     )
+-                    _menuSyncState.value = MenuSyncState.Unverified(timeoutReason)
++                    markMenuUnverified(timeoutReason)
+                 }
+             activeSyncWatchdog.getAndSet(watchdog)?.cancel()
+         } else {
+@@ -615,7 +738,7 @@ internal constructor(
+                     } else {
+                         UnverifiedReason.VERIFICATION_FAILED
+                     }
+-                _menuSyncState.value = MenuSyncState.Unverified(reason)
++                markMenuUnverified(reason)
+             }
+             is DataStreamState.Loading -> Unit
+         }
+@@ -637,12 +760,18 @@ internal constructor(
+                     } else {
+                         UnverifiedReason.VERIFICATION_FAILED
+                     }
+-                _menuSyncState.value = MenuSyncState.Unverified(reason)
++                markMenuUnverified(reason)
+             }
+             is DataStreamState.Loading -> Unit
+         }
+     }
+ 
++    private fun markMenuUnverified(reason: UnverifiedReason) {
++        activeSyncIsCartVerifyOnly.set(false)
++        verificationEpochCounter.incrementAndGet()
++        _menuSyncState.value = MenuSyncState.Unverified(reason)
++    }
++
+     private fun isGenerationVerified(generation: Long): Boolean {
+         val connectedOk = !observeConnectionStatus || rtdbConnected.get()
+         return connectedOk &&
+@@ -656,6 +785,8 @@ internal constructor(
+         val currentGen = syncGenerationCounter.get()
+         if (isGenerationVerified(currentGen)) {
+             cancelActiveSyncWatchdog()
++            activeSyncIsCartVerifyOnly.set(false)
++            lastVerifiedSyncGeneration.set(currentGen)
+             val prev = _menuSyncState.value
+             if (prev !is MenuSyncState.Verified || prev.syncGeneration != currentGen) {
+                 LOGGER.log(Level.INFO, "Menu sync verified gen=$currentGen")
+@@ -664,6 +795,37 @@ internal constructor(
+         }
+     }
+ 
++    private fun updateFoodOrderableSignatures() {
++        val categories = lastValidCategories.get() ?: return
++        val foods = lastValidFoods.get() ?: return
++        val invalidIds = _invalidFoodIds.value
++        val validCategoryIds = categories.mapTo(HashSet()) { it.id }
++        val foodsById = foods.associateBy { it.id }
++        val allTrackedIds =
++            HashSet<String>(foodsById.keys.size + invalidIds.size + foodSignatures.size)
++        allTrackedIds.addAll(foodsById.keys)
++        allTrackedIds.addAll(invalidIds)
++        allTrackedIds.addAll(foodSignatures.keys)
++        for (foodId in allTrackedIds) {
++            val food = foodsById[foodId]
++            val isInvalid = foodId in invalidIds
++            val visible =
++                food != null && !isInvalid && food.isActive && food.categoryId in validCategoryIds
++            val signature =
++                FoodOrderableSignature(
++                    visible = visible,
++                    isAvailable = visible && food.isAvailable,
++                    canBeOrdered = visible && food.canBeOrdered,
++                    priceVnd = if (visible) food.priceVnd else -1L,
++                    isInvalid = isInvalid,
++                )
++            val previous = foodSignatures.put(foodId, signature)
++            if (previous != null && previous != signature) {
++                foodMutationEpochs.computeIfAbsent(foodId) { AtomicLong(0L) }.incrementAndGet()
++            }
++        }
++    }
++
+     private fun cancelActiveSyncWatchdog() {
+         activeSyncWatchdog.getAndSet(null)?.cancel()
+     }
+@@ -730,7 +892,10 @@ internal constructor(
+                         }
+                     if (lastValidValue != null) {
+                         when (mappedState) {
+-                            is DataStreamState.Success -> lastValidValue.set(mappedState.data)
++                            is DataStreamState.Success -> {
++                                lastValidValue.set(mappedState.data)
++                                updateFoodOrderableSignatures()
++                            }
+                             is DataStreamState.Error -> lastValidValue.set(null)
+                             is DataStreamState.Loading -> Unit
+                         }
+diff --git a/app/src/main/java/com/example/foodapp/domain/usecase/ObserveActiveGuestCartUseCase.kt b/app/src/main/java/com/example/foodapp/domain/usecase/ObserveActiveGuestCartUseCase.kt
+index 3a9f1c3..e71ca51 100644
+--- a/app/src/main/java/com/example/foodapp/domain/usecase/ObserveActiveGuestCartUseCase.kt
++++ b/app/src/main/java/com/example/foodapp/domain/usecase/ObserveActiveGuestCartUseCase.kt
+@@ -5,6 +5,8 @@ import com.example.foodapp.domain.model.CartItem
+ import com.example.foodapp.domain.model.CartOwner
+ import com.example.foodapp.domain.model.CartTotalResult
+ import com.example.foodapp.domain.repository.CartRepository
++import java.util.concurrent.atomic.AtomicInteger
++import java.util.concurrent.atomic.AtomicLong
+ import java.util.logging.Level
+ import java.util.logging.Logger
+ import javax.inject.Inject
+@@ -12,15 +14,16 @@ import javax.inject.Singleton
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.FlowCollector
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+-import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.flow.catch
+-import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.flatMapLatest
++import kotlinx.coroutines.flow.flow
+ import kotlinx.coroutines.flow.flowOf
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.onStart
+@@ -106,6 +109,69 @@ internal constructor(
+         retryTrigger.update { it + 1L }
+     }
+ 
++    /**
++     * Subscribes to the shared [cartState] while verifying the live active guest owner from
++     * [CartRepository.getActiveGuestOwner] on collection start. Any stale cached emission belonging
++     * to a previous guest owner (for example when another screen is still collecting [cartState]
++     * and the shared flow has not yet processed a concurrent guest switch) is suppressed so the
++     * returning collector only ever observes clean [ActiveGuestCartState.Loading] followed by the
++     * current owner's state.
++     */
++    fun observeCartStateVerifiedOnStart(): Flow<ActiveGuestCartState> = flow {
++        emit(ActiveGuestCartState.Loading(activeOwner = null))
++        val ownerAtStart =
++            try {
++                cartRepository.getActiveGuestOwner()
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                LOGGER.log(
++                    Level.WARNING,
++                    "Failed to verify active guest owner on cart resubscription",
++                    e,
++                )
++                emit(ActiveGuestCartState.ReadError(cause = e))
++                return@flow
++            }
++        var syncedWithLiveOwner = false
++        cartState.collect { state ->
++            if (!syncedWithLiveOwner) {
++                val stateOwner = state.activeOwner
++                val matchesStartOwner =
++                    when (state) {
++                        is ActiveGuestCartState.Ready -> stateOwner == ownerAtStart
++                        is ActiveGuestCartState.Loading ->
++                            stateOwner == null || stateOwner == ownerAtStart
++                        is ActiveGuestCartState.ReadError -> true
++                    }
++                if (!matchesStartOwner) {
++                    val latestOwner =
++                        try {
++                            cartRepository.getActiveGuestOwner()
++                        } catch (e: CancellationException) {
++                            throw e
++                        } catch (e: Exception) {
++                            emit(ActiveGuestCartState.ReadError(cause = e))
++                            return@collect
++                        }
++                    if (stateOwner != latestOwner) {
++                        return@collect
++                    }
++                }
++                if (
++                    state is ActiveGuestCartState.Ready ||
++                        state is ActiveGuestCartState.ReadError ||
++                        (state is ActiveGuestCartState.Loading &&
++                            ownerAtStart != null &&
++                            stateOwner == ownerAtStart)
++                ) {
++                    syncedWithLiveOwner = true
++                }
++            }
++            emit(state)
++        }
++    }
++
+     internal fun createCartStateFlow(trigger: Flow<Long>): Flow<ActiveGuestCartState> =
+         trigger.flatMapLatest {
+             cartRepository
+@@ -182,45 +248,112 @@ internal constructor(
+ }
+ 
+ /**
+- * Converts a cold [Flow] into a hot [StateFlow] that stops upstream collection after
+- * [stopTimeoutMillis] with zero subscribers AND resets its cached value to [resetValue] when
+- * stopped so stale previous-session UI state can never be replayed upon resubscription.
+- *
+- * Short resubscriptions within [stopTimeoutMillis] (such as configuration changes) cancel the
+- * pending stop timer and preserve the live upstream subscription seamlessly.
++ * Converts a cold [Flow] into a hot [StateFlow] that synchronously resets its exposed value to
++ * [resetValue] whenever its active collector count drops to zero OR a new collector subscribes
++ * after a zero-collector gap. Upstream collection is stopped after [stopTimeoutMillis] without
++ * collectors, and a fresh upstream collection session starts on resubscription so stale
++ * previous-session state can never be replayed even when returning before [stopTimeoutMillis].
+  */
+ internal fun <T> Flow<T>.stateInResettingOnStop(
+     scope: CoroutineScope,
+     stopTimeoutMillis: Long,
+     initialValue: T,
+     resetValue: T = initialValue,
+-): StateFlow<T> {
+-    val state = MutableStateFlow(initialValue)
+-    scope.launch {
+-        var upstreamJob: Job? = null
+-        var stopJob: Job? = null
+-        state.subscriptionCount
+-            .map { it > 0 }
+-            .distinctUntilChanged()
+-            .collect { hasSubscribers ->
+-                if (hasSubscribers) {
++): StateFlow<T> =
++    ResettingOnUnsubscribeStateFlow(
++        upstream = this,
++        scope = scope,
++        stopTimeoutMillis = stopTimeoutMillis,
++        initialValue = initialValue,
++        resetValue = resetValue,
++    )
++
++@OptIn(ExperimentalForInheritanceCoroutinesApi::class)
++private class ResettingOnUnsubscribeStateFlow<T>(
++    private val upstream: Flow<T>,
++    scope: CoroutineScope,
++    private val stopTimeoutMillis: Long,
++    initialValue: T,
++    private val resetValue: T,
++) : StateFlow<T> {
++    private val backing = MutableStateFlow(initialValue)
++    private val activeCollectors = AtomicInteger(0)
++    private val sessionGeneration = AtomicLong(0L)
++    private val lifecycleEvents = MutableStateFlow(0L)
++
++    override val value: T
++        get() = if (activeCollectors.get() > 0) backing.value else resetValue
++
++    override val replayCache: List<T>
++        get() = listOf(value)
++
++    init {
++        scope.launch {
++            var upstreamJob: Job? = null
++            var stopJob: Job? = null
++            var runningGen = -1L
++            lifecycleEvents.collect {
++                val hasCollectors = activeCollectors.get() > 0
++                if (hasCollectors) {
+                     stopJob?.cancel()
+                     stopJob = null
+-                    if (upstreamJob == null || upstreamJob?.isActive != true) {
+-                        upstreamJob = launch { collect { value -> state.value = value } }
++                    val targetGen = sessionGeneration.get()
++                    if (
++                        upstreamJob == null ||
++                            upstreamJob?.isActive != true ||
++                            runningGen != targetGen
++                    ) {
++                        upstreamJob?.cancel()
++                        runningGen = targetGen
++                        upstreamJob = launch {
++                            upstream.collect { emitted ->
++                                if (
++                                    activeCollectors.get() > 0 &&
++                                        sessionGeneration.get() == targetGen
++                                ) {
++                                    backing.value = emitted
++                                }
++                            }
++                        }
+                     }
+                 } else {
++                    backing.value = resetValue
+                     stopJob?.cancel()
+-                    stopJob = launch {
+-                        if (stopTimeoutMillis > 0L) {
++                    if (stopTimeoutMillis > 0L) {
++                        stopJob = launch {
+                             delay(stopTimeoutMillis)
++                            if (activeCollectors.get() == 0) {
++                                upstreamJob?.cancel()
++                                upstreamJob = null
++                                runningGen = -1L
++                                backing.value = resetValue
++                            }
+                         }
++                    } else {
+                         upstreamJob?.cancel()
+                         upstreamJob = null
+-                        state.value = resetValue
++                        runningGen = -1L
+                     }
+                 }
+             }
++        }
++    }
++
++    override suspend fun collect(collector: FlowCollector<T>): Nothing {
++        val newCount = activeCollectors.incrementAndGet()
++        if (newCount == 1) {
++            sessionGeneration.incrementAndGet()
++            backing.value = resetValue
++            lifecycleEvents.update { it + 1L }
++        }
++        try {
++            backing.collect(collector)
++        } finally {
++            val remaining = activeCollectors.decrementAndGet()
++            if (remaining == 0) {
++                backing.value = resetValue
++                lifecycleEvents.update { it + 1L }
++            }
++        }
+     }
+-    return state.asStateFlow()
+ }
+diff --git a/app/src/main/java/com/example/foodapp/feature/home/HomeViewModel.kt b/app/src/main/java/com/example/foodapp/feature/home/HomeViewModel.kt
+index 6f3dbdb..9b23c45 100644
+--- a/app/src/main/java/com/example/foodapp/feature/home/HomeViewModel.kt
++++ b/app/src/main/java/com/example/foodapp/feature/home/HomeViewModel.kt
+@@ -31,7 +31,8 @@ constructor(
+ ) : ViewModel() {
+ 
+     val cartBadgeCount: StateFlow<Int> =
+-        observeActiveGuestCartUseCase.cartState
++        observeActiveGuestCartUseCase
++            .observeCartStateVerifiedOnStart()
+             .map { it.badgeQuantity }
+             .stateInResettingOnStop(
+                 scope = viewModelScope,
+diff --git a/app/src/main/java/com/example/foodapp/feature/fooddetail/FoodDetailViewModel.kt b/app/src/main/java/com/example/foodapp/feature/fooddetail/FoodDetailViewModel.kt
+index 236a1d5..63f531a 100644
+--- a/app/src/main/java/com/example/foodapp/feature/fooddetail/FoodDetailViewModel.kt
++++ b/app/src/main/java/com/example/foodapp/feature/fooddetail/FoodDetailViewModel.kt
+@@ -20,18 +20,21 @@ import com.example.foodapp.domain.model.MenuFilters
+ import com.example.foodapp.domain.model.MenuSyncState
+ import com.example.foodapp.domain.repository.CartRepository
+ import com.example.foodapp.domain.repository.FoodRepository
+-import com.example.foodapp.domain.usecase.ActiveGuestCartState
+ import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
+ import com.example.foodapp.domain.usecase.stateInResettingOnStop
+ import dagger.hilt.android.lifecycle.HiltViewModel
++import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicReference
+ import javax.inject.Inject
+ import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.channels.Channel
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.flow.catch
+ import kotlinx.coroutines.flow.combine
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.receiveAsFlow
+@@ -84,20 +87,21 @@ constructor(
+         val confirmedPriceVnd: Long,
+     )
+ 
++    private data class PendingRestoredDraft(
++        val ownerMarker: String,
++        val foodId: String,
++        val quantity: Int,
++        val note: String,
++    )
++
+     private val _foodId =
+         MutableStateFlow(savedStateHandle.get<String>(Screen.Detail.ARG_FOOD_ID)?.trim().orEmpty())
+     val foodId: StateFlow<String> = _foodId.asStateFlow()
+ 
+-    private val _quantity =
+-        MutableStateFlow(
+-            (savedStateHandle.get<Int>(KEY_QUANTITY) ?: MIN_QUANTITY).coerceIn(
+-                MIN_QUANTITY,
+-                MAX_QUANTITY,
+-            )
+-        )
++    private val _quantity = MutableStateFlow(MIN_QUANTITY)
+     val quantity: StateFlow<Int> = _quantity.asStateFlow()
+ 
+-    private val _note = MutableStateFlow(savedStateHandle.get<String>(KEY_NOTE).orEmpty())
++    private val _note = MutableStateFlow("")
+     val note: StateFlow<String> = _note.asStateFlow()
+ 
+     private val _isVerifyingAddToCart = MutableStateFlow(false)
+@@ -110,29 +114,28 @@ constructor(
+     val events: Flow<FoodDetailEvent> = _events.receiveAsFlow()
+ 
+     private var confirmedCartLinePrice: ConfirmedCartLinePrice? = null
+-    private var lastObservedOwner: CartOwner.Guest? = null
+-    private var hasObservedOwner: Boolean = false
++    private val currentObservedOwnerRef = AtomicReference<CartOwner.Guest?>(null)
++    private val hasConfirmedInitialOwner = AtomicBoolean(false)
++    private val isExecutingAtomicFirstAdd = AtomicBoolean(false)
++    private val pendingOwnerObservedDuringFirstAdd = AtomicReference<CartOwner.Guest?>(null)
++    private val sawOwnerEmissionDuringFirstAdd = AtomicBoolean(false)
++    private var activeAddToCartJob: Job? = null
++    private var userEditedBeforeOwnerResolved: Boolean = false
++    private var pendingRestoredDraft: PendingRestoredDraft? = extractPendingRestoredDraft()
++
++    init {
++        viewModelScope.launch {
++            cartRepository
++                .observeActiveGuestOwner()
++                .catch { error -> if (error is CancellationException) throw error }
++                .collect { activeOwner -> onActiveGuestOwnerObserved(activeOwner) }
++        }
++    }
+ 
+     val cartBadgeCount: StateFlow<Int> =
+-        observeActiveGuestCartUseCase.cartState
+-            .map { cartState ->
+-                val confirmedOwner: CartOwner.Guest? =
+-                    when (cartState) {
+-                        is ActiveGuestCartState.Ready -> cartState.activeOwner
+-                        is ActiveGuestCartState.Loading -> cartState.activeOwner
+-                        is ActiveGuestCartState.ReadError -> cartState.activeOwner
+-                    }
+-                val isKnownOwnerState =
+-                    cartState is ActiveGuestCartState.Ready || confirmedOwner != null
+-                if (isKnownOwnerState) {
+-                    if (hasObservedOwner && confirmedOwner != lastObservedOwner) {
+-                        confirmedCartLinePrice = null
+-                    }
+-                    hasObservedOwner = true
+-                    lastObservedOwner = confirmedOwner
+-                }
+-                cartState.badgeQuantity
+-            }
++        observeActiveGuestCartUseCase
++            .observeCartStateVerifiedOnStart()
++            .map { it.badgeQuantity }
+             .stateInResettingOnStop(
+                 scope = viewModelScope,
+                 stopTimeoutMillis = STOP_TIMEOUT_MILLIS,
+@@ -250,16 +253,21 @@ constructor(
+     fun selectFoodId(nextFoodId: String) {
+         val cleanId = nextFoodId.trim()
+         if (cleanId.isBlank() || cleanId == _foodId.value) return
++        cancelActiveAddToCartAndDrainEvents()
++        pendingRestoredDraft = null
+         _foodId.value = cleanId
+         savedStateHandle[Screen.Detail.ARG_FOOD_ID] = cleanId
+         _addToCartNotice.value = null
+         confirmedCartLinePrice = null
+-        setQuantity(MIN_QUANTITY)
+-        setNote("")
++        resetDraftStateForCurrentOwner()
+     }
+ 
+     fun updateNote(rawNote: String) {
+         val bounded = rawNote.take(MAX_NOTE_LENGTH)
++        if (!hasConfirmedInitialOwner.get()) {
++            userEditedBeforeOwnerResolved = true
++            pendingRestoredDraft = null
++        }
+         if (bounded == _note.value) return
+         _addToCartNotice.value = null
+         confirmedCartLinePrice = null
+@@ -269,6 +277,10 @@ constructor(
+     fun incrementQuantity() {
+         val currentFood = (foodDetailState.value as? FoodDetailUiState.Success)?.food
+         if (currentFood != null && !currentFood.canBeOrdered) return
++        if (!hasConfirmedInitialOwner.get()) {
++            userEditedBeforeOwnerResolved = true
++            pendingRestoredDraft = null
++        }
+         _addToCartNotice.value = null
+         setQuantity((_quantity.value + 1).coerceAtMost(MAX_QUANTITY))
+     }
+@@ -276,6 +288,10 @@ constructor(
+     fun decrementQuantity() {
+         val currentFood = (foodDetailState.value as? FoodDetailUiState.Success)?.food
+         if (currentFood != null && !currentFood.canBeOrdered) return
++        if (!hasConfirmedInitialOwner.get()) {
++            userEditedBeforeOwnerResolved = true
++            pendingRestoredDraft = null
++        }
+         _addToCartNotice.value = null
+         setQuantity((_quantity.value - 1).coerceAtLeast(MIN_QUANTITY))
+     }
+@@ -292,13 +308,18 @@ constructor(
+ 
+     /**
+      * Verifies the currently displayed food item against live Firebase RTDB data before writing to
+-     * the Room cart via [CartRepository.addItem]:
++     * the Room cart:
+      * - Locks during both verification and Room write to prevent double-adds from rapid taps.
+      * - Never holds a Room transaction open across network verification.
+-     * - Captures active guest owner before verification; if the session rotates while verification
+-     *   is in flight, aborts cleanly without writing to the new session.
+-     * - Requires explicit re-confirmation when live price changed relative to either the displayed
+-     *   price OR an existing matching Room cart line.
++     * - Captures active guest owner before verification; if the session rotates or another guest
++     *   appears while verification or first-owner creation is in flight, aborts cleanly without
++     *   writing to the new session.
++     * - Uses atomic [CartRepository.addItemToNewFirstGuestIfNone] when no active guest exists yet
++     *   so there is zero gap between checking owner absence, creating the session, and inserting
++     *   the cart item.
++     * - Requires verification continuity (`verificationEpoch` + `foodMutationEpoch`) to remain
++     *   intact through commit so background/disconnect/recovery cycles permanently invalidate
++     *   in-flight requests.
+      * - Emits a single [FoodDetailEvent.AddedToCart] only after Room confirms commit.
+      */
+     fun requestAddToCart() {
+@@ -330,6 +351,8 @@ constructor(
+                 expectedPriceVnd = displayedFood.priceVnd,
+                 displayedPriceVnd = displayedFood.priceVnd,
+                 verifiedSyncGeneration = null,
++                verifiedEpoch = null,
++                verifiedFoodMutationEpoch = null,
+             )
+         ) {
+             _isVerifyingAddToCart.value = false
+@@ -337,229 +360,287 @@ constructor(
+         }
+ 
+         _addToCartNotice.value = null
+-        viewModelScope.launch {
+-            try {
+-                val ownerBeforeVerify =
+-                    try {
+-                        cartRepository.getActiveGuestOwner()
+-                    } catch (e: CancellationException) {
+-                        throw e
+-                    } catch (_: Exception) {
+-                        _addToCartNotice.value =
+-                            AddToCartNotice.Resource(R.string.detail_cart_storage_error)
+-                        return@launch
+-                    }
+-
+-                when (val result = foodRepository.verifyOrderableFoodForCart(displayedFood.id)) {
+-                    is FoodVerificationResult.Orderable -> {
+-                        if (_foodId.value != displayedFood.id) return@launch
+-                        val verifiedFood = result.food
+-                        val verifiedGen = result.verifiedSyncGeneration
+-                        if (!verifiedFood.canBeOrdered) {
++        val job =
++            viewModelScope.launch {
++                try {
++                    val ownerBeforeVerify =
++                        try {
++                            cartRepository.getActiveGuestOwner()
++                        } catch (e: CancellationException) {
++                            throw e
++                        } catch (_: Exception) {
+                             _addToCartNotice.value =
+-                                AddToCartNotice.Resource(R.string.toast_item_unavailable)
++                                AddToCartNotice.Resource(R.string.detail_cart_storage_error)
+                             return@launch
+                         }
+-                        if (verifiedFood.priceVnd != displayedFood.priceVnd) {
+-                            confirmedCartLinePrice = null
++
++                    if (!hasConfirmedInitialOwner.get()) {
++                        onActiveGuestOwnerObserved(ownerBeforeVerify)
++                        // If a restored draft existed for a different owner,
++                        // onActiveGuestOwnerObserved
++                        // already cleared it; abort if our captured requested draft belonged to an
++                        // unconfirmed owner.
++                        if (requestedNote != _note.value || requestedQuantity != _quantity.value) {
+                             _addToCartNotice.value =
+-                                AddToCartNotice.LivePriceChanged(
+-                                    oldPriceVnd = displayedFood.priceVnd,
+-                                    newPriceVnd = verifiedFood.priceVnd,
+-                                )
+-                            return@launch
+-                        }
+-                        if (
+-                            !ensureLiveFoodStillValidForDetailWrite(
+-                                foodId = verifiedFood.id,
+-                                expectedPriceVnd = verifiedFood.priceVnd,
+-                                displayedPriceVnd = displayedFood.priceVnd,
+-                                verifiedSyncGeneration = verifiedGen,
+-                            )
+-                        ) {
++                                AddToCartNotice.Resource(R.string.detail_cart_session_changed)
+                             return@launch
+                         }
++                    } else if (ownerBeforeVerify != currentObservedOwnerRef.get()) {
++                        onActiveGuestOwnerObserved(ownerBeforeVerify)
++                        _addToCartNotice.value =
++                            AddToCartNotice.Resource(R.string.detail_cart_session_changed)
++                        return@launch
++                    }
+ 
+-                        val ownerAfterVerify =
+-                            try {
+-                                cartRepository.getActiveGuestOwner()
+-                            } catch (e: CancellationException) {
+-                                throw e
+-                            } catch (_: Exception) {
++                    when (
++                        val result = foodRepository.verifyOrderableFoodForCart(displayedFood.id)
++                    ) {
++                        is FoodVerificationResult.Orderable -> {
++                            if (_foodId.value != displayedFood.id) return@launch
++                            val verifiedFood = result.food
++                            val verifiedGen = result.verifiedSyncGeneration
++                            val verifiedEpoch =
++                                result.verificationEpoch ?: foodRepository.verificationEpoch
++                            val verifiedFoodEpoch =
++                                result.foodMutationEpoch
++                                    ?: foodRepository.foodMutationEpoch(verifiedFood.id)
++                            if (!verifiedFood.canBeOrdered) {
+                                 _addToCartNotice.value =
+-                                    AddToCartNotice.Resource(R.string.detail_cart_storage_error)
++                                    AddToCartNotice.Resource(R.string.toast_item_unavailable)
+                                 return@launch
+                             }
+-
+-                        if (_foodId.value != displayedFood.id) return@launch
+-                        if (ownerAfterVerify != ownerBeforeVerify) {
+-                            confirmedCartLinePrice = null
+-                            _addToCartNotice.value =
+-                                AddToCartNotice.Resource(R.string.detail_cart_session_changed)
+-                            return@launch
+-                        }
+-                        if (
+-                            !ensureLiveFoodStillValidForDetailWrite(
+-                                foodId = verifiedFood.id,
+-                                expectedPriceVnd = verifiedFood.priceVnd,
+-                                displayedPriceVnd = displayedFood.priceVnd,
+-                                verifiedSyncGeneration = verifiedGen,
+-                            )
+-                        ) {
+-                            return@launch
+-                        }
+-
+-                        val targetOwner =
+-                            if (ownerBeforeVerify != null) {
+-                                ownerBeforeVerify
+-                            } else {
+-                                when (
+-                                    val ownerResult = cartRepository.getOrCreateActiveGuestOwner()
+-                                ) {
+-                                    is CartOperationResult.Success -> ownerResult.value
+-                                    else -> {
+-                                        _addToCartNotice.value =
+-                                            AddToCartNotice.Resource(
+-                                                R.string.detail_cart_storage_error
+-                                            )
+-                                        return@launch
+-                                    }
+-                                }
++                            if (verifiedFood.priceVnd != displayedFood.priceVnd) {
++                                confirmedCartLinePrice = null
++                                _addToCartNotice.value =
++                                    AddToCartNotice.LivePriceChanged(
++                                        oldPriceVnd = displayedFood.priceVnd,
++                                        newPriceVnd = verifiedFood.priceVnd,
++                                    )
++                                return@launch
+                             }
+-
+-                        if (_foodId.value != displayedFood.id) return@launch
+-                        if (
+-                            !ensureLiveFoodStillValidForDetailWrite(
+-                                foodId = verifiedFood.id,
+-                                expectedPriceVnd = verifiedFood.priceVnd,
+-                                displayedPriceVnd = displayedFood.priceVnd,
+-                                verifiedSyncGeneration = verifiedGen,
+-                            )
+-                        ) {
+-                            return@launch
+-                        }
+-
+-                        val normalizedNote = CartRules.normalizeNote(requestedNote)
+-                        val alreadyConfirmed =
+-                            confirmedCartLinePrice ==
+-                                ConfirmedCartLinePrice(
+-                                    ownerKey = targetOwner.storageKey,
++                            if (
++                                !ensureLiveFoodStillValidForDetailWrite(
+                                     foodId = verifiedFood.id,
+-                                    normalizedNote = normalizedNote,
+-                                    confirmedPriceVnd = verifiedFood.priceVnd,
++                                    expectedPriceVnd = verifiedFood.priceVnd,
++                                    displayedPriceVnd = displayedFood.priceVnd,
++                                    verifiedSyncGeneration = verifiedGen,
++                                    verifiedEpoch = verifiedEpoch,
++                                    verifiedFoodMutationEpoch = verifiedFoodEpoch,
+                                 )
++                            ) {
++                                return@launch
++                            }
+ 
+-                        when (
+-                            val writeResult =
+-                                cartRepository.addItem(
+-                                    owner = targetOwner,
+-                                    food = verifiedFood,
+-                                    quantity = requestedQuantity,
+-                                    note = requestedNote,
+-                                    rejectIfExistingPriceDiffers = !alreadyConfirmed,
+-                                    isWriteStillValid = {
+-                                        _foodId.value == displayedFood.id &&
+-                                            foodRepository.validateLiveFoodForCartWrite(
+-                                                foodId = verifiedFood.id,
+-                                                expectedPriceVnd = verifiedFood.priceVnd,
+-                                                verifiedSyncGeneration = verifiedGen,
+-                                            ) is LiveFoodWriteValidity.Valid
+-                                    },
+-                                )
+-                        ) {
+-                            is CartOperationResult.Success -> {
++                            val ownerAfterVerify =
++                                try {
++                                    cartRepository.getActiveGuestOwner()
++                                } catch (e: CancellationException) {
++                                    throw e
++                                } catch (_: Exception) {
++                                    _addToCartNotice.value =
++                                        AddToCartNotice.Resource(R.string.detail_cart_storage_error)
++                                    return@launch
++                                }
++
++                            if (_foodId.value != displayedFood.id) return@launch
++                            if (
++                                ownerAfterVerify != ownerBeforeVerify ||
++                                    currentObservedOwnerRef.get() != ownerBeforeVerify
++                            ) {
+                                 confirmedCartLinePrice = null
+-                                _addToCartNotice.value = null
+-                                _events.send(
+-                                    FoodDetailEvent.AddedToCart(
+-                                        foodName = verifiedFood.name,
+-                                        quantity = requestedQuantity,
+-                                    )
++                                _addToCartNotice.value =
++                                    AddToCartNotice.Resource(R.string.detail_cart_session_changed)
++                                return@launch
++                            }
++                            if (
++                                !ensureLiveFoodStillValidForDetailWrite(
++                                    foodId = verifiedFood.id,
++                                    expectedPriceVnd = verifiedFood.priceVnd,
++                                    displayedPriceVnd = displayedFood.priceVnd,
++                                    verifiedSyncGeneration = verifiedGen,
++                                    verifiedEpoch = verifiedEpoch,
++                                    verifiedFoodMutationEpoch = verifiedFoodEpoch,
+                                 )
++                            ) {
++                                return@launch
+                             }
+ 
+-                            is CartOperationResult.PriceChangedConflict -> {
+-                                confirmedCartLinePrice =
+-                                    ConfirmedCartLinePrice(
+-                                        ownerKey = targetOwner.storageKey,
++                            val writeStillValid: () -> Boolean = {
++                                _foodId.value == displayedFood.id &&
++                                    foodRepository.isVerificationContinuityIntact(
+                                         foodId = verifiedFood.id,
+-                                        normalizedNote = normalizedNote,
+-                                        confirmedPriceVnd = writeResult.attemptedUnitPriceVnd,
+-                                    )
+-                                _addToCartNotice.value =
+-                                    AddToCartNotice.CartLinePriceConflict(
+-                                        storedPriceVnd = writeResult.storedUnitPriceVnd,
+-                                        newPriceVnd = writeResult.attemptedUnitPriceVnd,
+-                                    )
++                                        verifiedEpoch = verifiedEpoch,
++                                        verifiedFoodMutationEpoch = verifiedFoodEpoch,
++                                    ) &&
++                                    foodRepository.validateLiveFoodForCartWrite(
++                                        foodId = verifiedFood.id,
++                                        expectedPriceVnd = verifiedFood.priceVnd,
++                                        verifiedSyncGeneration = verifiedGen,
++                                    ) is LiveFoodWriteValidity.Valid
+                             }
+ 
+-                            is CartOperationResult.QuantityLimitExceeded -> {
+-                                _addToCartNotice.value =
+-                                    AddToCartNotice.QuantityLimitExceeded(
+-                                        currentQuantity = writeResult.currentQuantity,
+-                                        requestedQuantity = writeResult.requestedQuantity,
+-                                        maxQuantity = writeResult.maxQuantity,
++                            val writeResult =
++                                if (ownerBeforeVerify != null) {
++                                    val normalizedNote = CartRules.normalizeNote(requestedNote)
++                                    val alreadyConfirmed =
++                                        confirmedCartLinePrice ==
++                                            ConfirmedCartLinePrice(
++                                                ownerKey = ownerBeforeVerify.storageKey,
++                                                foodId = verifiedFood.id,
++                                                normalizedNote = normalizedNote,
++                                                confirmedPriceVnd = verifiedFood.priceVnd,
++                                            )
++                                    cartRepository.addItem(
++                                        owner = ownerBeforeVerify,
++                                        food = verifiedFood,
++                                        quantity = requestedQuantity,
++                                        note = requestedNote,
++                                        rejectIfExistingPriceDiffers = !alreadyConfirmed,
++                                        isWriteStillValid = {
++                                            currentObservedOwnerRef.get() == ownerBeforeVerify &&
++                                                writeStillValid()
++                                        },
+                                     )
+-                            }
++                                } else {
++                                    sawOwnerEmissionDuringFirstAdd.set(false)
++                                    pendingOwnerObservedDuringFirstAdd.set(null)
++                                    isExecutingAtomicFirstAdd.set(true)
++                                    try {
++                                        cartRepository.addItemToNewFirstGuestIfNone(
++                                            food = verifiedFood,
++                                            quantity = requestedQuantity,
++                                            note = requestedNote,
++                                            isWriteStillValid = writeStillValid,
++                                        )
++                                    } finally {
++                                        isExecutingAtomicFirstAdd.set(false)
++                                    }
++                                }
+ 
+-                            is CartOperationResult.SessionInactive -> {
+-                                confirmedCartLinePrice = null
+-                                _addToCartNotice.value =
+-                                    AddToCartNotice.Resource(R.string.detail_cart_session_changed)
++                            if (ownerBeforeVerify == null) {
++                                val createdOwner =
++                                    (writeResult as? CartOperationResult.Success)?.value?.owner
++                                        as? CartOwner.Guest
++                                if (createdOwner != null) {
++                                    currentObservedOwnerRef.set(createdOwner)
++                                    persistDraftOwnerMarker(createdOwner)
++                                    if (sawOwnerEmissionDuringFirstAdd.getAndSet(false)) {
++                                        val concurrentOwner =
++                                            pendingOwnerObservedDuringFirstAdd.getAndSet(null)
++                                        if (concurrentOwner != createdOwner) {
++                                            onActiveGuestOwnerObserved(concurrentOwner)
++                                        }
++                                    }
++                                } else if (sawOwnerEmissionDuringFirstAdd.getAndSet(false)) {
++                                    val concurrentOwner =
++                                        pendingOwnerObservedDuringFirstAdd.getAndSet(null)
++                                    onActiveGuestOwnerObserved(concurrentOwner)
++                                }
+                             }
+ 
+-                            is CartOperationResult.InvalidFood -> {
+-                                _addToCartNotice.value =
+-                                    AddToCartNotice.Resource(R.string.toast_item_unavailable)
+-                            }
++                            when (writeResult) {
++                                is CartOperationResult.Success -> {
++                                    confirmedCartLinePrice = null
++                                    _addToCartNotice.value = null
++                                    _events.send(
++                                        FoodDetailEvent.AddedToCart(
++                                            foodName = verifiedFood.name,
++                                            quantity = requestedQuantity,
++                                        )
++                                    )
++                                }
+ 
+-                            is CartOperationResult.WriteAborted -> {
+-                                if (_foodId.value == displayedFood.id) {
+-                                    val stillValid =
+-                                        ensureLiveFoodStillValidForDetailWrite(
++                                is CartOperationResult.PriceChangedConflict -> {
++                                    val conflictOwnerKey =
++                                        ownerBeforeVerify?.storageKey ?: return@launch
++                                    val normalizedNote = CartRules.normalizeNote(requestedNote)
++                                    confirmedCartLinePrice =
++                                        ConfirmedCartLinePrice(
++                                            ownerKey = conflictOwnerKey,
+                                             foodId = verifiedFood.id,
+-                                            expectedPriceVnd = verifiedFood.priceVnd,
+-                                            displayedPriceVnd = displayedFood.priceVnd,
+-                                            verifiedSyncGeneration = verifiedGen,
++                                            normalizedNote = normalizedNote,
++                                            confirmedPriceVnd = writeResult.attemptedUnitPriceVnd,
++                                        )
++                                    _addToCartNotice.value =
++                                        AddToCartNotice.CartLinePriceConflict(
++                                            storedPriceVnd = writeResult.storedUnitPriceVnd,
++                                            newPriceVnd = writeResult.attemptedUnitPriceVnd,
+                                         )
+-                                    if (stillValid) {
+-                                        _addToCartNotice.value =
+-                                            AddToCartNotice.Resource(
+-                                                R.string.detail_cart_blocked_unverified
++                                }
++
++                                is CartOperationResult.QuantityLimitExceeded -> {
++                                    _addToCartNotice.value =
++                                        AddToCartNotice.QuantityLimitExceeded(
++                                            currentQuantity = writeResult.currentQuantity,
++                                            requestedQuantity = writeResult.requestedQuantity,
++                                            maxQuantity = writeResult.maxQuantity,
++                                        )
++                                }
++
++                                is CartOperationResult.SessionInactive -> {
++                                    confirmedCartLinePrice = null
++                                    _addToCartNotice.value =
++                                        AddToCartNotice.Resource(
++                                            R.string.detail_cart_session_changed
++                                        )
++                                }
++
++                                is CartOperationResult.InvalidFood -> {
++                                    _addToCartNotice.value =
++                                        AddToCartNotice.Resource(R.string.toast_item_unavailable)
++                                }
++
++                                is CartOperationResult.WriteAborted -> {
++                                    if (_foodId.value == displayedFood.id) {
++                                        val stillValid =
++                                            ensureLiveFoodStillValidForDetailWrite(
++                                                foodId = verifiedFood.id,
++                                                expectedPriceVnd = verifiedFood.priceVnd,
++                                                displayedPriceVnd = displayedFood.priceVnd,
++                                                verifiedSyncGeneration = verifiedGen,
++                                                verifiedEpoch = verifiedEpoch,
++                                                verifiedFoodMutationEpoch = verifiedFoodEpoch,
+                                             )
++                                        if (stillValid) {
++                                            _addToCartNotice.value =
++                                                AddToCartNotice.Resource(
++                                                    R.string.detail_cart_blocked_unverified
++                                                )
++                                        }
+                                     }
+                                 }
+-                            }
+ 
+-                            is CartOperationResult.InvalidQuantity,
+-                            is CartOperationResult.InvalidInput,
+-                            is CartOperationResult.NotFound,
+-                            is CartOperationResult.StorageError -> {
+-                                _addToCartNotice.value =
+-                                    AddToCartNotice.Resource(R.string.detail_cart_storage_error)
++                                is CartOperationResult.InvalidQuantity,
++                                is CartOperationResult.InvalidInput,
++                                is CartOperationResult.NotFound,
++                                is CartOperationResult.StorageError -> {
++                                    _addToCartNotice.value =
++                                        AddToCartNotice.Resource(R.string.detail_cart_storage_error)
++                                }
+                             }
+                         }
+-                    }
+ 
+-                    is FoodVerificationResult.OutOfStock -> {
+-                        _addToCartNotice.value =
+-                            AddToCartNotice.Resource(R.string.toast_item_unavailable)
+-                    }
++                        is FoodVerificationResult.OutOfStock -> {
++                            _addToCartNotice.value =
++                                AddToCartNotice.Resource(R.string.toast_item_unavailable)
++                        }
+ 
+-                    is FoodVerificationResult.Unavailable -> {
+-                        _addToCartNotice.value =
+-                            AddToCartNotice.Resource(R.string.detail_food_unavailable)
+-                    }
++                        is FoodVerificationResult.Unavailable -> {
++                            _addToCartNotice.value =
++                                AddToCartNotice.Resource(R.string.detail_food_unavailable)
++                        }
+ 
+-                    is FoodVerificationResult.Unverified -> {
+-                        _addToCartNotice.value =
+-                            AddToCartNotice.Resource(R.string.detail_cart_blocked_unverified)
++                        is FoodVerificationResult.Unverified -> {
++                            _addToCartNotice.value =
++                                AddToCartNotice.Resource(R.string.detail_cart_blocked_unverified)
++                        }
+                     }
++                } finally {
++                    activeAddToCartJob = null
++                    _isVerifyingAddToCart.value = false
+                 }
+-            } finally {
+-                _isVerifyingAddToCart.value = false
+             }
+-        }
++        activeAddToCartJob = job
+     }
+ 
+     fun retryFoodDetail() {
+@@ -591,11 +672,94 @@ constructor(
+         }
+     }
+ 
++    private fun onActiveGuestOwnerObserved(incomingOwner: CartOwner.Guest?) {
++        if (isExecutingAtomicFirstAdd.get()) {
++            pendingOwnerObservedDuringFirstAdd.set(incomingOwner)
++            sawOwnerEmissionDuringFirstAdd.set(true)
++            return
++        }
++        val wasInitialized = hasConfirmedInitialOwner.getAndSet(true)
++        val previousOwner = currentObservedOwnerRef.getAndSet(incomingOwner)
++        if (!wasInitialized) {
++            val restored = pendingRestoredDraft
++            pendingRestoredDraft = null
++            if (restored != null && !userEditedBeforeOwnerResolved) {
++                val incomingMarker = ownerMarkerFor(incomingOwner)
++                if (restored.ownerMarker == incomingMarker && restored.foodId == _foodId.value) {
++                    setQuantity(restored.quantity)
++                    setNote(restored.note)
++                } else {
++                    resetDraftStateForCurrentOwner()
++                }
++            } else {
++                persistDraftOwnerMarker(incomingOwner)
++            }
++            return
++        }
++        if (previousOwner != incomingOwner) {
++            cancelActiveAddToCartAndDrainEvents()
++            confirmedCartLinePrice = null
++            _addToCartNotice.value = null
++            resetDraftStateForCurrentOwner()
++        }
++    }
++
++    private fun extractPendingRestoredDraft(): PendingRestoredDraft? {
++        val rawQty = savedStateHandle.get<Int>(KEY_QUANTITY)
++        val rawNote = savedStateHandle.get<String>(KEY_NOTE).orEmpty().take(MAX_NOTE_LENGTH)
++        val clampedQty = (rawQty ?: MIN_QUANTITY).coerceIn(MIN_QUANTITY, MAX_QUANTITY)
++        val hasNonDefaultDraft = clampedQty != MIN_QUANTITY || rawNote.isNotEmpty()
++        if (!hasNonDefaultDraft) return null
++        val savedOwnerMarker = savedStateHandle.get<String>(KEY_DRAFT_OWNER_KEY) ?: return null
++        val savedFoodId = savedStateHandle.get<String>(KEY_DRAFT_FOOD_ID) ?: _foodId.value
++        if (savedFoodId != _foodId.value) {
++            savedStateHandle[KEY_QUANTITY] = MIN_QUANTITY
++            savedStateHandle[KEY_NOTE] = ""
++            savedStateHandle[KEY_DRAFT_FOOD_ID] = _foodId.value
++            return null
++        }
++        return PendingRestoredDraft(
++            ownerMarker = savedOwnerMarker,
++            foodId = savedFoodId,
++            quantity = clampedQty,
++            note = rawNote,
++        )
++    }
++
++    private fun cancelActiveAddToCartAndDrainEvents() {
++        activeAddToCartJob?.cancel()
++        activeAddToCartJob = null
++        while (_events.tryReceive().isSuccess) {
++            // Drain stale AddedToCart events from a previous owner or dish.
++        }
++    }
++
++    private fun resetDraftStateForCurrentOwner() {
++        _quantity.value = MIN_QUANTITY
++        _note.value = ""
++        savedStateHandle[KEY_QUANTITY] = MIN_QUANTITY
++        savedStateHandle[KEY_NOTE] = ""
++        savedStateHandle[KEY_DRAFT_FOOD_ID] = _foodId.value
++        persistDraftOwnerMarker(currentObservedOwnerRef.get())
++    }
++
++    private fun persistDraftOwnerMarker(owner: CartOwner.Guest?) {
++        if (hasConfirmedInitialOwner.get()) {
++            savedStateHandle[KEY_DRAFT_OWNER_KEY] = ownerMarkerFor(owner)
++            savedStateHandle[KEY_DRAFT_FOOD_ID] = _foodId.value
++        }
++    }
++
++    private fun ownerMarkerFor(owner: CartOwner.Guest?): String =
++        owner?.storageKey ?: OWNER_NONE_MARKER
++
+     private fun ensureLiveFoodStillValidForDetailWrite(
+         foodId: String,
+         expectedPriceVnd: Long,
+         displayedPriceVnd: Long,
+         verifiedSyncGeneration: Long?,
++        verifiedEpoch: Long?,
++        verifiedFoodMutationEpoch: Long?,
+     ): Boolean =
+         when (
+             val validity =
+@@ -605,7 +769,22 @@ constructor(
+                     verifiedSyncGeneration = verifiedSyncGeneration,
+                 )
+         ) {
+-            is LiveFoodWriteValidity.Valid -> true
++            is LiveFoodWriteValidity.Valid -> {
++                if (
++                    foodRepository.isVerificationContinuityIntact(
++                        foodId = foodId,
++                        verifiedEpoch = verifiedEpoch,
++                        verifiedFoodMutationEpoch = verifiedFoodMutationEpoch,
++                    )
++                ) {
++                    true
++                } else {
++                    confirmedCartLinePrice = null
++                    _addToCartNotice.value =
++                        AddToCartNotice.Resource(R.string.detail_cart_blocked_unverified)
++                    false
++                }
++            }
+             is LiveFoodWriteValidity.PriceChanged -> {
+                 confirmedCartLinePrice = null
+                 _addToCartNotice.value =
+@@ -634,16 +813,21 @@ constructor(
+         val clamped = value.coerceIn(MIN_QUANTITY, MAX_QUANTITY)
+         _quantity.value = clamped
+         savedStateHandle[KEY_QUANTITY] = clamped
++        persistDraftOwnerMarker(currentObservedOwnerRef.get())
+     }
+ 
+     private fun setNote(value: String) {
+         _note.value = value
+         savedStateHandle[KEY_NOTE] = value
++        persistDraftOwnerMarker(currentObservedOwnerRef.get())
+     }
+ 
+     internal companion object {
+         const val KEY_QUANTITY = "food_detail_quantity"
+         const val KEY_NOTE = "food_detail_note"
++        const val KEY_DRAFT_OWNER_KEY = "food_detail_draft_owner_key"
++        const val KEY_DRAFT_FOOD_ID = "food_detail_draft_food_id"
++        const val OWNER_NONE_MARKER = ""
+         const val MIN_QUANTITY = CartRules.MIN_LINE_QUANTITY
+         const val MAX_QUANTITY = CartRules.MAX_LINE_QUANTITY
+         const val MAX_NOTE_LENGTH = 200
+diff --git a/app/src/main/java/com/example/foodapp/feature/cart/CartViewModel.kt b/app/src/main/java/com/example/foodapp/feature/cart/CartViewModel.kt
+index 3a75f98..16be972 100644
+--- a/app/src/main/java/com/example/foodapp/feature/cart/CartViewModel.kt
++++ b/app/src/main/java/com/example/foodapp/feature/cart/CartViewModel.kt
+@@ -98,7 +98,7 @@ constructor(
+         }
+ 
+     private val observedCartFlow =
+-        observeActiveGuestCartUseCase.cartState.onEach { cartState ->
++        observeActiveGuestCartUseCase.observeCartStateVerifiedOnStart().onEach { cartState ->
+             handleOwnerChangeIfNeeded(cartState)
+         }
+ 
+@@ -158,6 +158,11 @@ constructor(
+                 is FoodVerificationResult.Orderable -> {
+                     val verifiedFood = verifyResult.food
+                     val verifiedGen = verifyResult.verifiedSyncGeneration
++                    val verifiedEpoch =
++                        verifyResult.verificationEpoch ?: foodRepository.verificationEpoch
++                    val verifiedFoodEpoch =
++                        verifyResult.foodMutationEpoch
++                            ?: foodRepository.foodMutationEpoch(verifiedFood.id)
+                     if (verifiedFood.id != line.foodId || !verifiedFood.canBeOrdered) {
+                         setMessageIfOwnerMatches(
+                             expectedOwner,
+@@ -200,6 +205,8 @@ constructor(
+                             foodId = verifiedFood.id,
+                             expectedPriceVnd = expectedStoredPrice,
+                             verifiedSyncGeneration = verifiedGen,
++                            verifiedEpoch = verifiedEpoch,
++                            verifiedFoodMutationEpoch = verifiedFoodEpoch,
+                         )
+                     ) {
+                         return@launchItemMutation
+@@ -215,6 +222,11 @@ constructor(
+                                 expectedUnitPriceVnd = expectedStoredPrice,
+                                 isWriteStillValid = {
+                                     observedOwnerRef.get() == expectedOwner &&
++                                        foodRepository.isVerificationContinuityIntact(
++                                            foodId = verifiedFood.id,
++                                            verifiedEpoch = verifiedEpoch,
++                                            verifiedFoodMutationEpoch = verifiedFoodEpoch,
++                                        ) &&
+                                         foodRepository.validateLiveFoodForCartWrite(
+                                             foodId = verifiedFood.id,
+                                             expectedPriceVnd = expectedStoredPrice,
+@@ -251,6 +263,8 @@ constructor(
+                                     foodId = verifiedFood.id,
+                                     expectedPriceVnd = expectedStoredPrice,
+                                     verifiedSyncGeneration = verifiedGen,
++                                    verifiedEpoch = verifiedEpoch,
++                                    verifiedFoodMutationEpoch = verifiedFoodEpoch,
+                                 )
+                             if (stillValid) {
+                                 setMessageIfOwnerMatches(
+@@ -465,6 +479,11 @@ constructor(
+                 is FoodVerificationResult.Orderable -> {
+                     val verifiedFood = verifyResult.food
+                     val verifiedGen = verifyResult.verifiedSyncGeneration
++                    val verifiedEpoch =
++                        verifyResult.verificationEpoch ?: foodRepository.verificationEpoch
++                    val verifiedFoodEpoch =
++                        verifyResult.foodMutationEpoch
++                            ?: foodRepository.foodMutationEpoch(verifiedFood.id)
+                     if (verifiedFood.priceVnd != acknowledgedLivePrice) {
+                         setMessageIfOwnerMatches(
+                             expectedOwner,
+@@ -498,6 +517,8 @@ constructor(
+                             foodId = verifiedFood.id,
+                             expectedLivePriceVnd = acknowledgedLivePrice,
+                             verifiedSyncGeneration = verifiedGen,
++                            verifiedEpoch = verifiedEpoch,
++                            verifiedFoodMutationEpoch = verifiedFoodEpoch,
+                         )
+                     ) {
+                         return@launchItemMutation
+@@ -512,6 +533,11 @@ constructor(
+                                 verifiedFood = verifiedFood,
+                                 isWriteStillValid = {
+                                     observedOwnerRef.get() == expectedOwner &&
++                                        foodRepository.isVerificationContinuityIntact(
++                                            foodId = verifiedFood.id,
++                                            verifiedEpoch = verifiedEpoch,
++                                            verifiedFoodMutationEpoch = verifiedFoodEpoch,
++                                        ) &&
+                                         foodRepository.validateLiveFoodForCartWrite(
+                                             foodId = verifiedFood.id,
+                                             expectedPriceVnd = acknowledgedLivePrice,
+@@ -542,6 +568,8 @@ constructor(
+                                     foodId = verifiedFood.id,
+                                     expectedLivePriceVnd = acknowledgedLivePrice,
+                                     verifiedSyncGeneration = verifiedGen,
++                                    verifiedEpoch = verifiedEpoch,
++                                    verifiedFoodMutationEpoch = verifiedFoodEpoch,
+                                 )
+                             if (stillValid) {
+                                 setMessageIfOwnerMatches(
+@@ -661,6 +689,8 @@ constructor(
+         foodId: String,
+         expectedPriceVnd: Long,
+         verifiedSyncGeneration: Long?,
++        verifiedEpoch: Long?,
++        verifiedFoodMutationEpoch: Long?,
+     ): Boolean =
+         when (
+             val validity =
+@@ -670,7 +700,23 @@ constructor(
+                     verifiedSyncGeneration = verifiedSyncGeneration,
+                 )
+         ) {
+-            is LiveFoodWriteValidity.Valid -> true
++            is LiveFoodWriteValidity.Valid -> {
++                if (
++                    foodRepository.isVerificationContinuityIntact(
++                        foodId = foodId,
++                        verifiedEpoch = verifiedEpoch,
++                        verifiedFoodMutationEpoch = verifiedFoodMutationEpoch,
++                    )
++                ) {
++                    true
++                } else {
++                    setMessageIfOwnerMatches(
++                        expectedOwner,
++                        CartActionMessage.Resource(R.string.cart_error_cannot_increase_unavailable),
++                    )
++                    false
++                }
++            }
+             is LiveFoodWriteValidity.PriceChanged -> {
+                 setMessageIfOwnerMatches(
+                     expectedOwner,
+@@ -697,6 +743,8 @@ constructor(
+         foodId: String,
+         expectedLivePriceVnd: Long,
+         verifiedSyncGeneration: Long?,
++        verifiedEpoch: Long?,
++        verifiedFoodMutationEpoch: Long?,
+     ): Boolean =
+         when (
+             val validity =
+@@ -706,7 +754,23 @@ constructor(
+                     verifiedSyncGeneration = verifiedSyncGeneration,
+                 )
+         ) {
+-            is LiveFoodWriteValidity.Valid -> true
++            is LiveFoodWriteValidity.Valid -> {
++                if (
++                    foodRepository.isVerificationContinuityIntact(
++                        foodId = foodId,
++                        verifiedEpoch = verifiedEpoch,
++                        verifiedFoodMutationEpoch = verifiedFoodMutationEpoch,
++                    )
++                ) {
++                    true
++                } else {
++                    setMessageIfOwnerMatches(
++                        expectedOwner,
++                        CartActionMessage.Resource(R.string.cart_price_update_unavailable_message),
++                    )
++                    false
++                }
++            }
+             is LiveFoodWriteValidity.PriceChanged -> {
+                 setMessageIfOwnerMatches(
+                     expectedOwner,
+diff --git a/app/src/test/java/com/example/foodapp/testutil/FakeFoodRepository.kt b/app/src/test/java/com/example/foodapp/testutil/FakeFoodRepository.kt
+index e791e3c..ee8d39d 100644
+--- a/app/src/test/java/com/example/foodapp/testutil/FakeFoodRepository.kt
++++ b/app/src/test/java/com/example/foodapp/testutil/FakeFoodRepository.kt
+@@ -9,12 +9,22 @@ import com.example.foodapp.domain.model.MenuSyncState
+ import com.example.foodapp.domain.model.StoreSettings
+ import com.example.foodapp.domain.model.UnverifiedReason
+ import com.example.foodapp.domain.repository.FoodRepository
++import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.atomic.AtomicLong
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ 
+ class FakeFoodRepository : FoodRepository {
+ 
++    private data class FoodOrderableSignature(
++        val visible: Boolean,
++        val isAvailable: Boolean,
++        val canBeOrdered: Boolean,
++        val priceVnd: Long,
++        val isInvalid: Boolean,
++    )
++
+     private val _categoriesState =
+         MutableStateFlow<DataStreamState<List<Category>>>(DataStreamState.Loading)
+     override val categoriesState: StateFlow<DataStreamState<List<Category>>> =
+@@ -37,6 +47,16 @@ class FakeFoodRepository : FoodRepository {
+     private val _isAppInForeground = MutableStateFlow(true)
+     override val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+ 
++    private val _verificationEpoch = AtomicLong(0L)
++    override val verificationEpoch: Long
++        get() = _verificationEpoch.get()
++
++    private val foodSignatures = ConcurrentHashMap<String, FoodOrderableSignature>()
++    private val foodMutationEpochs = ConcurrentHashMap<String, AtomicLong>()
++
++    override fun foodMutationEpoch(foodId: String): Long =
++        foodMutationEpochs[foodId.trim()]?.get() ?: 0L
++
+     private var _lastKnownStoreSettings: StoreSettings? = null
+     override val lastKnownStoreSettings: StoreSettings?
+         get() = _lastKnownStoreSettings
+@@ -63,19 +83,31 @@ class FakeFoodRepository : FoodRepository {
+     var onVerifyFoodForCart: (suspend (String) -> FoodVerificationResult)? = null
+ 
+     fun emitCategories(state: DataStreamState<List<Category>>) {
++        if (state is DataStreamState.Error || state is DataStreamState.Loading) {
++            _verificationEpoch.incrementAndGet()
++        }
+         _categoriesState.value = state
++        updateFoodSignatures()
+     }
+ 
+     fun emitFoods(state: DataStreamState<List<Food>>) {
++        if (state is DataStreamState.Error || state is DataStreamState.Loading) {
++            _verificationEpoch.incrementAndGet()
++        }
+         _foodsState.value = state
++        updateFoodSignatures()
+     }
+ 
+     fun emitMenuSyncState(state: MenuSyncState) {
++        if (state !is MenuSyncState.Verified) {
++            _verificationEpoch.incrementAndGet()
++        }
+         _menuSyncState.value = state
+     }
+ 
+     fun emitInvalidFoodIds(ids: Set<String>) {
+         _invalidFoodIds.value = ids
++        updateFoodSignatures()
+     }
+ 
+     fun emitStoreSettings(state: DataStreamState<StoreSettings?>) {
+@@ -87,11 +119,13 @@ class FakeFoodRepository : FoodRepository {
+ 
+     override fun retryCategories() {
+         categoriesRetryCount++
++        _verificationEpoch.incrementAndGet()
+         onRetryCategories?.invoke()
+     }
+ 
+     override fun retryFoods() {
+         foodsRetryCount++
++        _verificationEpoch.incrementAndGet()
+         onRetryFoods?.invoke()
+     }
+ 
+@@ -102,15 +136,18 @@ class FakeFoodRepository : FoodRepository {
+ 
+     override fun retryMenuSync() {
+         menuSyncRetryCount++
++        _verificationEpoch.incrementAndGet()
+         onRetryMenuSync?.invoke()
+     }
+ 
+     override fun onAppBackgrounded() {
+         _isAppInForeground.value = false
++        _verificationEpoch.incrementAndGet()
+     }
+ 
+     override fun onAppForegrounded() {
+         _isAppInForeground.value = true
++        _verificationEpoch.incrementAndGet()
+     }
+ 
+     override suspend fun verifyOrderableFoodForCart(foodId: String): FoodVerificationResult {
+@@ -144,8 +181,40 @@ class FakeFoodRepository : FoodRepository {
+         return FoodVerificationResult.Orderable(
+             food = food,
+             verifiedSyncGeneration = currentSync.syncGeneration,
++            verificationEpoch = verificationEpoch,
++            foodMutationEpoch = foodMutationEpoch(food.id),
+         )
+     }
++
++    private fun updateFoodSignatures() {
++        val categories = (_categoriesState.value as? DataStreamState.Success)?.data ?: return
++        val foods = (_foodsState.value as? DataStreamState.Success)?.data ?: return
++        val invalidIds = _invalidFoodIds.value
++        val validCategoryIds = categories.mapTo(HashSet()) { it.id }
++        val foodsById = foods.associateBy { it.id }
++        val allIds = HashSet<String>(foodsById.keys.size + invalidIds.size + foodSignatures.size)
++        allIds.addAll(foodsById.keys)
++        allIds.addAll(invalidIds)
++        allIds.addAll(foodSignatures.keys)
++        for (foodId in allIds) {
++            val food = foodsById[foodId]
++            val isInvalid = foodId in invalidIds
++            val visible =
++                food != null && !isInvalid && food.isActive && food.categoryId in validCategoryIds
++            val signature =
++                FoodOrderableSignature(
++                    visible = visible,
++                    isAvailable = visible && food.isAvailable,
++                    canBeOrdered = visible && food.canBeOrdered,
++                    priceVnd = if (visible) food.priceVnd else -1L,
++                    isInvalid = isInvalid,
++                )
++            val prev = foodSignatures.put(foodId, signature)
++            if (prev != null && prev != signature) {
++                foodMutationEpochs.computeIfAbsent(foodId) { AtomicLong(0L) }.incrementAndGet()
++            }
++        }
++    }
+ }
+ 
+ object TestMenuFixtures {
+diff --git a/app/src/test/java/com/example/foodapp/testutil/FakeCartRepository.kt b/app/src/test/java/com/example/foodapp/testutil/FakeCartRepository.kt
+index b8003f2..1304604 100644
+--- a/app/src/test/java/com/example/foodapp/testutil/FakeCartRepository.kt
++++ b/app/src/test/java/com/example/foodapp/testutil/FakeCartRepository.kt
+@@ -43,6 +43,7 @@ class FakeCartRepository : CartRepository {
+ 
+     var observeError: Throwable? = null
+     var onAddItemHook: (suspend () -> Unit)? = null
++    var onAddFirstGuestItemHook: (suspend () -> Unit)? = null
+     var onUpdateQuantityHook: (suspend () -> Unit)? = null
+     var onUpdateNoteHook: (suspend () -> Unit)? = null
+     var onUpdatePriceHook: (suspend () -> Unit)? = null
+@@ -230,6 +231,58 @@ class FakeCartRepository : CartRepository {
+         }
+     }
+ 
++    override suspend fun addItemToNewFirstGuestIfNone(
++        food: Food,
++        quantity: Int,
++        note: String?,
++        isWriteStillValid: () -> Boolean,
++    ): CartOperationResult<CartItem> {
++        addItemCallCount++
++        onAddFirstGuestItemHook?.invoke()
++        if (!isWriteStillValid()) return CartOperationResult.WriteAborted
++        forcedWriteError?.let {
++            return CartOperationResult.StorageError(it)
++        }
++        CartRules.validateFoodForCart(food)?.let {
++            return CartOperationResult.InvalidFood(it)
++        }
++        if (quantity < CartRules.MIN_LINE_QUANTITY) {
++            return CartOperationResult.InvalidQuantity(quantity)
++        }
++        if (quantity > CartRules.MAX_LINE_QUANTITY) {
++            return CartOperationResult.QuantityLimitExceeded(0, quantity)
++        }
++        val existingOwner = activeGuestOwner.value
++        if (existingOwner != null) {
++            return CartOperationResult.SessionInactive(
++                guestSessionId = existingOwner.sessionId,
++                reason = GuestSessionInactiveReason.ALREADY_ACTIVE,
++            )
++        }
++        val newId = "guest_sess_${nextSessionIndex.getAndIncrement()}"
++        val createdOwner = CartOwner.Guest(newId)
++        val normalizedNote = CartRules.normalizeNote(note)
++        val now = clock.getAndAdd(10L)
++        if (!isWriteStillValid()) return CartOperationResult.WriteAborted
++        sessionStates[newId] = "ACTIVE"
++        activeGuestOwner.value = createdOwner
++        val inserted =
++            CartItem(
++                foodId = food.id,
++                foodName = food.name,
++                imagePath = food.imagePath,
++                unitPriceVnd = food.priceVnd,
++                quantity = quantity,
++                note = normalizedNote,
++                id = nextItemId.getAndIncrement(),
++                owner = createdOwner,
++                createdAt = now,
++                updatedAt = now,
++            )
++        updateOwnerItems(createdOwner.storageKey) { it + inserted }
++        return CartOperationResult.Success(inserted)
++    }
++
+     override suspend fun updateItemQuantity(
+         owner: CartOwner,
+         cartItemId: Long,
+diff --git a/app/src/test/java/com/example/foodapp/data/repository/FoodRepositoryImplTest.kt b/app/src/test/java/com/example/foodapp/data/repository/FoodRepositoryImplTest.kt
+index 99ec4a2..0d8f872 100644
+--- a/app/src/test/java/com/example/foodapp/data/repository/FoodRepositoryImplTest.kt
++++ b/app/src/test/java/com/example/foodapp/data/repository/FoodRepositoryImplTest.kt
+@@ -1430,6 +1430,197 @@ class FoodRepositoryImplTest {
+             settingsJob.cancel()
+         }
+ 
++    @Test
++    fun task412_p203_verificationContinuityAndZeroLagMenuSyncState_detectDisconnectOosAndPriceBounce() =
++        runTest {
++            val firebaseDatabase = mockk<FirebaseDatabase>()
++            val connectedRef = mockk<DatabaseReference>()
++            val categoryRef = mockk<DatabaseReference>()
++            val foodsRef = mockk<DatabaseReference>()
++            val storeSettingsRef = mockk<DatabaseReference>()
++
++            val connectedListeners = mutableListOf<ValueEventListener>()
++            val categoryListeners = mutableListOf<ValueEventListener>()
++            val foodsListeners = mutableListOf<ValueEventListener>()
++
++            every { firebaseDatabase.getReference(".info/connected") } returns connectedRef
++            every { firebaseDatabase.getReference("Category") } returns categoryRef
++            every { firebaseDatabase.getReference("Foods") } returns foodsRef
++            every { firebaseDatabase.getReference("StoreSettings") } returns storeSettingsRef
++
++            every { connectedRef.addValueEventListener(capture(connectedListeners)) } answers
++                {
++                    connectedListeners.last()
++                }
++            every { connectedRef.removeEventListener(any<ValueEventListener>()) } just runs
++            every { categoryRef.addValueEventListener(capture(categoryListeners)) } answers
++                {
++                    categoryListeners.last()
++                }
++            every { categoryRef.removeEventListener(any<ValueEventListener>()) } just runs
++            every { foodsRef.addValueEventListener(capture(foodsListeners)) } answers
++                {
++                    foodsListeners.last()
++                }
++            every { foodsRef.removeEventListener(any<ValueEventListener>()) } just runs
++            every { storeSettingsRef.addValueEventListener(any<ValueEventListener>()) } answers
++                {
++                    firstArg()
++                }
++            every { storeSettingsRef.removeEventListener(any<ValueEventListener>()) } just runs
++
++            val repository =
++                FoodRepositoryImpl(
++                    firebaseDatabase = firebaseDatabase,
++                    applicationScope = backgroundScope,
++                    stopTimeoutMillis = 5_000L,
++                    initialConnectTimeoutMillis = 10_000L,
++                    connectionController =
++                        object : FirebaseConnectionController {
++                            override fun reconnect(
++                                firebaseDatabase: FirebaseDatabase,
++                                reason: String,
++                            ) {}
++                        },
++                    observeConnectionStatus = true,
++                )
++
++            val syncJob =
++                launch(UnconfinedTestDispatcher(testScheduler)) {
++                    repository.menuSyncState.collect {}
++                }
++            val catJob =
++                launch(UnconfinedTestDispatcher(testScheduler)) {
++                    repository.categoriesState.collect {}
++                }
++            val foodJob =
++                launch(UnconfinedTestDispatcher(testScheduler)) { repository.foodsState.collect {} }
++            runCurrent()
++
++            val catSnap = mockCollectionSnapshot(listOf("cat_001" to sampleRawCategoryMap()))
++            val twoFoods89k =
++                mockCollectionSnapshot(
++                    listOf(
++                        "food_001" to sampleRawFoodMap(id = "food_001", priceVnd = 89_000L),
++                        "food_002" to sampleRawFoodMap(id = "food_002", priceVnd = 75_000L),
++                    )
++                )
++            connectedListeners.last().onDataChange(mockConnectedSnapshot(true))
++            categoryListeners.last().onDataChange(catSnap)
++            foodsListeners.last().onDataChange(twoFoods89k)
++            runCurrent()
++
++            // Verify food_001 -> public menuSyncState has ZERO lag behind verifiedSyncGeneration
++            val verify1Deferred = async { repository.verifyOrderableFoodForCart("food_001") }
++            runCurrent()
++            categoryListeners.last().onDataChange(catSnap)
++            foodsListeners.last().onDataChange(twoFoods89k)
++            runCurrent()
++            val v1 = verify1Deferred.await() as FoodVerificationResult.Orderable
++            assertEquals(
++                MenuSyncState.Verified(v1.verifiedSyncGeneration!!),
++                repository.menuSyncState.value,
++            )
++            assertTrue(
++                repository.isVerificationContinuityIntact(
++                    foodId = "food_001",
++                    verifiedEpoch = v1.verificationEpoch,
++                    verifiedFoodMutationEpoch = v1.foodMutationEpoch,
++                )
++            )
++            assertTrue(
++                repository.validateLiveFoodForCartWrite(
++                    "food_001",
++                    89_000L,
++                    v1.verifiedSyncGeneration,
++                ) is com.example.foodapp.domain.model.LiveFoodWriteValidity.Valid
++            )
++
++            // Unrelated food_002 price change does NOT invalidate food_001 verification continuity!
++            foodsListeners
++                .last()
++                .onDataChange(
++                    mockCollectionSnapshot(
++                        listOf(
++                            "food_001" to sampleRawFoodMap(id = "food_001", priceVnd = 89_000L),
++                            "food_002" to sampleRawFoodMap(id = "food_002", priceVnd = 82_000L),
++                        )
++                    )
++                )
++            runCurrent()
++            assertTrue(
++                repository.isVerificationContinuityIntact(
++                    foodId = "food_001",
++                    verifiedEpoch = v1.verificationEpoch,
++                    verifiedFoodMutationEpoch = v1.foodMutationEpoch,
++                )
++            )
++
++            // food_001 goes OOS then returns Available -> foodMutationEpoch invalidates v1
++            // permanently!
++            foodsListeners
++                .last()
++                .onDataChange(
++                    mockCollectionSnapshot(
++                        listOf(
++                            "food_001" to
++                                sampleRawFoodMap(
++                                    id = "food_001",
++                                    priceVnd = 89_000L,
++                                    isAvailable = false,
++                                )
++                        )
++                    )
++                )
++            foodsListeners.last().onDataChange(twoFoods89k)
++            runCurrent()
++            assertFalse(
++                repository.isVerificationContinuityIntact(
++                    foodId = "food_001",
++                    verifiedEpoch = v1.verificationEpoch,
++                    verifiedFoodMutationEpoch = v1.foodMutationEpoch,
++                )
++            )
++
++            // Fresh verification v2 after recovery -> then background + disconnect + foreground +
++            // reconnect
++            val verify2Deferred = async { repository.verifyOrderableFoodForCart("food_001") }
++            runCurrent()
++            categoryListeners.last().onDataChange(catSnap)
++            foodsListeners.last().onDataChange(twoFoods89k)
++            runCurrent()
++            val v2 = verify2Deferred.await() as FoodVerificationResult.Orderable
++            assertTrue(
++                repository.isVerificationContinuityIntact(
++                    foodId = "food_001",
++                    verifiedEpoch = v2.verificationEpoch,
++                    verifiedFoodMutationEpoch = v2.foodMutationEpoch,
++                )
++            )
++
++            repository.onAppBackgrounded()
++            connectedListeners.last().onDataChange(mockConnectedSnapshot(false))
++            runCurrent()
++            repository.onAppForegrounded()
++            connectedListeners.last().onDataChange(mockConnectedSnapshot(true))
++            runCurrent()
++            categoryListeners.last().onDataChange(catSnap)
++            foodsListeners.last().onDataChange(twoFoods89k)
++            runCurrent()
++            assertTrue(repository.menuSyncState.value is MenuSyncState.Verified)
++            assertFalse(
++                repository.isVerificationContinuityIntact(
++                    foodId = "food_001",
++                    verifiedEpoch = v2.verificationEpoch,
++                    verifiedFoodMutationEpoch = v2.foodMutationEpoch,
++                )
++            )
++
++            syncJob.cancel()
++            catJob.cancel()
++            foodJob.cancel()
++        }
++
+     private fun mockConnectedSnapshot(connected: Boolean): DataSnapshot =
+         mockk<DataSnapshot>().also { snapshot ->
+             every { snapshot.exists() } returns true
+diff --git a/app/src/test/java/com/example/foodapp/feature/home/HomeViewModelTest.kt b/app/src/test/java/com/example/foodapp/feature/home/HomeViewModelTest.kt
+index f5b63e9..17e7efe 100644
+--- a/app/src/test/java/com/example/foodapp/feature/home/HomeViewModelTest.kt
++++ b/app/src/test/java/com/example/foodapp/feature/home/HomeViewModelTest.kt
+@@ -593,4 +593,46 @@ class HomeViewModelTest {
+             assertEquals(1, viewModel.cartBadgeCount.value)
+             j2.cancel()
+         }
++
++    @Test
++    fun task412_p301_homeBadge_beforeTimeoutWithoutRunCurrent_neverReplaysOldGuestBadge() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val foodRepo = FakeFoodRepository()
++            val cartRepo = FakeCartRepository()
++            val gA = cartRepo.setActiveGuestDirect("home_301_a")
++            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
++            cartRepo.seedItem(gA, pizza, quantity = 7)
++
++            val sharedObserver =
++                ObserveActiveGuestCartUseCase(
++                    cartRepository = cartRepo,
++                    calculateCartTotalUseCase = CalculateCartTotalUseCase(),
++                    applicationScope = backgroundScope,
++                    stopTimeoutMillis = 5_000L,
++                )
++            val viewModel = HomeViewModel(foodRepo, sharedObserver)
++            val j1 =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    viewModel.cartBadgeCount.collect {}
++                }
++            runCurrent()
++            assertEquals(7, viewModel.cartBadgeCount.value)
++
++            j1.cancel()
++            advanceTimeBy(1_000L)
++            val gB = cartRepo.setActiveGuestDirect("home_301_b")
++            cartRepo.seedItem(gB, pizza, quantity = 1)
++            // Call first() immediately WITHOUT runCurrent()
++            assertEquals(0, viewModel.cartBadgeCount.first())
++
++            val emissions = mutableListOf<Int>()
++            val j2 =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    viewModel.cartBadgeCount.collect { emissions.add(it) }
++                }
++            runCurrent()
++            assertFalse(emissions.contains(7))
++            assertEquals(1, viewModel.cartBadgeCount.value)
++            j2.cancel()
++        }
+ }
+diff --git a/app/src/test/java/com/example/foodapp/feature/fooddetail/FoodDetailViewModelTest.kt b/app/src/test/java/com/example/foodapp/feature/fooddetail/FoodDetailViewModelTest.kt
+index eb088e1..955cffe 100644
+--- a/app/src/test/java/com/example/foodapp/feature/fooddetail/FoodDetailViewModelTest.kt
++++ b/app/src/test/java/com/example/foodapp/feature/fooddetail/FoodDetailViewModelTest.kt
+@@ -359,9 +359,13 @@ class FoodDetailViewModelTest {
+                 mapOf(
+                     Screen.Detail.ARG_FOOD_ID to "food_001",
+                     FoodDetailViewModel.KEY_QUANTITY to 3,
++                    FoodDetailViewModel.KEY_DRAFT_OWNER_KEY to
++                        FoodDetailViewModel.OWNER_NONE_MARKER,
++                    FoodDetailViewModel.KEY_DRAFT_FOOD_ID to "food_001",
+                 )
+             )
+         val viewModel = createDetailViewModel(FakeFoodRepository(), savedState)
++        runCurrent()
+ 
+         assertEquals(3, viewModel.quantity.value)
+ 
+@@ -906,6 +910,9 @@ class FoodDetailViewModelTest {
+                     Screen.Detail.ARG_FOOD_ID to "food_001",
+                     FoodDetailViewModel.KEY_QUANTITY to 2,
+                     FoodDetailViewModel.KEY_NOTE to "Ít cay",
++                    FoodDetailViewModel.KEY_DRAFT_OWNER_KEY to
++                        FoodDetailViewModel.OWNER_NONE_MARKER,
++                    FoodDetailViewModel.KEY_DRAFT_FOOD_ID to "food_001",
+                 )
+             )
+         val vm = createDetailViewModel(repository, savedState, cartRepo)
+@@ -969,6 +976,8 @@ class FoodDetailViewModelTest {
+                             mapOf(
+                                 Screen.Detail.ARG_FOOD_ID to "food_001",
+                                 FoodDetailViewModel.KEY_NOTE to "Ít cay",
++                                FoodDetailViewModel.KEY_DRAFT_OWNER_KEY to g1.storageKey,
++                                FoodDetailViewModel.KEY_DRAFT_FOOD_ID to "food_001",
+                             )
+                         ),
+                     cartRepository = cartRepo,
+@@ -1010,10 +1019,12 @@ class FoodDetailViewModelTest {
+             verifyGate.complete(FoodVerificationResult.Orderable(pizzaNew))
+             runCurrent()
+ 
+-            assertEquals(
+-                AddToCartNotice.Resource(R.string.detail_cart_session_changed),
+-                vm.addToCartNotice.value,
+-            )
++            // Under Task 4.1.2 P2-02, owner rotation immediately cancels the old owner's in-flight
++            // add, clears notices/drafts so Guest g1's notice never leaks to Guest g2, and never
++            // writes to g2.
++            assertNull(vm.addToCartNotice.value)
++            assertEquals("", vm.note.value)
++            assertEquals(1, vm.quantity.value)
+             assertTrue(cartRepo.getCartSnapshot(g2).isEmpty())
+             assertEquals(0, vm.cartBadgeCount.value)
+ 
+@@ -1116,19 +1127,15 @@ class FoodDetailViewModelTest {
+             assertEquals(2, backingCart.getCartSnapshot(guestA).single().quantity)
+             assertEquals(1, events.size)
+ 
+-            // Also verify case where initially NO guest owner exists and app backgrounds during
+-            // getOrCreateActiveGuestOwner()
+-            val freshCart = FakeCartRepository()
+-            val gatedCreateCart =
+-                object : CartRepository by freshCart {
+-                    override suspend fun getOrCreateActiveGuestOwner() =
+-                        freshCart.getOrCreateActiveGuestOwner().also {
+-                            foodRepo.onAppBackgrounded()
+-                        }
++            // Also verify case where initially NO guest owner exists and app backgrounds right
++            // before atomic first-guest creation/insert commits -> WriteAborted AND no orphan guest
++            val freshCart =
++                FakeCartRepository().apply {
++                    onAddFirstGuestItemHook = { foodRepo.onAppBackgrounded() }
+                 }
+             val freshObserver =
+                 ObserveActiveGuestCartUseCase(
+-                    cartRepository = gatedCreateCart,
++                    cartRepository = freshCart,
+                     calculateCartTotalUseCase = CalculateCartTotalUseCase(),
+                     applicationScope = backgroundScope,
+                     stopTimeoutMillis = 0L,
+@@ -1136,7 +1143,7 @@ class FoodDetailViewModelTest {
+             val freshVm =
+                 FoodDetailViewModel(
+                     foodRepository = foodRepo,
+-                    cartRepository = gatedCreateCart,
++                    cartRepository = freshCart,
+                     observeActiveGuestCartUseCase = freshObserver,
+                     savedStateHandle =
+                         SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to pizza.id)),
+@@ -1152,7 +1159,7 @@ class FoodDetailViewModelTest {
+             runCurrent()
+             freshVm.requestAddToCart()
+             runCurrent()
+-            assertEquals(0, freshCart.addItemCallCount)
++            assertNull(freshCart.getActiveGuestOwner())
+             assertEquals(
+                 AddToCartNotice.Resource(R.string.detail_cart_blocked_unverified),
+                 freshVm.addToCartNotice.value,
+@@ -1213,4 +1220,417 @@ class FoodDetailViewModelTest {
+             assertEquals(1, vm.cartBadgeCount.value)
+             j2.cancel()
+         }
++
++    @Test
++    fun task412_p201_guestAppearsWhileQueuedForFirstOwner_rejectsStaleAddAndPreservesGuestB() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
++            val foodRepo =
++                FakeFoodRepository().apply {
++                    emitCategories(DataStreamState.Success(listOf(TestMenuFixtures.category())))
++                    emitFoods(DataStreamState.Success(listOf(pizza)))
++                    emitStoreSettings(DataStreamState.Success(TestMenuFixtures.storeSettings()))
++                    emitMenuSyncState(MenuSyncState.Verified(1L))
++                }
++            val cartRepo = FakeCartRepository()
++            val reachedAtomicCreate = CompletableDeferred<Unit>()
++            val proceedAtomicCreate = CompletableDeferred<Unit>()
++            cartRepo.onAddFirstGuestItemHook = {
++                reachedAtomicCreate.complete(Unit)
++                proceedAtomicCreate.await()
++            }
++
++            val vm =
++                createDetailViewModel(
++                    foodRepository = foodRepo,
++                    savedStateHandle =
++                        SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to pizza.id)),
++                    cartRepository = cartRepo,
++                )
++            val events = mutableListOf<FoodDetailEvent>()
++            val jDetail =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.foodDetailState.collect {}
++                }
++            val jSync =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.menuSyncState.collect {}
++                }
++            val jBadge =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.cartBadgeCount.collect {}
++                }
++            val jEvents =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.events.collect { events.add(it) }
++                }
++            runCurrent()
++            assertTrue(vm.canAddCurrentFoodToCart())
++
++            vm.updateNote("ORIGINAL_REQUEST")
++            vm.requestAddToCart()
++            runCurrent()
++            assertTrue(reachedAtomicCreate.isCompleted)
++            assertNull(cartRepo.getActiveGuestOwner())
++
++            // Guest B appears concurrently while requestAddToCart is queued before first-owner
++            // commit
++            val guestB = cartRepo.setActiveGuestDirect("new_session")
++            cartRepo.seedItem(guestB, pizza, quantity = 2, note = "OTHER")
++            runCurrent()
++
++            proceedAtomicCreate.complete(Unit)
++            runCurrent()
++
++            val rowsB = cartRepo.getCartSnapshot(guestB)
++            assertEquals(listOf("OTHER" to 2), rowsB.map { it.note to it.quantity })
++            assertTrue(events.isEmpty())
++            assertEquals(2, vm.cartBadgeCount.value)
++            assertEquals("", vm.note.value)
++            assertEquals(1, vm.quantity.value)
++            assertEquals(0, cartRepo.startNewGuestSessionCount)
++
++            // Also verify Guest B appearing during Firebase verify aborts before reaching Room
++            val cartRepo2 = FakeCartRepository()
++            val verifyGate = CompletableDeferred<FoodVerificationResult>()
++            foodRepo.onVerifyFoodForCart = { verifyGate.await() }
++            val vm2 =
++                createDetailViewModel(
++                    foodRepository = foodRepo,
++                    savedStateHandle =
++                        SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to pizza.id)),
++                    cartRepository = cartRepo2,
++                )
++            val jDetail2 =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm2.foodDetailState.collect {}
++                }
++            val jSync2 =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm2.menuSyncState.collect {}
++                }
++            runCurrent()
++            vm2.updateNote("BEFORE_VERIFY_B")
++            vm2.requestAddToCart()
++            runCurrent()
++            val guestB2 = cartRepo2.setActiveGuestDirect("during_verify_b")
++            cartRepo2.seedItem(guestB2, pizza, quantity = 2, note = "OTHER_2")
++            runCurrent()
++            verifyGate.complete(
++                FoodVerificationResult.Orderable(
++                    pizza,
++                    1L,
++                    foodRepo.verificationEpoch,
++                    foodRepo.foodMutationEpoch(pizza.id),
++                )
++            )
++            runCurrent()
++            assertEquals(
++                listOf("OTHER_2" to 2),
++                cartRepo2.getCartSnapshot(guestB2).map { it.note to it.quantity },
++            )
++            assertEquals(0, cartRepo2.addItemCallCount)
++
++            jDetail.cancel()
++            jSync.cancel()
++            jBadge.cancel()
++            jEvents.cancel()
++            jDetail2.cancel()
++            jSync2.cancel()
++        }
++
++    @Test
++    fun task412_p202_detailDraftResetsOnOwnerSwitch_withoutBadgeCollector_andNeverResurrectsFromSavedState() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
++            val foodRepo =
++                FakeFoodRepository().apply {
++                    emitCategories(DataStreamState.Success(listOf(TestMenuFixtures.category())))
++                    emitFoods(DataStreamState.Success(listOf(pizza)))
++                    emitStoreSettings(DataStreamState.Success(TestMenuFixtures.storeSettings()))
++                    emitMenuSyncState(MenuSyncState.Verified(1L))
++                }
++            val cartRepo = FakeCartRepository()
++            val guestA = cartRepo.setActiveGuestDirect("guest_a")
++            cartRepo.seedItem(guestA, pizza, quantity = 2, note = "A")
++
++            val savedState = SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to pizza.id))
++            // Notice: intentionally DO NOT collect cartBadgeCount (simulating Detail on back stack
++            // or background)
++            val vm = createDetailViewModel(foodRepo, savedState, cartRepo)
++            val jDetail =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.foodDetailState.collect {}
++                }
++            val jSync =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.menuSyncState.collect {}
++                }
++            runCurrent()
++
++            vm.updateNote("PRIVATE_A")
++            vm.incrementQuantity()
++            assertEquals("PRIVATE_A", vm.note.value)
++            assertEquals(2, vm.quantity.value)
++            assertEquals(
++                guestA.storageKey,
++                savedState.get<String>(FoodDetailViewModel.KEY_DRAFT_OWNER_KEY),
++            )
++
++            // 1. Switch A -> B while badge is NOT collected -> draft & SavedStateHandle must reset
++            val guestB = cartRepo.setActiveGuestDirect("guest_b")
++            cartRepo.seedItem(guestB, pizza, quantity = 1, note = "B")
++            runCurrent()
++            assertEquals("", vm.note.value)
++            assertEquals(1, vm.quantity.value)
++            assertEquals("", savedState.get<String>(FoodDetailViewModel.KEY_NOTE))
++            assertEquals(1, savedState.get<Int>(FoodDetailViewModel.KEY_QUANTITY))
++            assertEquals(
++                guestB.storageKey,
++                savedState.get<String>(FoodDetailViewModel.KEY_DRAFT_OWNER_KEY),
++            )
++
++            // B taps Add -> B gets "" x 1 only, NEVER PRIVATE_A x 2
++            vm.requestAddToCart()
++            runCurrent()
++            val rowsB = cartRepo.getCartSnapshot(guestB)
++            assertFalse(rowsB.any { it.note == "PRIVATE_A" })
++            assertEquals(listOf("B" to 1, "" to 1), rowsB.map { it.note to it.quantity })
++
++            // 2. Switch B -> no session (null) -> C resets draft
++            vm.updateNote("PRIVATE_B")
++            vm.incrementQuantity()
++            cartRepo.endGuestSession(guestB, clearItems = true)
++            runCurrent()
++            assertEquals("", vm.note.value)
++            assertEquals(1, vm.quantity.value)
++            val guestC = cartRepo.setActiveGuestDirect("guest_c")
++            runCurrent()
++            assertEquals("", vm.note.value)
++            assertEquals(1, vm.quantity.value)
++            assertEquals(
++                guestC.storageKey,
++                savedState.get<String>(FoodDetailViewModel.KEY_DRAFT_OWNER_KEY),
++            )
++
++            // 3. Process-death recreate from stale SavedStateHandle belonging to A while C is
++            // active
++            //    -> hidden before owner resolves AND permanently discarded after owner resolves!
++            val staleSavedStateFromA =
++                SavedStateHandle(
++                    mapOf(
++                        Screen.Detail.ARG_FOOD_ID to pizza.id,
++                        FoodDetailViewModel.KEY_NOTE to "PRIVATE_A_SAVED",
++                        FoodDetailViewModel.KEY_QUANTITY to 4,
++                        FoodDetailViewModel.KEY_DRAFT_OWNER_KEY to guestA.storageKey,
++                        FoodDetailViewModel.KEY_DRAFT_FOOD_ID to pizza.id,
++                    )
++                )
++            val recreatedForC = createDetailViewModel(foodRepo, staleSavedStateFromA, cartRepo)
++            // Before owner even resolves (Loading): MUST NOT expose A's draft!
++            assertEquals("", recreatedForC.note.value)
++            assertEquals(1, recreatedForC.quantity.value)
++            runCurrent()
++            assertEquals("", recreatedForC.note.value)
++            assertEquals(1, recreatedForC.quantity.value)
++            assertEquals("", staleSavedStateFromA.get<String>(FoodDetailViewModel.KEY_NOTE))
++            assertEquals(1, staleSavedStateFromA.get<Int>(FoodDetailViewModel.KEY_QUANTITY))
++            assertEquals(
++                guestC.storageKey,
++                staleSavedStateFromA.get<String>(FoodDetailViewModel.KEY_DRAFT_OWNER_KEY),
++            )
++
++            // 4. Process-death / rotation recreate for SAME active owner C -> preserves C's draft!
++            val validSavedStateForC =
++                SavedStateHandle(
++                    mapOf(
++                        Screen.Detail.ARG_FOOD_ID to pizza.id,
++                        FoodDetailViewModel.KEY_NOTE to "C_DRAFT",
++                        FoodDetailViewModel.KEY_QUANTITY to 3,
++                        FoodDetailViewModel.KEY_DRAFT_OWNER_KEY to guestC.storageKey,
++                        FoodDetailViewModel.KEY_DRAFT_FOOD_ID to pizza.id,
++                    )
++                )
++            val recreatedSameOwner = createDetailViewModel(foodRepo, validSavedStateForC, cartRepo)
++            runCurrent()
++            assertEquals("C_DRAFT", recreatedSameOwner.note.value)
++            assertEquals(3, recreatedSameOwner.quantity.value)
++
++            // 5. Guest with NO owner yet types note & creates first cart -> draft preserved &
++            // committed!
++            val freshCart = FakeCartRepository()
++            val freshSavedState = SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to pizza.id))
++            val freshVm = createDetailViewModel(foodRepo, freshSavedState, freshCart)
++            val jFreshDetail =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    freshVm.foodDetailState.collect {}
++                }
++            val jFreshSync =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    freshVm.menuSyncState.collect {}
++                }
++            runCurrent()
++            freshVm.updateNote("FIRST_CART_NOTE")
++            freshVm.incrementQuantity()
++            freshVm.requestAddToCart()
++            runCurrent()
++            val createdOwner = freshCart.getActiveGuestOwner()!!
++            assertEquals(
++                listOf("FIRST_CART_NOTE" to 2),
++                freshCart.getCartSnapshot(createdOwner).map { it.note to it.quantity },
++            )
++            assertEquals(
++                createdOwner.storageKey,
++                freshSavedState.get<String>(FoodDetailViewModel.KEY_DRAFT_OWNER_KEY),
++            )
++
++            jDetail.cancel()
++            jSync.cancel()
++            jFreshDetail.cancel()
++            jFreshSync.cancel()
++        }
++
++    @Test
++    fun task412_p203_addToCart_abortsAfterFullReconnectOosBounceOrPriceBounce_andAllowsFreshRetry() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
++            val foodRepo =
++                FakeFoodRepository().apply {
++                    emitCategories(DataStreamState.Success(listOf(TestMenuFixtures.category())))
++                    emitFoods(DataStreamState.Success(listOf(pizza)))
++                    emitStoreSettings(DataStreamState.Success(TestMenuFixtures.storeSettings()))
++                    emitMenuSyncState(MenuSyncState.Verified(1L))
++                }
++            val cartRepo = FakeCartRepository()
++            val guestA = cartRepo.setActiveGuestDirect("guest_reconnect")
++            val vm =
++                createDetailViewModel(
++                    foodRepository = foodRepo,
++                    savedStateHandle =
++                        SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to pizza.id)),
++                    cartRepository = cartRepo,
++                )
++            val events = mutableListOf<FoodDetailEvent>()
++            val jDetail =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.foodDetailState.collect {}
++                }
++            val jSync =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.menuSyncState.collect {}
++                }
++            val jEvents =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.events.collect { events.add(it) }
++                }
++            runCurrent()
++
++            // 1. Background + Disconnect -> Foreground + Reconnect with NEW generation & SAME price
++            var gen = 1L
++            cartRepo.onAddItemHook = {
++                foodRepo.onAppBackgrounded()
++                foodRepo.emitMenuSyncState(MenuSyncState.Unverified(UnverifiedReason.DISCONNECTED))
++                kotlinx.coroutines.yield()
++                foodRepo.onAppForegrounded()
++                foodRepo.emitMenuSyncState(MenuSyncState.Verified(++gen))
++                kotlinx.coroutines.yield()
++            }
++            vm.updateNote("prior_reconnect")
++            vm.requestAddToCart()
++            runCurrent()
++            assertTrue(cartRepo.getCartSnapshot(guestA).isEmpty())
++            assertTrue(events.isEmpty())
++
++            // 2. OOS -> Available bounce while queued (still foreground & Verified)
++            cartRepo.onAddItemHook = {
++                foodRepo.emitFoods(DataStreamState.Success(listOf(pizza.copy(isAvailable = false))))
++                foodRepo.emitFoods(DataStreamState.Success(listOf(pizza.copy(isAvailable = true))))
++            }
++            vm.updateNote("prior_oos_bounce")
++            vm.requestAddToCart()
++            runCurrent()
++            assertTrue(cartRepo.getCartSnapshot(guestA).isEmpty())
++            assertTrue(events.isEmpty())
++
++            // 3. Price 89k -> 97k -> 89k bounce while queued
++            cartRepo.onAddItemHook = {
++                foodRepo.emitFoods(DataStreamState.Success(listOf(pizza.copy(priceVnd = 97_000L))))
++                foodRepo.emitFoods(DataStreamState.Success(listOf(pizza.copy(priceVnd = 89_000L))))
++            }
++            vm.updateNote("prior_price_bounce")
++            vm.requestAddToCart()
++            runCurrent()
++            assertTrue(cartRepo.getCartSnapshot(guestA).isEmpty())
++            assertTrue(events.isEmpty())
++
++            // 4. Fresh explicit user tap after recovery succeeds cleanly ONCE
++            cartRepo.onAddItemHook = null
++            vm.updateNote("fresh_tap")
++            vm.requestAddToCart()
++            runCurrent()
++            assertEquals(
++                listOf("fresh_tap" to 1),
++                cartRepo.getCartSnapshot(guestA).map { it.note to it.quantity },
++            )
++            assertEquals(1, events.size)
++
++            jDetail.cancel()
++            jSync.cancel()
++            jEvents.cancel()
++        }
++
++    @Test
++    fun task412_p301_detailCartBadgeCount_beforeAtAndAfterTimeoutWithoutRunCurrent_neverReplaysOldGuest() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
++            val foodRepo =
++                FakeFoodRepository().apply {
++                    emitCategories(DataStreamState.Success(listOf(TestMenuFixtures.category())))
++                    emitFoods(DataStreamState.Success(listOf(pizza)))
++                    emitStoreSettings(DataStreamState.Success(TestMenuFixtures.storeSettings()))
++                }
++            val cartRepo = FakeCartRepository()
++            val guestA = cartRepo.setActiveGuestDirect("detail_301_a")
++            cartRepo.seedItem(guestA, pizza, quantity = 5)
++            val sharedObserver =
++                ObserveActiveGuestCartUseCase(
++                    cartRepository = cartRepo,
++                    calculateCartTotalUseCase = CalculateCartTotalUseCase(),
++                    applicationScope = backgroundScope,
++                    stopTimeoutMillis = 5_000L,
++                )
++            val vm =
++                FoodDetailViewModel(
++                    foodRepository = foodRepo,
++                    cartRepository = cartRepo,
++                    observeActiveGuestCartUseCase = sharedObserver,
++                    savedStateHandle =
++                        SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to pizza.id)),
++                )
++
++            val j1 =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.cartBadgeCount.collect {}
++                }
++            runCurrent()
++            assertEquals(5, vm.cartBadgeCount.value)
++
++            // Stop for 1s (< 5s), switch A -> B, call first() IMMEDIATELY without runCurrent()
++            j1.cancel()
++            advanceTimeBy(1_000L)
++            val guestB = cartRepo.setActiveGuestDirect("detail_301_b")
++            cartRepo.seedItem(guestB, pizza, quantity = 1)
++            val firstBadge = vm.cartBadgeCount.first()
++            assertEquals(0, firstBadge)
++
++            val emissions = mutableListOf<Int>()
++            val j2 =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.cartBadgeCount.collect { emissions.add(it) }
++                }
++            runCurrent()
++            assertFalse(emissions.contains(5))
++            assertEquals(1, vm.cartBadgeCount.value)
++            j2.cancel()
++        }
+ }
+diff --git a/app/src/test/java/com/example/foodapp/feature/cart/CartViewModelTest.kt b/app/src/test/java/com/example/foodapp/feature/cart/CartViewModelTest.kt
+index 155c60c..610f3f6 100644
+--- a/app/src/test/java/com/example/foodapp/feature/cart/CartViewModelTest.kt
++++ b/app/src/test/java/com/example/foodapp/feature/cart/CartViewModelTest.kt
+@@ -728,10 +728,252 @@ class CartViewModelTest {
+             runCurrent()
+ 
+             val firstD = vm.uiState.first()
+-            assertEquals(3, firstD.totalBadgeQuantity)
++            assertEquals(0, firstD.totalBadgeQuantity)
+             assertEquals(CartDialogState.None, firstD.dialogState)
++            assertEquals(CartContentState.Loading, firstD.contentState)
+             assertFalse(firstD.toString().contains("GUEST_C"))
+ 
++            val emissionsD = mutableListOf<CartScreenUiState>()
++            val collectorD =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.uiState.collect { emissionsD.add(it) }
++                }
++            runCurrent()
++            assertTrue(emissionsD.none { it.toString().contains("GUEST_C") })
++            assertEquals(3, vm.uiState.value.totalBadgeQuantity)
++            assertEquals(CartDialogState.None, vm.uiState.value.dialogState)
++
++            collectorD.cancel()
+             otherScreenCollector.cancel()
+         }
++
++    @Test
++    fun task412_p203_incrementAndPriceUpdate_abortAfterReconnectOosOrPriceBounce_andSucceedOnFreshRetry() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val pizza89k = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
++            val pizza97k = pizza89k.copy(priceVnd = 97_000L)
++            val foodRepo = verifiedFoodRepo(pizza89k)
++            val cartRepo = FakeCartRepository()
++            val guestA = cartRepo.setActiveGuestDirect("guest_203")
++            val line = cartRepo.seedItem(guestA, pizza89k, quantity = 1)
++            val vm = createViewModel(cartRepo, foodRepo)
++            val collectJob =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    vm.uiState.collect {}
++                }
++            runCurrent()
++
++            var gen = 1L
++            suspend fun bounceDisconnectReconnect() {
++                foodRepo.onAppBackgrounded()
++                foodRepo.emitMenuSyncState(MenuSyncState.Unverified(UnverifiedReason.DISCONNECTED))
++                kotlinx.coroutines.yield()
++                foodRepo.onAppForegrounded()
++                foodRepo.emitMenuSyncState(MenuSyncState.Verified(++gen))
++                kotlinx.coroutines.yield()
++            }
++
++            // 1. Increment blocked after disconnect + full reconnect with newer gen & same price
++            cartRepo.onUpdateQuantityHook = { bounceDisconnectReconnect() }
++            vm.incrementQuantity(line.id)
++            runCurrent()
++            assertEquals(1, cartRepo.getCartSnapshot(guestA).single().quantity)
++
++            // 2. Increment blocked after OOS -> Available bounce while queued
++            cartRepo.onUpdateQuantityHook = {
++                foodRepo.emitFoods(
++                    DataStreamState.Success(listOf(pizza89k.copy(isAvailable = false)))
++                )
++                foodRepo.emitFoods(
++                    DataStreamState.Success(listOf(pizza89k.copy(isAvailable = true)))
++                )
++            }
++            vm.incrementQuantity(line.id)
++            runCurrent()
++            assertEquals(1, cartRepo.getCartSnapshot(guestA).single().quantity)
++
++            // 3. Increment blocked after 89k -> 97k -> 89k price bounce while queued
++            cartRepo.onUpdateQuantityHook = {
++                foodRepo.emitFoods(DataStreamState.Success(listOf(pizza97k)))
++                foodRepo.emitFoods(DataStreamState.Success(listOf(pizza89k)))
++            }
++            vm.incrementQuantity(line.id)
++            runCurrent()
++            assertEquals(1, cartRepo.getCartSnapshot(guestA).single().quantity)
++
++            // 4. Price update blocked after disconnect + full reconnect with newer gen & same 97k
++            foodRepo.emitFoods(DataStreamState.Success(listOf(pizza97k)))
++            runCurrent()
++            cartRepo.onUpdatePriceHook = { bounceDisconnectReconnect() }
++            vm.confirmUpdateItemPrice(line.id)
++            runCurrent()
++            assertEquals(89_000L, cartRepo.getCartSnapshot(guestA).single().unitPriceVnd)
++
++            // 5. Price update blocked after 97k -> 105k -> 97k second price bounce while queued
++            val pizza105k = pizza89k.copy(priceVnd = 105_000L)
++            cartRepo.onUpdatePriceHook = {
++                foodRepo.emitFoods(DataStreamState.Success(listOf(pizza105k)))
++                foodRepo.emitFoods(DataStreamState.Success(listOf(pizza97k)))
++            }
++            vm.confirmUpdateItemPrice(line.id)
++            runCurrent()
++            assertEquals(89_000L, cartRepo.getCartSnapshot(guestA).single().unitPriceVnd)
++
++            // 6. Fresh explicit user retry succeeds cleanly once for BOTH price update & increment
++            cartRepo.onUpdatePriceHook = null
++            cartRepo.onUpdateQuantityHook = null
++            vm.confirmUpdateItemPrice(line.id)
++            runCurrent()
++            assertEquals(97_000L, cartRepo.getCartSnapshot(guestA).single().unitPriceVnd)
++
++            vm.incrementQuantity(line.id)
++            runCurrent()
++            assertEquals(2, cartRepo.getCartSnapshot(guestA).single().quantity)
++
++            collectJob.cancel()
++        }
++
++    @Test
++    fun task412_p301_resumeBeforeAtAndAfterTimeoutWithoutRunCurrent_withAndWithoutOtherCollector_neverLeaksGuestA() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
++            val foodRepo = verifiedFoodRepo(pizza)
++
++            // Subcase A: No other collector — 0ms, 1000ms, 4999ms, 5000ms without runCurrent()
++            for (gapMs in listOf(0L, 1_000L, 4_999L, 5_000L)) {
++                val cartRepo = FakeCartRepository()
++                val guestA = cartRepo.setActiveGuestDirect("a_$gapMs")
++                val lineA =
++                    cartRepo.seedItem(guestA, pizza, quantity = 2, note = "PRIVATE_A_$gapMs")
++                val observer =
++                    ObserveActiveGuestCartUseCase(
++                        cartRepository = cartRepo,
++                        calculateCartTotalUseCase = CalculateCartTotalUseCase(),
++                        applicationScope = backgroundScope,
++                        stopTimeoutMillis = 5_000L,
++                    )
++                val vm =
++                    CartViewModel(
++                        cartRepository = cartRepo,
++                        foodRepository = foodRepo,
++                        observeActiveGuestCartUseCase = observer,
++                        calculateCartEstimateUseCase =
++                            CalculateCartEstimateUseCase(CalculateCartTotalUseCase()),
++                    )
++                val j1 =
++                    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                        vm.uiState.collect {}
++                    }
++                runCurrent()
++                vm.openEditNoteDialog(lineA.id)
++                runCurrent()
++                j1.cancel()
++                if (gapMs > 0L) advanceTimeBy(gapMs)
++
++                val guestB = cartRepo.setActiveGuestDirect("b_$gapMs")
++                cartRepo.seedItem(guestB, pizza, quantity = 1, note = "B_$gapMs")
++                // NO runCurrent() before first()!
++                val first = vm.uiState.first()
++                assertFalse(
++                    "gapMs=$gapMs leaked A in first(): $first",
++                    first.toString().contains("PRIVATE_A_$gapMs"),
++                )
++                assertEquals("gapMs=$gapMs", 0, first.totalBadgeQuantity)
++                assertEquals("gapMs=$gapMs", CartDialogState.None, first.dialogState)
++                assertEquals("gapMs=$gapMs", CartContentState.Loading, first.contentState)
++
++                val emissions = mutableListOf<CartScreenUiState>()
++                val j2 =
++                    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                        vm.uiState.collect { emissions.add(it) }
++                    }
++                runCurrent()
++                assertTrue(
++                    "gapMs=$gapMs leaked A in stream: $emissions",
++                    emissions.none {
++                        it.toString().contains("PRIVATE_A_$gapMs") ||
++                            it.totalBadgeQuantity == 2 ||
++                            it.dialogState != CartDialogState.None
++                    },
++                )
++                assertEquals(1, vm.uiState.value.totalBadgeQuantity)
++                val contentB = vm.uiState.value.contentState as CartContentState.Content
++                assertEquals(guestB, contentB.activeOwner)
++                assertEquals("B_$gapMs", contentB.items.single().note)
++                j2.cancel()
++            }
++
++            // Subcase B: Another screen STILL collects shared ObserveActiveGuestCartUseCase!
++            // Cart stops for 1s, A -> B happens WITHOUT runCurrent(), Cart resumes immediately.
++            val sharedCart = FakeCartRepository()
++            val guestA = sharedCart.setActiveGuestDirect("shared_a")
++            val lineA = sharedCart.seedItem(guestA, pizza, quantity = 2, note = "SHARED_PRIVATE_A")
++            val sharedObserver =
++                ObserveActiveGuestCartUseCase(
++                    cartRepository = sharedCart,
++                    calculateCartTotalUseCase = CalculateCartTotalUseCase(),
++                    applicationScope = backgroundScope,
++                    stopTimeoutMillis = 5_000L,
++                )
++            val otherScreenJob =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    sharedObserver.cartState.collect {}
++                }
++            val sharedVm =
++                CartViewModel(
++                    cartRepository = sharedCart,
++                    foodRepository = foodRepo,
++                    observeActiveGuestCartUseCase = sharedObserver,
++                    calculateCartEstimateUseCase =
++                        CalculateCartEstimateUseCase(CalculateCartTotalUseCase()),
++                )
++            val cartJob1 =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    sharedVm.uiState.collect {}
++                }
++            runCurrent()
++            sharedVm.openEditNoteDialog(lineA.id)
++            runCurrent()
++            cartJob1.cancel()
++            advanceTimeBy(1_000L)
++
++            val guestB = sharedCart.setActiveGuestDirect("shared_b")
++            sharedCart.seedItem(guestB, pizza, quantity = 1, note = "SHARED_B")
++            // NO runCurrent() before collecting!
++            val sharedEmissions = mutableListOf<CartScreenUiState>()
++            val cartJob2 =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    sharedVm.uiState.collect { sharedEmissions.add(it) }
++                }
++            val firstShared = sharedEmissions.first()
++            assertFalse(firstShared.toString().contains("SHARED_PRIVATE_A"))
++            assertEquals(0, firstShared.totalBadgeQuantity)
++            runCurrent()
++            assertTrue(
++                sharedEmissions.none {
++                    it.toString().contains("SHARED_PRIVATE_A") ||
++                        it.totalBadgeQuantity == 2 ||
++                        it.dialogState != CartDialogState.None
++                }
++            )
++            assertEquals(1, sharedVm.uiState.value.totalBadgeQuantity)
++
++            // Subcase C: Same owner B returns (rotation within 5s) -> preserves B's open dialog &
++            // data!
++            val lineB = sharedCart.getCartSnapshot(guestB).single()
++            sharedVm.openEditNoteDialog(lineB.id)
++            runCurrent()
++            cartJob2.cancel()
++            advanceTimeBy(500L)
++            val cartJobRotate =
++                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
++                    sharedVm.uiState.collect {}
++                }
++            runCurrent()
++            assertEquals(1, sharedVm.uiState.value.totalBadgeQuantity)
++            assertTrue(sharedVm.uiState.value.dialogState is CartDialogState.EditNote)
++
++            cartJobRotate.cancel()
++            otherScreenJob.cancel()
++        }
+ }
+diff --git a/app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt b/app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt
+index cbb3ebb..99b991a 100644
+--- a/app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt
++++ b/app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt
+@@ -1906,4 +1906,112 @@ class RoomCartInstrumentedTest {
+                 )
+             }
+         }
++
++    @Test
++    fun task412_p201_realRoom_atomicFirstGuestCreation_rejectsConcurrentOwnerAndHandlesReopen() =
++        runBlocking {
++            val pizza = sampleFood(id = "food_001", priceVnd = 89_000L)
++            val dbName = "task412_p201_atomic_first_${System.nanoTime()}.db"
++            try {
++                // 1. Concurrent first-guest add requests on real SQLite: exactly 1 succeeds,
++                //    the other receives SessionInactive(ALREADY_ACTIVE), single active guest row!
++                val db1 =
++                    Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
++                        .addMigrations(AppDatabase.MIGRATION_1_2)
++                        .build()
++                val winnerOwner: CartOwner.Guest
++                try {
++                    val repo = CartRepositoryImpl(db1, db1.cartDao())
++                    val startGate = kotlinx.coroutines.CompletableDeferred<Unit>()
++                    val r1 =
++                        async(Dispatchers.IO) {
++                            startGate.await()
++                            repo.addItemToNewFirstGuestIfNone(pizza, 1, "REQ_1")
++                        }
++                    val r2 =
++                        async(Dispatchers.IO) {
++                            startGate.await()
++                            repo.addItemToNewFirstGuestIfNone(pizza, 1, "REQ_2")
++                        }
++                    startGate.complete(Unit)
++                    val results = listOf(r1.await(), r2.await())
++                    val successes = results.filterIsInstance<CartOperationResult.Success<*>>()
++                    val rejections = results.filterIsInstance<CartOperationResult.SessionInactive>()
++                    assertEquals(1, successes.size)
++                    assertEquals(1, rejections.size)
++                    assertEquals(
++                        GuestSessionInactiveReason.ALREADY_ACTIVE,
++                        rejections.single().reason,
++                    )
++
++                    winnerOwner = repo.getActiveGuestOwner()!!
++                    val rows = repo.getCartSnapshot(winnerOwner)
++                    assertEquals(1, rows.size)
++                    assertEquals(1, rows.single().quantity)
++
++                    // 2. Same active session accumulates normally via addItem
++                    val merged =
++                        repo.addItem(winnerOwner, pizza, 2, rows.single().note)
++                            as CartOperationResult.Success
++                    assertEquals(3, merged.value.quantity)
++
++                    // 3. Guest B replaces active session with OTHER x 2; a stale
++                    //    addItemToNewFirstGuestIfNone MUST be rejected leaving B untouched!
++                    val guestB =
++                        (repo.startNewGuestSession(clearPreviousItems = true)
++                                as CartOperationResult.Success)
++                            .value
++                    assertTrue(
++                        repo.addItem(guestB, pizza, 2, "OTHER") is CartOperationResult.Success
++                    )
++                    val staleFirstAdd =
++                        repo.addItemToNewFirstGuestIfNone(pizza, 1, "ORIGINAL_REQUEST")
++                    assertEquals(
++                        CartOperationResult.SessionInactive(
++                            guestSessionId = guestB.sessionId,
++                            reason = GuestSessionInactiveReason.ALREADY_ACTIVE,
++                        ),
++                        staleFirstAdd,
++                    )
++                    val rowsB = repo.getCartSnapshot(guestB)
++                    assertEquals(listOf("OTHER" to 2), rowsB.map { it.note to it.quantity })
++                } finally {
++                    db1.close()
++                }
++
++                // 4. Reopen disk DB: Guest B's OTHER x 2 persists cleanly and write-aborted
++                //    first-add on fresh empty DB creates zero orphan sessions
++                val db2 =
++                    Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
++                        .addMigrations(AppDatabase.MIGRATION_1_2)
++                        .build()
++                try {
++                    val repo2 = CartRepositoryImpl(db2, db2.cartDao())
++                    val persistedOwner = repo2.getActiveGuestOwner()!!
++                    assertEquals(
++                        listOf("OTHER" to 2),
++                        repo2.getCartSnapshot(persistedOwner).map { it.note to it.quantity },
++                    )
++                    // End Guest B -> no active owner -> aborted first-add creates NO orphan session
++                    assertTrue(
++                        repo2.endGuestSession(persistedOwner, clearItems = true)
++                            is CartOperationResult.Success
++                    )
++                    assertNull(repo2.getActiveGuestOwner())
++                    val aborted =
++                        repo2.addItemToNewFirstGuestIfNone(
++                            food = pizza,
++                            quantity = 1,
++                            note = "ABORTED",
++                            isWriteStillValid = { false },
++                        )
++                    assertEquals(CartOperationResult.WriteAborted, aborted)
++                    assertNull(repo2.getActiveGuestOwner())
++                } finally {
++                    db2.close()
++                }
++            } finally {
++                targetContext.deleteDatabase(dbName)
++            }
++        }
+ }
+diff --git a/app/src/androidTest/java/com/example/foodapp/feature/CartScreenAndNavigationComposeTest.kt b/app/src/androidTest/java/com/example/foodapp/feature/CartScreenAndNavigationComposeTest.kt
+index 1c0a1b9..abae81a 100644
+--- a/app/src/androidTest/java/com/example/foodapp/feature/CartScreenAndNavigationComposeTest.kt
++++ b/app/src/androidTest/java/com/example/foodapp/feature/CartScreenAndNavigationComposeTest.kt
+@@ -64,6 +64,7 @@ import kotlinx.coroutines.cancel
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.runBlocking
+ import org.junit.After
+ import org.junit.Assert.assertEquals
+@@ -703,4 +704,188 @@ class CartScreenAndNavigationComposeTest {
+         )
+         composeTestRule.onNodeWithTag("cart_edit_note_input").assertDoesNotExist()
+     }
++
++    @Test
++    fun task412_p202_realRoomCompose_detailDraftResetsOnOwnerSwitch_andBAddsWithoutLeakingGuestA() {
++        val context = composeTestRule.activity
++        val cat = sampleCategory()
++        val pizza = sampleFood("food_001", priceVnd = 89_000L)
++        val foodRepo =
++            FakeCartFlowFoodRepository().apply {
++                categories.value = DataStreamState.Success(listOf(cat))
++                foods.value = DataStreamState.Success(listOf(pizza))
++                settings.value = DataStreamState.Success(sampleStoreSettings())
++            }
++
++        runBlocking {
++            val guestA =
++                (cartRepo.getOrCreateActiveGuestOwner() as CartOperationResult.Success).value
++            cartRepo.addItem(guestA, pizza, 2, "A")
++        }
++
++        val savedState = SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to pizza.id))
++        val detailVm =
++            FoodDetailViewModel(
++                foodRepository = foodRepo,
++                cartRepository = cartRepo,
++                observeActiveGuestCartUseCase = cartObserver,
++                savedStateHandle = savedState,
++            )
++
++        composeTestRule.setContent {
++            FoodAppTheme {
++                FoodDetailRoute(
++                    onBackClick = {},
++                    onOpenDetail = {},
++                    onOpenCart = {},
++                    viewModel = detailVm,
++                )
++            }
++        }
++
++        // Guest A types PRIVATE_A and increments quantity to 2
++        composeTestRule.waitUntil(5_000L) {
++            runCatching {
++                    composeTestRule.onNodeWithTag("detail_note_input").assertIsDisplayed()
++                    true
++                }
++                .getOrDefault(false)
++        }
++        composeTestRule.onNodeWithTag("detail_note_input").performScrollTo()
++        composeTestRule.onNodeWithTag("detail_note_input").performTextInput("PRIVATE_A")
++        composeTestRule
++            .onNodeWithContentDescription(context.getString(R.string.cd_increase_quantity))
++            .performClick()
++        composeTestRule.waitForIdle()
++        assertEquals("PRIVATE_A", detailVm.note.value)
++        assertEquals(2, detailVm.quantity.value)
++
++        // Room switches active guest from A -> B with B x 1
++        val guestB = runBlocking {
++            val b =
++                (cartRepo.startNewGuestSession(clearPreviousItems = true)
++                        as CartOperationResult.Success)
++                    .value
++            cartRepo.addItem(b, pizza, 1, "B")
++            b
++        }
++
++        // Detail UI resets note & qty and badge updates to 1
++        val badge1Cd = context.getString(R.string.cd_cart_with_count, 1)
++        composeTestRule.waitUntil(5_000L) {
++            detailVm.note.value.isEmpty() &&
++                detailVm.quantity.value == 1 &&
++                detailVm.cartBadgeCount.value == 1 &&
++                runCatching {
++                        composeTestRule.onNodeWithContentDescription(badge1Cd).assertExists()
++                        true
++                    }
++                    .getOrDefault(false)
++        }
++        assertEquals(
++            0,
++            composeTestRule
++                .onAllNodesWithText("PRIVATE_A", substring = true)
++                .fetchSemanticsNodes()
++                .size,
++        )
++
++        // Guest B taps Add to Cart -> Room for B gets "" x 1 only (NEVER PRIVATE_A x 2!)
++        composeTestRule
++            .onNodeWithText(context.getString(R.string.action_add_to_cart))
++            .performClick()
++        composeTestRule.waitUntil(5_000L) {
++            runBlocking { cartRepo.getCartSnapshot(guestB).size == 2 }
++        }
++        val rowsB = runBlocking { cartRepo.getCartSnapshot(guestB) }
++        assertEquals(listOf("B" to 1, "" to 1), rowsB.map { it.note to it.quantity })
++    }
++
++    @Test
++    fun task412_p301_realRoomCompose_cartResumeBefore5sTimeoutAfterOwnerSwitch_neverEmitsOrRendersGuestA() {
++        val cat = sampleCategory()
++        val pizza = sampleFood("food_001", priceVnd = 89_000L)
++        val foodRepo =
++            FakeCartFlowFoodRepository().apply {
++                categories.value = DataStreamState.Success(listOf(cat))
++                foods.value = DataStreamState.Success(listOf(pizza))
++                settings.value = DataStreamState.Success(sampleStoreSettings())
++            }
++
++        val guestA = runBlocking {
++            val a = (cartRepo.getOrCreateActiveGuestOwner() as CartOperationResult.Success).value
++            cartRepo.addItem(a, pizza, 2, "PRIVATE_A")
++            a
++        }
++        val lineAId = runBlocking { cartRepo.getCartSnapshot(guestA).single().id }
++
++        val cartVm =
++            CartViewModel(
++                cartRepository = cartRepo,
++                foodRepository = foodRepo,
++                observeActiveGuestCartUseCase = cartObserver,
++                calculateCartEstimateUseCase = estimateUseCase,
++            )
++
++        var showCart by mutableStateOf(true)
++        composeTestRule.setContent {
++            FoodAppTheme {
++                if (showCart) {
++                    CartRoute(onBackClick = {}, onBackToMenu = {}, viewModel = cartVm)
++                }
++            }
++        }
++
++        // Open EditNote dialog for Guest A
++        composeTestRule.waitUntil(5_000L) {
++            runCatching {
++                    composeTestRule.onNodeWithTag("cart_edit_note_$lineAId").assertIsDisplayed()
++                    true
++                }
++                .getOrDefault(false)
++        }
++        composeTestRule.onNodeWithTag("cart_edit_note_$lineAId").performClick()
++        composeTestRule.waitForIdle()
++        composeTestRule.onNodeWithTag("cart_edit_note_input").assertIsDisplayed()
++
++        // Leave Cart (well BEFORE 5s timeout — 0 collectors on CartViewModel.uiState)
++        composeTestRule.runOnUiThread { showCart = false }
++        composeTestRule.waitForIdle()
++
++        // Switch active guest in real Room A -> B with 1 item "GUEST_B_SAFE"
++        runBlocking {
++            val guestB =
++                (cartRepo.startNewGuestSession(clearPreviousItems = true)
++                        as CartOperationResult.Success)
++                    .value
++            cartRepo.addItem(guestB, pizza, 1, "GUEST_B_SAFE")
++        }
++
++        // Immediate state inspection before re-mounting Cart MUST NOT contain PRIVATE_A!
++        val immediateFirst = runBlocking { cartVm.uiState.first() }
++        assertEquals(0, immediateFirst.totalBadgeQuantity)
++        assertEquals(
++            com.example.foodapp.feature.cart.CartDialogState.None,
++            immediateFirst.dialogState,
++        )
++        org.junit.Assert.assertFalse(immediateFirst.toString().contains("PRIVATE_A"))
++
++        // Re-mount Cart immediately (< 5s timeout): UI settles to GUEST_B_SAFE with zero PRIVATE_A
++        composeTestRule.runOnUiThread { showCart = true }
++        composeTestRule.waitUntil(5_000L) {
++            runCatching {
++                    composeTestRule.onNodeWithText("Ghi chú: GUEST_B_SAFE").assertIsDisplayed()
++                    true
++                }
++                .getOrDefault(false)
++        }
++        assertEquals(
++            0,
++            composeTestRule
++                .onAllNodesWithText("PRIVATE_A", substring = true)
++                .fetchSemanticsNodes()
++                .size,
++        )
++        composeTestRule.onNodeWithTag("cart_edit_note_input").assertDoesNotExist()
++    }
+ }

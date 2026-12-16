@@ -1,0 +1,28 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="4" failures="2" errors="0" skipped="0" time="0.000" timestamp="2026-12-16T09:24:32" hostname="redacted">
+  <testsuite name="com.example.foodapp.feature.CodexRoom414" tests="4" failures="2" errors="0" skipped="0" time="33.872" timestamp="2026-12-16T09:24:32" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="delayedSharedObservation" classname="com.example.foodapp.feature.CodexRoom414" time="18.240" />
+    <testcase name="failedDetailRead" classname="com.example.foodapp.feature.CodexRoom414" time="6.801">
+      <failure>java.lang.AssertionError: before recovery badge=1 note=PRIVATE_A visible=true qty=2 reads=2 subscriptions=1 blockedRows=[(B, 1)] recoveredRows=[(B, 1), (B_VALID, 1)]
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertFalse(Assert.java:65)
+	at com.example.foodapp.feature.CodexRoom414.scenario(CodexRoom414.kt:301)
+	at com.example.foodapp.feature.CodexRoom414.failedDetailRead(CodexRoom414.kt:215)
+</failure>
+    </testcase>
+    <testcase name="delayedDetailRead" classname="com.example.foodapp.feature.CodexRoom414" time="4.448">
+      <failure>java.lang.AssertionError: before recovery badge=1 note=PRIVATE_A visible=true qty=2 reads=2 subscriptions=1 blockedRows=[(B, 1)] recoveredRows=[(B, 1), (B_VALID, 1)]
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertFalse(Assert.java:65)
+	at com.example.foodapp.feature.CodexRoom414.scenario(CodexRoom414.kt:301)
+	at com.example.foodapp.feature.CodexRoom414.delayedDetailRead(CodexRoom414.kt:214)
+</failure>
+    </testcase>
+    <testcase name="failedSharedObservation" classname="com.example.foodapp.feature.CodexRoom414" time="4.383" />
+  </testsuite>
+</testsuites>

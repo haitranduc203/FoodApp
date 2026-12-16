@@ -1,0 +1,26 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="2" failures="1" errors="0" skipped="0" time="0.000" timestamp="2026-12-16T06:52:10" hostname="redacted-host">
+  <testsuite name="com.example.foodapp.data.CodexPreVerify412" tests="2" failures="1" errors="0" skipped="0" time="2.105" timestamp="2026-12-16T06:52:10" hostname="redacted-host">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="beforeVerify" classname="com.example.foodapp.data.CodexPreVerify412" time="2.089">
+      <failure>java.lang.AssertionError: old epoch=0 vs new=3 expected:&lt;[Ít cay]&gt; but was:&lt;[Ít cay, PRE_VERIFY]&gt;
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at com.example.foodapp.data.CodexPreVerify412$beforeVerify$1.invokeSuspend(CodexPreVerify412.kt:210)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source:1)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source:1)
+	at com.example.foodapp.data.CodexPreVerify412.beforeVerify(CodexPreVerify412.kt:97)
+</failure>
+    </testcase>
+    <testcase name="rollbackAfterCreation" classname="com.example.foodapp.data.CodexPreVerify412" time="0.016" />
+  </testsuite>
+</testsuites>

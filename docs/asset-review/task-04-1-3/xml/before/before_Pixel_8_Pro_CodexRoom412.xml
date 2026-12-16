@@ -1,0 +1,25 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="2" failures="2" errors="0" skipped="0" time="0.000" timestamp="2026-12-16T06:51:58" hostname="redacted-host">
+  <testsuite name="com.example.foodapp.feature.CodexRoom412" tests="2" failures="2" errors="0" skipped="0" time="12.405" timestamp="2026-12-16T06:51:58" hostname="redacted-host">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="rotatedDraftCrossesGuest" classname="com.example.foodapp.feature.CodexRoom412" time="7.021">
+      <failure>java.lang.AssertionError: expected:&lt;[(, 2)]&gt; but was:&lt;[(PRIVATE_A, 2)]&gt;
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at org.junit.Assert.assertEquals(Assert.java:146)
+	at com.example.foodapp.feature.CodexRoom412.rotatedDraftCrossesGuest(CodexRoom412.kt:248)
+</failure>
+    </testcase>
+    <testcase name="retryAfterFirstReadError" classname="com.example.foodapp.feature.CodexRoom412" time="5.384">
+      <failure>java.lang.AssertionError: owner reads=1 after retry=ReadError(messageResId=2131492904) expected:&lt;2&gt; but was:&lt;0&gt;
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at com.example.foodapp.feature.CodexRoom412.retryAfterFirstReadError(CodexRoom412.kt:273)
+</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

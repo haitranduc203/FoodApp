@@ -1,0 +1,84 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="51" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-16T09:55:19" hostname="redacted">
+  <testsuite name="com.example.foodapp.ExampleInstrumentedTest" tests="1" failures="0" errors="0" skipped="0" time="0.002" timestamp="2026-12-16T09:55:19" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="useAppContext" classname="com.example.foodapp.ExampleInstrumentedTest" time="0.002" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" tests="9" failures="0" errors="0" skipped="0" time="25.955" timestamp="2026-12-16T09:55:19" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="p201_realFirebaseSdk_rejectsFractionalFoodPriceAndStoreSettingsFeeBlocksCartAndRecovers" classname="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" time="2.145" />
+    <testcase name="p301_realFirebaseSdk_dualCategoryAndFoodsError_singleRetryWhileInvalidRecoversInAllOrdersAndSurvivesPast11Seconds" classname="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" time="13.312" />
+    <testcase name="debugBuildConfig_targetsDedicatedEmulatorDemoNamespaceOnly" classname="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" time="0.001" />
+    <testcase name="p301AndP302_realFirebaseSdk_malformedScalarNodesAndStoreSettingsTransitionsRecoverLive" classname="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" time="1.188" />
+    <testcase name="task413_p202_realFirebaseSdk_backgroundReconnectBeforeVerify_abortsStaleAddAndAllowsFreshRetry" classname="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" time="1.710" />
+    <testcase name="unauthenticatedGuestWriteToMenu_isRejectedByEmulatorSecurityRules" classname="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" time="0.521" />
+    <testcase name="p201_realFirebaseSdk_controlledDisconnectRecoversOnSameRepoBlocksStaleOutOfStockAndVerifiesUnchangedReconnect" classname="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" time="5.766" />
+    <testcase name="realFirebaseAndroidSdk_readsSeedFromEmulatorDeserializesBooleansAndOpensAll73Assets" classname="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" time="0.102" />
+    <testcase name="tc06_08_realFirebaseSdk_cartReconcilesPriceChangeOosHiddenPausedAndFeeChangesLive" classname="com.example.foodapp.data.FirebaseSdkEmulatorIntegrationTest" time="1.210" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.data.SnapshotAwaitHelperTest" tests="4" failures="0" errors="0" skipped="0" time="0.159" timestamp="2026-12-16T09:55:19" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="awaitMatchingValue_externalCoroutineCancellation_unregistersExactListener" classname="com.example.foodapp.data.SnapshotAwaitHelperTest" time="0.016" />
+    <testcase name="awaitMatchingValue_onCancelledAfterStaleValue_propagatesDatabaseExceptionAndUnregisters" classname="com.example.foodapp.data.SnapshotAwaitHelperTest" time="0.004" />
+    <testcase name="awaitMatchingValue_neverReceivesExpectedValue_timesOutAndUnregistersExactListener" classname="com.example.foodapp.data.SnapshotAwaitHelperTest" time="0.127" />
+    <testcase name="awaitMatchingValue_skipsStaleLongThenResumesWithExactDoubleAndUnregistersOnce" classname="com.example.foodapp.data.SnapshotAwaitHelperTest" time="0.012" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.data.local.RoomCartInstrumentedTest" tests="15" failures="0" errors="0" skipped="0" time="0.566" timestamp="2026-12-16T09:55:19" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="activeSessionLifecycle_clearVsEnd_noIdReuse_andValidRetryAfterFixingLimit" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.032" />
+    <testcase name="migration1To2_preservesAccountsAndReceipts_andQuarantinesLegacyGuestWithoutCrossAccountTransfer" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.106" />
+    <testcase name="tc03AndTc04_sameFoodSameNormalizedNoteAccumulates_differentNotesSeparate_andTotalsMatch" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.018" />
+    <testcase name="hiltProvision_schemaV1AndV2Assets_mainThreadProtection_andTinyDbBoundaryIsolation" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.022" />
+    <testcase name="conditionalPriceUpdateAndConflictGuards_onRealRoomSqlite_preserveLineIdentityAndAtomicity" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.013" />
+    <testcase name="ownerScopedMutations_andCollidingNoteMerge_withRollbackOnSqliteError" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.043" />
+    <testcase name="task412_p201_realRoom_atomicFirstGuestCreation_rejectsConcurrentOwnerAndHandlesReopen" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.034" />
+    <testcase name="staleSessionCannotMoveNewGuestCart_acrossFileDbCloseReopen_andReceiptWriteFailure" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.050" />
+    <testcase name="deterministicConcurrency_staleRetryVsSessionRotateAndMerge_sameSessionAndTwoAccounts" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.075" />
+    <testcase name="tc05_fileBackedRoomDatabase_persistsCartActiveGuestSessionAndMergeReceiptAcrossFullCloseAndReopen" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.028" />
+    <testcase name="tc17AndTc27_guestToAccountMerge_idempotentRetry_staleRetryProtection_concurrencyAndRollback" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.041" />
+    <testcase name="staleSessionCannotMoveNewGuestCart" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.022" />
+    <testcase name="daoUniqueIndex_rejectsDuplicateOwnerFoodAndNormalizedNote_andSingleActiveGuestSlot_atSqliteLevel" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.010" />
+    <testcase name="twoSessionCrudAndLiveFlowIsolation_collectorsNeverLeakAcrossOwners" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.043" />
+    <testcase name="concurrentAddItem_isSerializedInRoomTransactionWithoutLostUpdatesOrDuplicates" classname="com.example.foodapp.data.local.RoomCartInstrumentedTest" time="0.029" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" tests="12" failures="0" errors="0" skipped="0" time="34.902" timestamp="2026-12-16T09:55:19" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="task415_realRoomCompose_oneTimeInitialOwnerReadDelayAndError_neverSplitsBadgeAndDraft" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="5.345" />
+    <testcase name="cartScreen_ownerSwitchClosesDialog_clearCancelConfirmPreservesSession_andLongListScrollsAboveSummary" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="2.499" />
+    <testcase name="p301_constrainedLandscapeAndLargeFont_movesSummaryInline_allowsUpdatePriceStepNoteAndScrollToSummary" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="2.913" />
+    <testcase name="task413_p301_realRoomCompose_retryAfterInitialOwnerReadError_recoversCartBAndBadgeWithoutAutoRetry" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="1.007" />
+    <testcase name="p203_realRoomAndCompose_ownerSwitchWhileOffCart_neverReplaysOldGuestDataAndUpdatesHomeBadge" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="1.646" />
+    <testcase name="tc03_04_homeToDetailToCart_noteMergeLiveBadgeSingleTopAndBackStack" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="6.305" />
+    <testcase name="task412_p301_realRoomCompose_cartResumeBefore5sTimeoutAfterOwnerSwitch_neverEmitsOrRendersGuestA" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="1.319" />
+    <testcase name="task415_realRoomCompose_confirmedNullFirstGuest_backgroundSwitchAndProcessDeathIsolation" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="2.475" />
+    <testcase name="task413_p201_realRoomCompose_rotatedDraftWithDelayedOwner_preservesGuestBEditWithoutLeakingGuestA" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="4.515" />
+    <testcase name="task414_realRoomCompose_failedFirstObservation_blocksWriteAndRecoversOnDetailRetryWithoutMultiplyingListeners" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="2.230" />
+    <testcase name="task412_p202_realRoomCompose_detailDraftResetsOnOwnerSwitch_andBAddsWithoutLeakingGuestA" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="1.979" />
+    <testcase name="task414_realRoomCompose_delayedFirstOwnerAndSameBadgeSwitch_neverLeaksDraftToNextGuest" classname="com.example.foodapp.feature.CartScreenAndNavigationComposeTest" time="2.669" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.ReviewFixesComposeTest" tests="10" failures="0" errors="0" skipped="0" time="23.521" timestamp="2026-12-16T09:55:19" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="p301_navigationBackToHomeAfterWhileSubscribedStop_preservesStalePausedAndClearsWhenReopened" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="12.239" />
+    <testcase name="p201_foodDetailRoute_blocksStaleUnverifiedAndOutOfStockCartWrites_andPreservesExistingCart" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="1.548" />
+    <testcase name="p301_detailItemListAndHomeRoutes_dualCategoryAndFoodsError_singleRetryTapRecoversPreservingQuantity2Total178kAndCart" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="1.901" />
+    <testcase name="itemListRoute_errorState_doesNotAutoRetryOnRecomposition_andHidesTechnicalMessage" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="1.082" />
+    <testcase name="foodDetailRoute_handlesLiveOutOfStockAndHiddenTransitionsAndRetry" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="1.250" />
+    <testcase name="p302_foodDetailRoute_storeSettingsErrorPreservesFoodQuantityStalePausedAndRetriesIndependently" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="1.357" />
+    <testcase name="p302_homeRoute_storeSettingsErrorPreservesStalePausedAndRetriesIndependentlyWithoutAutoRetry" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="1.460" />
+    <testcase name="legacyCartUpgrade_ignoresOldCartListAndV2PreservesOtherPrefsAndSavesNewVndCartInRoom" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="0.580" />
+    <testcase name="p201_foodDetailRoute_storeSettingsSchemaErrorStillAllowsAddToCartWhenMenuVerified" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="1.071" />
+    <testcase name="homeRoute_errorStates_displayVietnameseResourcesAndRetryIndependently" classname="com.example.foodapp.feature.ReviewFixesComposeTest" time="1.033" />
+  </testsuite>
+</testsuites>
