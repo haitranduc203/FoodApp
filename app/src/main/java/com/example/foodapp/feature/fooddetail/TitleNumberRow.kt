@@ -17,6 +17,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -24,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.constraintlayout.compose.ConstraintLayout
 import com.example.foodapp.R
+import com.example.foodapp.domain.model.CartRules
 import com.example.foodapp.domain.model.Food
 
 @Composable
@@ -73,12 +78,16 @@ fun TitleNumberRow(
                         end.linkTo(parent.end)
                     },
             )
+            val canIncrement = enabled && quantity < CartRules.MAX_LINE_QUANTITY
+            val canDecrement = enabled && quantity > CartRules.MIN_LINE_QUANTITY
+            val incrementLabel = stringResource(R.string.cd_increase_quantity)
+            val decrementLabel = stringResource(R.string.cd_decrease_quantity)
             Box(
                 modifier =
                     Modifier.padding(2.dp)
                         .size(28.dp)
                         .background(
-                            color = if (enabled) colorResource(R.color.green) else Color.Gray,
+                            color = if (canIncrement) colorResource(R.color.green) else Color.Gray,
                             RoundedCornerShape(100.dp),
                         )
                         .constrainAs(plusCartBtn) {
@@ -86,7 +95,8 @@ fun TitleNumberRow(
                             top.linkTo(parent.top)
                             bottom.linkTo(parent.bottom)
                         }
-                        .clickable(enabled = enabled) { onIncrement() }
+                        .semantics { contentDescription = incrementLabel }
+                        .clickable(enabled = canIncrement, role = Role.Button) { onIncrement() }
             ) {
                 Text(
                     text = "+",
@@ -103,7 +113,7 @@ fun TitleNumberRow(
                     Modifier.padding(2.dp)
                         .size(28.dp)
                         .background(
-                            color = if (enabled) colorResource(R.color.green) else Color.Gray,
+                            color = if (canDecrement) colorResource(R.color.green) else Color.Gray,
                             RoundedCornerShape(100.dp),
                         )
                         .constrainAs(minusCartBtn) {
@@ -111,7 +121,8 @@ fun TitleNumberRow(
                             top.linkTo(parent.top)
                             bottom.linkTo(parent.bottom)
                         }
-                        .clickable(enabled = enabled) { onDecrement() }
+                        .semantics { contentDescription = decrementLabel }
+                        .clickable(enabled = canDecrement, role = Role.Button) { onDecrement() }
             ) {
                 Text(
                     text = "-",

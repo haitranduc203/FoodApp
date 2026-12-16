@@ -1,7 +1,6 @@
 package com.example.foodapp.feature.fooddetail
 
 import androidx.activity.compose.BackHandler
-import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,23 +9,39 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.Text
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -35,10 +50,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.constraintlayout.compose.ConstraintLayout
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.foodapp.Helper.ManagmentCart
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.core.ui.UiState
@@ -52,12 +65,13 @@ import com.example.foodapp.core.ui.theme.FoodAppTheme
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 fun FoodDetailRoute(
     onBackClick: () -> Unit,
-    onAddToCartClick: () -> Unit,
     onOpenDetail: (foodId: String) -> Unit,
+    onOpenCart: () -> Unit = {},
     viewModel: FoodDetailViewModel = hiltViewModel(),
 ) {
     val foodDetailState by viewModel.foodDetailState.collectAsStateWithLifecycle()
@@ -65,10 +79,40 @@ fun FoodDetailRoute(
     val menuSyncState by viewModel.menuSyncState.collectAsStateWithLifecycle()
     val recommendedFoodsState by viewModel.recommendedFoodsState.collectAsStateWithLifecycle()
     val quantity by viewModel.quantity.collectAsStateWithLifecycle()
+    val note by viewModel.note.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val cartBadgeCount by viewModel.cartBadgeCount.collectAsStateWithLifecycle()
     val isVerifyingAddToCart by viewModel.isVerifyingAddToCart.collectAsStateWithLifecycle()
-    val addToCartNoticeResId by viewModel.addToCartNoticeResId.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val managmentCart = remember(context) { ManagmentCart(context) }
+    val addToCartNotice by viewModel.addToCartNotice.collectAsStateWithLifecycle()
+    val isCartSessionError by viewModel.isCartSessionError.collectAsStateWithLifecycle()
+    val isDraftSessionReady by viewModel.isDraftSessionReady.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val resources = LocalResources.current
+    val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(viewModel, resources) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is FoodDetailEvent.AddedToCart -> {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    val result =
+                        snackbarHostState.showSnackbar(
+                            message =
+                                resources.getString(
+                                    R.string.detail_added_snackbar,
+                                    event.quantity,
+                                    event.foodName,
+                                ),
+                            actionLabel = resources.getString(R.string.action_view_cart),
+                            withDismissAction = true,
+                            duration = SnackbarDuration.Short,
+                        )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        onOpenCart()
+                    }
+                }
+            }
+        }
+    }
 
     BackHandler(enabled = true) { onBackClick() }
 
@@ -76,17 +120,17 @@ fun FoodDetailRoute(
         foodDetailState = foodDetailState,
         storeSettingsState = storeSettingsState,
         quantity = quantity,
+        note = note,
+        cartBadgeCount = cartBadgeCount,
         recommendedFoodsState = recommendedFoodsState,
         onBackClick = onBackClick,
+        onOpenCart = onOpenCart,
         onIncrement = viewModel::incrementQuantity,
         onDecrement = viewModel::decrementQuantity,
+        onNoteChange = viewModel::updateNote,
         onAddToCartClick = {
-            viewModel.requestAddToCart(
-                persistToCart = { verifiedFood, verifiedQty ->
-                    managmentCart.insertItem(verifiedFood, verifiedQty)
-                },
-                onAdded = onAddToCartClick,
-            )
+            focusManager.clearFocus()
+            viewModel.requestAddToCart()
         },
         onOpenDetail = onOpenDetail,
         onRetryDetail = viewModel::retryFoodDetail,
@@ -94,8 +138,12 @@ fun FoodDetailRoute(
         onRetryStoreSettings = viewModel::retryStoreSettings,
         menuSyncState = menuSyncState,
         isVerifyingAddToCart = isVerifyingAddToCart,
-        addToCartNoticeResId = addToCartNoticeResId,
+        addToCartNotice = addToCartNotice,
+        isCartSessionError = isCartSessionError,
+        isDraftSessionReady = isDraftSessionReady,
         onRetryMenuSync = viewModel::retryMenuSync,
+        onRetryCartSession = viewModel::retryCartSession,
+        snackbarHostState = snackbarHostState,
     )
 }
 
@@ -113,10 +161,18 @@ fun FoodDetailScreen(
     onRetryDetail: () -> Unit,
     onRetryRecommended: () -> Unit,
     onRetryStoreSettings: () -> Unit,
+    note: String = "",
+    cartBadgeCount: Int = 0,
+    onOpenCart: () -> Unit = {},
+    onNoteChange: (String) -> Unit = {},
     menuSyncState: MenuSyncState = MenuSyncState.Verified(0L),
     isVerifyingAddToCart: Boolean = false,
-    @StringRes addToCartNoticeResId: Int? = null,
+    addToCartNotice: AddToCartNotice? = null,
+    isCartSessionError: Boolean = false,
+    isDraftSessionReady: Boolean = true,
     onRetryMenuSync: () -> Unit = {},
+    onRetryCartSession: () -> Unit = {},
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     when (foodDetailState) {
         is FoodDetailUiState.Loading -> {
@@ -172,26 +228,56 @@ fun FoodDetailScreen(
         is FoodDetailUiState.Success -> {
             val item = foodDetailState.food
             val totalPriceVnd = VndFormatter.calculateLineTotal(item.priceVnd, quantity)
+            val canEditDraft = item.canBeOrdered && isDraftSessionReady && !isVerifyingAddToCart
+            val canOrderNow =
+                item.canBeOrdered &&
+                    menuSyncState is MenuSyncState.Verified &&
+                    isDraftSessionReady &&
+                    !isVerifyingAddToCart
+            val footerLabelResId =
+                when {
+                    !item.canBeOrdered -> R.string.action_out_of_stock
+                    isVerifyingAddToCart -> R.string.action_verifying_food
+                    menuSyncState is MenuSyncState.Syncing -> R.string.action_syncing_menu
+                    menuSyncState is MenuSyncState.Unverified ->
+                        R.string.action_cannot_add_unverified
 
-            ConstraintLayout(modifier = Modifier.fillMaxSize()) {
-                val (footer, column) = createRefs()
+                    else -> R.string.action_add_to_cart
+                }
+
+            Scaffold(
+                containerColor = colorResource(R.color.black2),
+                contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                bottomBar = {
+                    FooterSection(
+                        onAddToCartClick = onAddToCartClick,
+                        totalPriceVnd = totalPriceVnd,
+                        enabled = canOrderNow,
+                        actionLabel = stringResource(footerLabelResId),
+                        modifier = Modifier.navigationBarsPadding().imePadding(),
+                    )
+                },
+            ) { innerPadding ->
                 Column(
                     modifier =
                         Modifier.fillMaxSize()
                             .background(colorResource(R.color.black2))
+                            .padding(innerPadding)
                             .verticalScroll(rememberScrollState())
-                            .constrainAs(column) {
-                                top.linkTo(parent.top)
-                                start.linkTo(parent.start)
-                            }
-                            .padding(bottom = 110.dp)
+                            .padding(bottom = 16.dp)
                 ) {
-                    HeaderSection(item = item, onBackClick = onBackClick)
+                    HeaderSection(
+                        item = item,
+                        onBackClick = onBackClick,
+                        cartBadgeCount = cartBadgeCount,
+                        onOpenCart = onOpenCart,
+                    )
 
                     TitleNumberRow(
                         item = item,
                         quantity = quantity,
-                        enabled = item.canBeOrdered,
+                        enabled = canEditDraft,
                         onIncrement = onIncrement,
                         onDecrement = onDecrement,
                     )
@@ -230,9 +316,17 @@ fun FoodDetailScreen(
                         )
                     }
 
-                    if (addToCartNoticeResId != null) {
+                    if (isCartSessionError) {
+                        CartSessionErrorBanner(
+                            onRetry = onRetryCartSession,
+                            modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                        )
+                    }
+
+                    val noticeMessage = resolveAddToCartNoticeText(addToCartNotice)
+                    if (noticeMessage != null) {
                         NoticeBanner(
-                            text = stringResource(addToCartNoticeResId),
+                            text = noticeMessage,
                             modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
                         )
                     }
@@ -277,6 +371,14 @@ fun FoodDetailScreen(
                     }
 
                     RowDetail(item)
+
+                    NoteInputSection(
+                        note = note,
+                        enabled = canEditDraft,
+                        onNoteChange = onNoteChange,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+
                     DescriptionSection(
                         description = item.description,
                         storeSettingsState = storeSettingsState,
@@ -287,33 +389,80 @@ fun FoodDetailScreen(
                         onRetry = onRetryRecommended,
                     )
                 }
-                val canOrderNow =
-                    item.canBeOrdered &&
-                        menuSyncState is MenuSyncState.Verified &&
-                        !isVerifyingAddToCart
-                val footerLabelResId =
-                    when {
-                        !item.canBeOrdered -> R.string.action_out_of_stock
-                        isVerifyingAddToCart -> R.string.action_verifying_food
-                        menuSyncState is MenuSyncState.Syncing -> R.string.action_syncing_menu
-                        menuSyncState is MenuSyncState.Unverified ->
-                            R.string.action_cannot_add_unverified
-                        else -> R.string.action_add_to_cart
-                    }
-                FooterSection(
-                    onAddToCartClick = onAddToCartClick,
-                    totalPriceVnd = totalPriceVnd,
-                    enabled = canOrderNow,
-                    actionLabel = stringResource(footerLabelResId),
-                    modifier =
-                        Modifier.constrainAs(footer) {
-                            bottom.linkTo(parent.bottom)
-                            start.linkTo(parent.start)
-                            end.linkTo(parent.end)
-                        },
-                )
             }
         }
+    }
+}
+
+@Composable
+private fun resolveAddToCartNoticeText(notice: AddToCartNotice?): String? =
+    when (notice) {
+        null -> null
+        is AddToCartNotice.Resource -> stringResource(notice.messageResId)
+        is AddToCartNotice.LivePriceChanged ->
+            stringResource(
+                R.string.detail_cart_live_price_changed,
+                VndFormatter.format(notice.oldPriceVnd),
+                VndFormatter.format(notice.newPriceVnd),
+            )
+
+        is AddToCartNotice.CartLinePriceConflict ->
+            stringResource(
+                R.string.detail_cart_price_changed_confirm,
+                VndFormatter.format(notice.storedPriceVnd),
+                VndFormatter.format(notice.newPriceVnd),
+            )
+
+        is AddToCartNotice.QuantityLimitExceeded ->
+            stringResource(
+                R.string.detail_cart_quantity_limit_exceeded,
+                notice.maxQuantity,
+                notice.currentQuantity,
+                notice.requestedQuantity,
+            )
+    }
+
+@Composable
+private fun NoteInputSection(
+    note: String,
+    enabled: Boolean,
+    onNoteChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = stringResource(R.string.detail_note_label),
+            color = Color.White,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        OutlinedTextField(
+            value = note,
+            onValueChange = onNoteChange,
+            enabled = enabled,
+            maxLines = 3,
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.detail_note_placeholder),
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 13.sp,
+                )
+            },
+            shape = RoundedCornerShape(12.dp),
+            colors =
+                OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = colorResource(R.color.black3),
+                    unfocusedContainerColor = colorResource(R.color.black3),
+                    disabledContainerColor = colorResource(R.color.black3).copy(alpha = 0.6f),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    disabledTextColor = Color.White.copy(alpha = 0.5f),
+                    focusedBorderColor = colorResource(R.color.green),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                    cursorColor = colorResource(R.color.green),
+                ),
+            modifier = Modifier.fillMaxWidth().testTag("detail_note_input"),
+        )
     }
 }
 
@@ -342,6 +491,43 @@ private fun NoticeBanner(text: String, modifier: Modifier = Modifier) {
                 .background(colorResource(R.color.orange), RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
     )
+}
+
+@Composable
+private fun CartSessionErrorBanner(onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .background(colorResource(R.color.orange), RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.cart_error_read_db),
+            color = Color.Black,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        Button(
+            onClick = onRetry,
+            shape = RoundedCornerShape(20.dp),
+            colors =
+                ButtonDefaults.buttonColors(
+                    containerColor = colorResource(R.color.black2),
+                    contentColor = Color.White,
+                ),
+            modifier = Modifier.testTag("detail_retry_cart_session"),
+        ) {
+            Text(
+                text = stringResource(R.string.action_retry),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
 }
 
 @Preview(showBackground = true)
@@ -386,6 +572,8 @@ private fun FoodDetailScreenPreview() {
                     )
                 ),
             quantity = 2,
+            note = "Ít phô mai",
+            cartBadgeCount = 3,
             recommendedFoodsState = UiState.Success(listOf(sampleFood.copy(id = "food_002"))),
             onBackClick = {},
             onIncrement = {},
