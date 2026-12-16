@@ -32,6 +32,21 @@ interface CartRepository {
         food: Food,
         quantity: Int,
         note: String? = null,
+        rejectIfExistingPriceDiffers: Boolean = false,
+        isWriteStillValid: () -> Boolean = { true },
+    ): CartOperationResult<CartItem>
+
+    /**
+     * Atomically creates the first active guest session and inserts [food] inside a single Room
+     * transaction ONLY when no active guest session exists at commit time. If another active guest
+     * session already exists, returns [CartOperationResult.SessionInactive] without modifying that
+     * session or creating an orphan session.
+     */
+    suspend fun addItemToNewFirstGuestIfNone(
+        food: Food,
+        quantity: Int,
+        note: String? = null,
+        isWriteStillValid: () -> Boolean = { true },
     ): CartOperationResult<CartItem>
 
     suspend fun updateItemQuantity(
@@ -40,10 +55,39 @@ interface CartRepository {
         newQuantity: Int,
     ): CartOperationResult<CartItem>
 
+    /**
+     * Atomically adjusts an existing cart line's quantity by [delta] relative to the current Room
+     * row inside a single transaction, optionally enforcing [expectedFoodId],
+     * [expectedUnitPriceVnd], and a final non-suspending [isWriteStillValid] pre-commit guard.
+     */
+    suspend fun adjustItemQuantity(
+        owner: CartOwner,
+        cartItemId: Long,
+        delta: Int,
+        expectedFoodId: String? = null,
+        expectedUnitPriceVnd: Long? = null,
+        isWriteStillValid: () -> Boolean = { true },
+    ): CartOperationResult<CartItem>
+
     suspend fun updateItemNote(
         owner: CartOwner,
         cartItemId: Long,
         newNote: String?,
+        rejectIfMergedPriceDiffers: Boolean = false,
+    ): CartOperationResult<CartItem>
+
+    /**
+     * Conditionally updates a cart line's stored price/display snapshot in place inside a single
+     * Room transaction after re-verifying [verifiedFood] against live Firebase data. Preserves line
+     * ID, owner, quantity, normalized note, and `createdAt`. Returns [PriceChangedConflict] if the
+     * row's stored `unitPriceVnd` no longer equals [expectedCurrentUnitPriceVnd].
+     */
+    suspend fun updateItemPriceSnapshot(
+        owner: CartOwner,
+        cartItemId: Long,
+        expectedCurrentUnitPriceVnd: Long,
+        verifiedFood: Food,
+        isWriteStillValid: () -> Boolean = { true },
     ): CartOperationResult<CartItem>
 
     suspend fun removeItem(owner: CartOwner, cartItemId: Long): CartOperationResult<Unit>

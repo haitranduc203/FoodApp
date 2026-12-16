@@ -13,6 +13,7 @@ enum class GuestSessionInactiveReason {
     NOT_FOUND,
     ENDED,
     MERGED,
+    ALREADY_ACTIVE,
 }
 
 sealed interface CartOperationResult<out T> {
@@ -31,6 +32,17 @@ sealed interface CartOperationResult<out T> {
     ) : CartOperationResult<Nothing>
 
     /**
+     * Returned when a conditional price update, duplicate-line add, or colliding note merge
+     * encounters a stored unit price that differs from the expected/incoming price, preventing
+     * silent price overwrites without explicit user confirmation.
+     */
+    data class PriceChangedConflict(
+        val cartItemId: Long,
+        val storedUnitPriceVnd: Long,
+        val attemptedUnitPriceVnd: Long,
+    ) : CartOperationResult<Nothing>
+
+    /**
      * Returned when a caller references a guest session ID that does not exist, has already ended,
      * or has already been merged. Guarantees stale guest session handles cannot read, mutate, or
      * delete data belonging to a newer guest session.
@@ -39,6 +51,8 @@ sealed interface CartOperationResult<out T> {
         CartOperationResult<Nothing>
 
     data class InvalidInput(val detail: String) : CartOperationResult<Nothing>
+
+    data object WriteAborted : CartOperationResult<Nothing>
 
     data class StorageError(val cause: Throwable) : CartOperationResult<Nothing>
 }

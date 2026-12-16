@@ -1,16 +1,12 @@
 package com.example.foodapp.domain.model
 
 /**
- * Domain model representing one cart line item.
+ * Domain model representing one Room-backed cart line item.
  *
- * Preserves the exact 5-argument Java constructor signature via [@JvmOverloads] for legacy
- * [com.example.foodapp.Helper.TinyDB] compatibility until UI migration completes in a later task.
- * Legacy TinyDB items default to `owner = null` rather than fabricating a synthetic guest session;
- * Room-backed items always carry an explicit non-null [CartOwner].
+ * Room-backed items carry an explicit [CartOwner]; unit tests constructing standalone value
+ * fixtures may omit [owner].
  */
-data class CartItem
-@JvmOverloads
-constructor(
+data class CartItem(
     val foodId: String,
     val foodName: String,
     val imagePath: String,
