@@ -7,8 +7,6 @@ import androidx.room.testing.MigrationTestHelper
 import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.example.foodapp.Helper.ManagmentCart
-import com.example.foodapp.Helper.TinyDB
 import com.example.foodapp.data.local.entity.CartEntity
 import com.example.foodapp.data.local.entity.GuestSessionEntity
 import com.example.foodapp.data.repository.CartRepositoryImpl
@@ -1794,44 +1792,257 @@ class RoomCartInstrumentedTest {
                 mainThreadRawQueryBlocked,
             )
 
-            // 4. TC27 TinyDB boundary: populate fake legacy CartList & CartList_v2 in isolated
-            // prefs -> verify Room cart starts EMPTY (no auto-import) and legacy TinyDB stays
-            // untouched
-            val legacyPrefsName = "test_tc27_tinydb_${UUID.randomUUID().toString().take(8)}"
+            // 4. TC27 legacy SharedPreferences boundary: populate BOTH legacy CartList &
+            // CartList_v2 plus an unrelated preference -> verify fresh Room cart starts EMPTY
+            // (neither key is imported), existing Room cart is preserved, and SharedPreferences
+            // keys are never wiped or written back.
+            val legacyPrefsName = "test_tc27_legacy_${UUID.randomUUID().toString().take(8)}"
             val legacyPrefs =
                 targetContext.getSharedPreferences(legacyPrefsName, Context.MODE_PRIVATE)
             try {
+                val legacyCartListJson =
+                    """[{"Title":"Legacy Pizza","Price":9.99,"numberInCart":2}]"""
+                val legacyCartV2Json =
+                    """[{"foodId":"food_001","foodName":"Pizza","unitPriceVnd":89000,"quantity":2}]"""
                 legacyPrefs
                     .edit()
-                    .putString(
-                        ManagmentCart.LEGACY_CART_STORAGE_KEY,
-                        """[{"Title":"Legacy Pizza","Price":9.99,"numberInCart":2}]""",
-                    )
+                    .putString("CartList", legacyCartListJson)
+                    .putString("CartList_v2", legacyCartV2Json)
+                    .putString("unrelated_user_setting", "must_remain_intact")
                     .commit()
-                val tinyDb = TinyDB(legacyPrefs)
-                tinyDb.putListCartItems(
-                    ManagmentCart.CART_STORAGE_KEY_V2,
-                    arrayListOf(CartItem("food_001", "Pizza", "", 89_000L, 2)),
-                )
-                assertEquals(1, tinyDb.getListCartItems(ManagmentCart.CART_STORAGE_KEY_V2).size)
 
                 // Calling suspend CartRepository from Dispatchers.Main succeeds off-main-thread
-                // and confirms zero TinyDB data was imported into Room
+                // and confirms zero legacy SharedPreferences data was imported into Room
                 val activeGuestOnFreshApp =
                     withContext(Dispatchers.Main) { cartRepo.getActiveGuestOwner() }
                 assertTrue(
-                    "New Room cart must start empty regardless of TinyDB data",
+                    "New Room cart must start empty regardless of legacy SharedPreferences data",
                     activeGuestOnFreshApp == null ||
                         withContext(Dispatchers.Main) {
                             cartRepo.getCartSnapshot(activeGuestOnFreshApp).isEmpty()
                         },
                 )
-                assertEquals(1, tinyDb.getListCartItems(ManagmentCart.CART_STORAGE_KEY_V2).size)
-                assertFalse(
-                    legacyPrefs.getString(ManagmentCart.LEGACY_CART_STORAGE_KEY, "").isNullOrBlank()
+                assertEquals(legacyCartListJson, legacyPrefs.getString("CartList", null))
+                assertEquals(legacyCartV2Json, legacyPrefs.getString("CartList_v2", null))
+                assertEquals(
+                    "must_remain_intact",
+                    legacyPrefs.getString("unrelated_user_setting", null),
                 )
             } finally {
                 legacyPrefs.edit().clear().commit()
+            }
+        }
+
+    @Test
+    fun conditionalPriceUpdateAndConflictGuards_onRealRoomSqlite_preserveLineIdentityAndAtomicity() =
+        runBlocking {
+            val clock = AtomicLong(1_000L)
+            withInMemoryDb(clockMillis = { clock.getAndAdd(100L) }) { _, repo ->
+                val guest = requireActiveGuest(repo)
+                val pizza89 = sampleFood(id = "food_001", priceVnd = 89_000L)
+                val pizza95 = pizza89.copy(priceVnd = 95_000L)
+                val pizza99 = pizza89.copy(priceVnd = 99_000L)
+
+                val lineA =
+                    (repo.addItem(guest, pizza89, 2, "Ít cay") as CartOperationResult.Success).value
+                val lineB =
+                    (repo.addItem(guest, pizza95, 1, "Không hành") as CartOperationResult.Success)
+                        .value
+
+                // Duplicate add with rejectIfExistingPriceDiffers=true blocks silent price
+                // overwrite
+                val addConflict =
+                    repo.addItem(
+                        owner = guest,
+                        food = pizza95,
+                        quantity = 1,
+                        note = "  Ít cay  ",
+                        rejectIfExistingPriceDiffers = true,
+                    )
+                assertEquals(
+                    CartOperationResult.PriceChangedConflict(lineA.id, 89_000L, 95_000L),
+                    addConflict,
+                )
+
+                // Colliding note merge across mismatched prices is rejected atomically
+                val mergeConflict =
+                    repo.updateItemNote(
+                        owner = guest,
+                        cartItemId = lineB.id,
+                        newNote = "Ít cay",
+                        rejectIfMergedPriceDiffers = true,
+                    )
+                assertEquals(
+                    CartOperationResult.PriceChangedConflict(lineA.id, 89_000L, 95_000L),
+                    mergeConflict,
+                )
+                assertEquals(2, repo.getCartSnapshot(guest).size)
+
+                // Conditional in-place price update rejects stale expected price
+                val staleExpected = repo.updateItemPriceSnapshot(guest, lineA.id, 80_000L, pizza95)
+                assertEquals(
+                    CartOperationResult.PriceChangedConflict(lineA.id, 89_000L, 95_000L),
+                    staleExpected,
+                )
+
+                // Conditional in-place price update preserves id, owner, qty, note, createdAt
+                val updated =
+                    (repo.updateItemPriceSnapshot(guest, lineA.id, 89_000L, pizza95)
+                            as CartOperationResult.Success)
+                        .value
+                assertEquals(lineA.id, updated.id)
+                assertEquals(guest, updated.owner)
+                assertEquals(2, updated.quantity)
+                assertEquals("Ít cay", updated.note)
+                assertEquals(lineA.createdAt, updated.createdAt)
+                assertEquals(95_000L, updated.unitPriceVnd)
+
+                // Subsequent stale expected price 89k now fails with PriceChangedConflict(95k ->
+                // 99k)
+                val secondConflict = repo.updateItemPriceSnapshot(guest, lineA.id, 89_000L, pizza99)
+                assertEquals(
+                    CartOperationResult.PriceChangedConflict(lineA.id, 95_000L, 99_000L),
+                    secondConflict,
+                )
+            }
+        }
+
+    @Test
+    fun task412_p201_realRoom_atomicFirstGuestCreation_rejectsConcurrentOwnerAndHandlesReopen() =
+        runBlocking {
+            val pizza = sampleFood(id = "food_001", priceVnd = 89_000L)
+            val dbName = "task412_p201_atomic_first_${System.nanoTime()}.db"
+            try {
+                // 1. Concurrent first-guest add requests on real SQLite: exactly 1 succeeds,
+                //    the other receives SessionInactive(ALREADY_ACTIVE), single active guest row!
+                val db1 =
+                    Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
+                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .build()
+                val winnerOwner: CartOwner.Guest
+                try {
+                    val repo = CartRepositoryImpl(db1, db1.cartDao())
+                    val startGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+                    val r1 =
+                        async(Dispatchers.IO) {
+                            startGate.await()
+                            repo.addItemToNewFirstGuestIfNone(pizza, 1, "REQ_1")
+                        }
+                    val r2 =
+                        async(Dispatchers.IO) {
+                            startGate.await()
+                            repo.addItemToNewFirstGuestIfNone(pizza, 1, "REQ_2")
+                        }
+                    startGate.complete(Unit)
+                    val results = listOf(r1.await(), r2.await())
+                    val successes = results.filterIsInstance<CartOperationResult.Success<*>>()
+                    val rejections = results.filterIsInstance<CartOperationResult.SessionInactive>()
+                    assertEquals(1, successes.size)
+                    assertEquals(1, rejections.size)
+                    assertEquals(
+                        GuestSessionInactiveReason.ALREADY_ACTIVE,
+                        rejections.single().reason,
+                    )
+
+                    winnerOwner = repo.getActiveGuestOwner()!!
+                    val rows = repo.getCartSnapshot(winnerOwner)
+                    assertEquals(1, rows.size)
+                    assertEquals(1, rows.single().quantity)
+
+                    // 2. Same active session accumulates normally via addItem
+                    val merged =
+                        repo.addItem(winnerOwner, pizza, 2, rows.single().note)
+                            as CartOperationResult.Success
+                    assertEquals(3, merged.value.quantity)
+
+                    // 3. Guest B replaces active session with OTHER x 2; a stale
+                    //    addItemToNewFirstGuestIfNone MUST be rejected leaving B untouched!
+                    val guestB =
+                        (repo.startNewGuestSession(clearPreviousItems = true)
+                                as CartOperationResult.Success)
+                            .value
+                    assertTrue(
+                        repo.addItem(guestB, pizza, 2, "OTHER") is CartOperationResult.Success
+                    )
+                    val staleFirstAdd =
+                        repo.addItemToNewFirstGuestIfNone(pizza, 1, "ORIGINAL_REQUEST")
+                    assertEquals(
+                        CartOperationResult.SessionInactive(
+                            guestSessionId = guestB.sessionId,
+                            reason = GuestSessionInactiveReason.ALREADY_ACTIVE,
+                        ),
+                        staleFirstAdd,
+                    )
+                    val rowsB = repo.getCartSnapshot(guestB)
+                    assertEquals(listOf("OTHER" to 2), rowsB.map { it.note to it.quantity })
+                } finally {
+                    db1.close()
+                }
+
+                // 4. Reopen disk DB: Guest B's OTHER x 2 persists cleanly and write-aborted
+                //    first-add on fresh empty DB creates zero orphan sessions
+                val db2 =
+                    Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
+                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .build()
+                try {
+                    val repo2 = CartRepositoryImpl(db2, db2.cartDao())
+                    val persistedOwner = repo2.getActiveGuestOwner()!!
+                    assertEquals(
+                        listOf("OTHER" to 2),
+                        repo2.getCartSnapshot(persistedOwner).map { it.note to it.quantity },
+                    )
+                    // End Guest B -> no active owner -> aborted first-add BEFORE session creation
+                    // creates NO orphan session
+                    assertTrue(
+                        repo2.endGuestSession(persistedOwner, clearItems = true)
+                            is CartOperationResult.Success
+                    )
+                    assertNull(repo2.getActiveGuestOwner())
+                    val abortedBeforeCreate =
+                        repo2.addItemToNewFirstGuestIfNone(
+                            food = pizza,
+                            quantity = 1,
+                            note = "ABORTED_BEFORE_CREATE",
+                            isWriteStillValid = { false },
+                        )
+                    assertEquals(CartOperationResult.WriteAborted, abortedBeforeCreate)
+                    assertNull(repo2.getActiveGuestOwner())
+
+                    // Aborted AFTER session creation inside the same Room transaction (callback
+                    // returns true on check #1, false on check #2) MUST roll back the newly
+                    // created guest session leaving ZERO orphan sessions, and a subsequent valid
+                    // first-add MUST succeed cleanly!
+                    var checkCount = 0
+                    val abortedAfterCreate =
+                        repo2.addItemToNewFirstGuestIfNone(
+                            food = pizza,
+                            quantity = 1,
+                            note = "ABORTED_AFTER_CREATE",
+                            isWriteStillValid = { ++checkCount == 1 },
+                        )
+                    assertEquals(2, checkCount)
+                    assertEquals(CartOperationResult.WriteAborted, abortedAfterCreate)
+                    assertNull(repo2.getActiveGuestOwner())
+
+                    val freshFirstAdd =
+                        repo2.addItemToNewFirstGuestIfNone(
+                            food = pizza,
+                            quantity = 1,
+                            note = "FRESH_AFTER_ROLLBACK",
+                            isWriteStillValid = { true },
+                        )
+                    assertTrue(freshFirstAdd is CartOperationResult.Success)
+                    val freshOwner = repo2.getActiveGuestOwner()!!
+                    assertEquals(
+                        listOf("FRESH_AFTER_ROLLBACK" to 1),
+                        repo2.getCartSnapshot(freshOwner).map { it.note to it.quantity },
+                    )
+                } finally {
+                    db2.close()
+                }
+            } finally {
+                targetContext.deleteDatabase(dbName)
             }
         }
 }

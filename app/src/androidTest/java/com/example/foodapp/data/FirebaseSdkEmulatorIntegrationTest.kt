@@ -1,23 +1,22 @@
 package com.example.foodapp.data
 
-import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.foodapp.BuildConfig
-import com.example.foodapp.Helper.CartStorage
-import com.example.foodapp.Helper.ManagmentCart
-import com.example.foodapp.Helper.TinyDB
 import com.example.foodapp.R
 import com.example.foodapp.core.navigation.Screen
 import com.example.foodapp.core.ui.StoreSettingsUiState
+import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.mapper.SchemaMappingException
 import com.example.foodapp.data.remote.dto.CategoryDto
 import com.example.foodapp.data.remote.dto.FoodDto
 import com.example.foodapp.data.remote.dto.StoreSettingsDto
+import com.example.foodapp.data.repository.CartRepositoryImpl
 import com.example.foodapp.data.repository.FoodRepositoryImpl
 import com.example.foodapp.di.FirebaseModule
-import com.example.foodapp.domain.model.CartItem
+import com.example.foodapp.domain.model.CartOperationResult
 import com.example.foodapp.domain.model.Category
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.Food
@@ -26,6 +25,13 @@ import com.example.foodapp.domain.model.MenuFilters
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
 import com.example.foodapp.domain.model.UnverifiedReason
+import com.example.foodapp.domain.usecase.CalculateCartEstimateUseCase
+import com.example.foodapp.domain.usecase.CalculateCartTotalUseCase
+import com.example.foodapp.domain.usecase.CartShippingEstimateStatus
+import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
+import com.example.foodapp.feature.cart.CartContentState
+import com.example.foodapp.feature.cart.CartLineAvailability
+import com.example.foodapp.feature.cart.CartViewModel
 import com.example.foodapp.feature.fooddetail.FoodDetailUiState
 import com.example.foodapp.feature.fooddetail.FoodDetailViewModel
 import com.example.foodapp.feature.home.HomeViewModel
@@ -212,10 +218,11 @@ class FirebaseSdkEmulatorIntegrationTest {
             val testNs = createIsolatedTestNamespace("p201")
             val database = createIsolatedEmulatorDatabase(testNs)
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            val prefsName = "test_p201_cart_${UUID.randomUUID().toString().take(8)}"
             val context = InstrumentationRegistry.getInstrumentation().targetContext
-            val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-            prefs.edit().clear().commit()
+            val roomDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            val cartRepo = CartRepositoryImpl(roomDb, roomDb.cartDao())
+            val totalUseCase = CalculateCartTotalUseCase()
+            val cartObserver = ObserveActiveGuestCartUseCase(cartRepo, totalUseCase, scope)
 
             try {
                 // Seed clean minimal menu + StoreSettings into isolated test namespace
@@ -230,27 +237,22 @@ class FirebaseSdkEmulatorIntegrationTest {
                 val detailVm =
                     FoodDetailViewModel(
                         foodRepository = repository,
+                        cartRepository = cartRepo,
+                        observeActiveGuestCartUseCase = cartObserver,
                         savedStateHandle =
                             SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to "food_001")),
                     )
-                val tinyDB = TinyDB(prefs)
-                val cart =
-                    ManagmentCart(
-                        storage =
-                            object : CartStorage {
-                                override fun readCartItems(key: String) =
-                                    tinyDB.getListCartItems(key)
-
-                                override fun writeCartItems(
-                                    key: String,
-                                    items: ArrayList<CartItem>,
-                                ) = tinyDB.putListCartItems(key, items)
-                            },
-                        notifyMessage = {},
+                val cartVm =
+                    CartViewModel(
+                        cartRepository = cartRepo,
+                        foodRepository = repository,
+                        observeActiveGuestCartUseCase = cartObserver,
+                        calculateCartEstimateUseCase = CalculateCartEstimateUseCase(totalUseCase),
                     )
 
                 // Keep collectors active on real repository + ViewModel streams
                 val detailJob = launch(Dispatchers.Default) { detailVm.foodDetailState.collect {} }
+                val cartJob = launch(Dispatchers.Default) { cartVm.uiState.collect {} }
                 val settingsJob =
                     launch(Dispatchers.Default) { repository.storeSettingsState.collect {} }
 
@@ -267,19 +269,22 @@ class FirebaseSdkEmulatorIntegrationTest {
                     assertEquals(89_000L, initialDetail.food.priceVnd)
                     assertTrue(detailVm.canAddCurrentFoodToCart())
 
-                    // Pre-populate cart with food_002 (existing cart must NOT be cleared or
-                    // mutated)
+                    // Pre-populate Room cart with food_002 + food_001
                     val initialFoods = (repository.foodsState.value as DataStreamState.Success).data
+                    val food001 = initialFoods.first { it.id == "food_001" }
                     val food002 = initialFoods.first { it.id == "food_002" }
-                    assertTrue(cart.insertItem(food002, 1))
-                    val cartBeforeBadPrice = cart.getListCart().toList()
-                    assertEquals(1, cartBeforeBadPrice.size)
+                    val guest =
+                        (cartRepo.getOrCreateActiveGuestOwner() as CartOperationResult.Success)
+                            .value
+                    assertTrue(cartRepo.addItem(guest, food002, 1) is CartOperationResult.Success)
+                    assertTrue(cartRepo.addItem(guest, food001, 1) is CartOperationResult.Success)
+                    val cartBeforeBadPrice = cartRepo.getCartSnapshot(guest)
+                    assertEquals(2, cartBeforeBadPrice.size)
 
                     // Mutate food_001 priceVnd to 81234.75 on real RTDB Emulator
                     emulatorAdminRequest(testNs, "/Foods/food_001/priceVnd", "PUT", "81234.75")
 
-                    // Confirm real Firebase Android SDK snapshot holds raw Double(81234.75),
-                    // skipping any stale locally-cached 89000L callback from active /Foods SyncTree
+                    // Confirm real Firebase Android SDK snapshot holds raw Double(81234.75)
                     val rawPriceSnap =
                         awaitMatchingSnapshot(
                             ref = database.getReference("Foods/food_001/priceVnd"),
@@ -294,7 +299,8 @@ class FirebaseSdkEmulatorIntegrationTest {
                     )
                     assertEquals(81234.75, rawPriceSnap.value)
 
-                    // Repository MUST skip food_001 (keep food_002), Detail MUST become Unavailable
+                    // Repository MUST skip food_001 (keep food_002) and record food_001 in
+                    // invalidFoodIds; Detail becomes Unavailable; Cart marks food_001 InvalidData
                     val foodsAfterBad =
                         withTimeout(15_000L) {
                             repository.foodsState
@@ -303,6 +309,7 @@ class FirebaseSdkEmulatorIntegrationTest {
                                 .data
                         }
                     assertEquals(listOf("food_002"), foodsAfterBad.map { it.id })
+                    assertTrue("food_001" in repository.invalidFoodIds.value)
 
                     withTimeout(15_000L) {
                         detailVm.foodDetailState
@@ -312,16 +319,27 @@ class FirebaseSdkEmulatorIntegrationTest {
                     assertNull(detailVm.currentOrderableFood())
                     assertFalse(detailVm.canAddCurrentFoodToCart())
 
-                    // Attempting add-to-cart path must NOT add food_001 or modify existing
-                    // CartList_v2
-                    val attempted = detailVm.currentOrderableFood()
-                    if (attempted != null) {
-                        cart.insertItem(attempted, detailVm.quantity.value)
-                    }
-                    assertEquals(cartBeforeBadPrice, cart.getListCart().toList())
+                    val cartInvalidContent =
+                        withTimeout(15_000L) {
+                            cartVm.uiState
+                                .first { state ->
+                                    val c = state.contentState as? CartContentState.Content
+                                    c != null &&
+                                        c.items.any {
+                                            it.foodId == "food_001" &&
+                                                it.availability is CartLineAvailability.InvalidData
+                                        }
+                                }
+                                .contentState as CartContentState.Content
+                        }
+                    assertEquals(
+                        CartShippingEstimateStatus.UNVERIFIED_MENU_OR_ITEMS,
+                        cartInvalidContent.estimate.shippingStatus,
+                    )
+                    assertNull(cartInvalidContent.estimate.estimatedTotalVnd)
+                    assertEquals(cartBeforeBadPrice, cartRepo.getCartSnapshot(guest))
 
-                    // Mutate StoreSettings/shippingFeeVnd to 15000.75 -> MUST emit Error (NOT
-                    // 15000L)
+                    // Mutate StoreSettings/shippingFeeVnd to 15000.75 -> MUST emit Error
                     emulatorAdminRequest(testNs, "/StoreSettings/shippingFeeVnd", "PUT", "15000.75")
                     val settingsErr =
                         withTimeout(15_000L) {
@@ -331,8 +349,7 @@ class FirebaseSdkEmulatorIntegrationTest {
                         }
                     assertTrue(settingsErr.cause is SchemaMappingException)
 
-                    // Restore valid 89000 & 15000 -> live recovery on same listeners, add-to-cart
-                    // works cleanly
+                    // Restore valid 89000 & 15000 -> live recovery on same listeners
                     emulatorAdminRequest(testNs, "/Foods/food_001/priceVnd", "PUT", "89000")
                     emulatorAdminRequest(testNs, "/StoreSettings/shippingFeeVnd", "PUT", "15000")
 
@@ -354,18 +371,21 @@ class FirebaseSdkEmulatorIntegrationTest {
 
                     val orderable = detailVm.currentOrderableFood()
                     assertNotNull(orderable)
-                    assertTrue(cart.insertItem(orderable!!, 2))
-                    val cartAfterRecover = cart.getListCart()
+                    assertTrue(
+                        cartRepo.addItem(guest, orderable!!, 2) is CartOperationResult.Success
+                    )
+                    val cartAfterRecover = cartRepo.getCartSnapshot(guest)
                     val addedFood001 = cartAfterRecover.first { it.foodId == "food_001" }
                     assertEquals(89_000L, addedFood001.unitPriceVnd)
-                    assertEquals(2, addedFood001.quantity)
-                    assertEquals(2, cartAfterRecover.size) // food_002 preserved + food_001 added
+                    assertEquals(3, addedFood001.quantity)
+                    assertEquals(2, cartAfterRecover.size)
                 } finally {
                     detailJob.cancel()
+                    cartJob.cancel()
                     settingsJob.cancel()
                 }
             } finally {
-                prefs.edit().clear().commit()
+                roomDb.close()
                 runCatching { emulatorAdminRequest(testNs, "/", "DELETE", null) }
                 scope.cancel()
             }
@@ -378,6 +398,16 @@ class FirebaseSdkEmulatorIntegrationTest {
             val database = createIsolatedEmulatorDatabase(testNs)
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+            val homeRoomDb =
+                Room.inMemoryDatabaseBuilder(
+                        InstrumentationRegistry.getInstrumentation().targetContext,
+                        AppDatabase::class.java,
+                    )
+                    .build()
+            val homeCartRepo = CartRepositoryImpl(homeRoomDb, homeRoomDb.cartDao())
+            val homeCartObserver =
+                ObserveActiveGuestCartUseCase(homeCartRepo, CalculateCartTotalUseCase(), scope)
+
             try {
                 emulatorAdminRequest(
                     testNs,
@@ -387,7 +417,7 @@ class FirebaseSdkEmulatorIntegrationTest {
                 )
 
                 val repository = FoodRepositoryImpl(database, scope)
-                val homeVm = HomeViewModel(repository)
+                val homeVm = HomeViewModel(repository, homeCartObserver)
 
                 val catJob = launch(Dispatchers.Default) { repository.categoriesState.collect {} }
                 val foodJob = launch(Dispatchers.Default) { repository.foodsState.collect {} }
@@ -486,6 +516,7 @@ class FirebaseSdkEmulatorIntegrationTest {
                     settingsJob.cancel()
                 }
             } finally {
+                homeRoomDb.close()
                 runCatching { emulatorAdminRequest(testNs, "/", "DELETE", null) }
                 scope.cancel()
             }
@@ -497,10 +528,11 @@ class FirebaseSdkEmulatorIntegrationTest {
             val testNs = createIsolatedTestNamespace("p201rec")
             val database = createIsolatedEmulatorDatabase(testNs)
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            val prefsName = "test_p201rec_cart_${UUID.randomUUID().toString().take(8)}"
             val context = InstrumentationRegistry.getInstrumentation().targetContext
-            val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-            prefs.edit().clear().commit()
+            val roomDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            val cartRepo = CartRepositoryImpl(roomDb, roomDb.cartDao())
+            val totalUseCase = CalculateCartTotalUseCase()
+            val cartObserver = ObserveActiveGuestCartUseCase(cartRepo, totalUseCase, scope)
 
             try {
                 emulatorAdminRequest(testNs, "/", "PUT", sampleIsolatedMenuJson())
@@ -514,23 +546,10 @@ class FirebaseSdkEmulatorIntegrationTest {
                 val detailVm =
                     FoodDetailViewModel(
                         foodRepository = repository,
+                        cartRepository = cartRepo,
+                        observeActiveGuestCartUseCase = cartObserver,
                         savedStateHandle =
                             SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to "food_001")),
-                    )
-                val tinyDB = TinyDB(prefs)
-                val cart =
-                    ManagmentCart(
-                        storage =
-                            object : CartStorage {
-                                override fun readCartItems(key: String) =
-                                    tinyDB.getListCartItems(key)
-
-                                override fun writeCartItems(
-                                    key: String,
-                                    items: ArrayList<CartItem>,
-                                ) = tinyDB.putListCartItems(key, items)
-                            },
-                        notifyMessage = {},
                     )
 
                 val detailJob = launch(Dispatchers.Default) { detailVm.foodDetailState.collect {} }
@@ -554,8 +573,7 @@ class FirebaseSdkEmulatorIntegrationTest {
                     assertEquals(89_000L, initialDetail.food.priceVnd)
                     assertTrue(detailVm.canAddCurrentFoodToCart())
 
-                    // 1. Controlled disconnect AFTER conn_0 handshake poisoned
-                    // cachedHost="127.0.0.1:9000"
+                    // 1. Controlled disconnect AFTER conn_0 handshake poisoned cachedHost
                     repository.onAppBackgrounded()
                     database.goOffline()
 
@@ -566,7 +584,6 @@ class FirebaseSdkEmulatorIntegrationTest {
                                 .first()
                         }
                     assertEquals(UnverifiedReason.DISCONNECTED, unverifiedState.reason)
-                    // Cached food stays visible, yet ordering is strictly blocked
                     assertTrue(detailVm.foodDetailState.value is FoodDetailUiState.Success)
                     assertFalse(detailVm.canAddCurrentFoodToCart())
                     assertNull(detailVm.currentOrderableFood())
@@ -574,18 +591,13 @@ class FirebaseSdkEmulatorIntegrationTest {
                     // Mutate server Foods/food_001/isAvailable = false while offline
                     emulatorAdminRequest(testNs, "/Foods/food_001/isAvailable", "PUT", "false")
 
-                    // verifyOrderableFoodForCart MUST NOT trust cached SyncTree or
-                    // StateFlow.Success
                     assertEquals(
                         FoodVerificationResult.Unverified(UnverifiedReason.DISCONNECTED),
                         repository.verifyOrderableFoodForCart("food_001"),
                     )
-                    assertTrue(cart.getListCart().isEmpty())
+                    assertNull(cartRepo.getActiveGuestOwner())
 
-                    // 2. Foreground recovery on the SAME FirebaseDatabase & Repository (NO
-                    // restart):
-                    //    DebugEmulatorFirebaseConnectionController clears poisoned cachedHost so
-                    //    SDK reconnects to 10.0.2.2:<port> and receives isAvailable = false live!
+                    // 2. Foreground recovery on the SAME FirebaseDatabase & Repository
                     repository.onAppForegrounded()
 
                     val recoveredAfterOos =
@@ -606,12 +618,9 @@ class FirebaseSdkEmulatorIntegrationTest {
                         repository.verifyOrderableFoodForCart("food_001")
                             is FoodVerificationResult.OutOfStock
                     )
-                    assertTrue(cart.getListCart().isEmpty())
+                    assertNull(cartRepo.getActiveGuestOwner())
 
-                    // 3. Reconnect with NO data change ("tình huống không có thay đổi dữ liệu khi
-                    // reconnect"):
-                    //    Restore isAvailable=true first, then disconnect & reconnect without
-                    // mutating DB
+                    // 3. Reconnect with NO data change
                     emulatorAdminRequest(testNs, "/Foods/food_001/isAvailable", "PUT", "true")
                     withTimeout(15_000L) {
                         detailVm.foodDetailState
@@ -626,7 +635,6 @@ class FirebaseSdkEmulatorIntegrationTest {
                     withTimeout(15_000L) {
                         detailVm.menuSyncState.filterIsInstance<MenuSyncState.Unverified>().first()
                     }
-                    // Do NOT mutate any data on server before reconnecting!
                     repository.onAppForegrounded()
                     val verifiedUnchanged =
                         withTimeout(15_000L) {
@@ -636,16 +644,20 @@ class FirebaseSdkEmulatorIntegrationTest {
                         }
                     assertTrue(verifiedUnchanged.syncGeneration > recoveredAfterOos.syncGeneration)
 
-                    // 4. Fresh live verify succeeds and writes food_001 exactly once
+                    // 4. Fresh live verify succeeds and writes food_001 into Room exactly once
                     val verifiedOrderable = repository.verifyOrderableFoodForCart("food_001")
                     assertTrue(verifiedOrderable is FoodVerificationResult.Orderable)
+                    val guest =
+                        (cartRepo.getOrCreateActiveGuestOwner() as CartOperationResult.Success)
+                            .value
                     assertTrue(
-                        cart.insertItem(
-                            (verifiedOrderable as FoodVerificationResult.Orderable).food,
-                            2,
-                        )
+                        cartRepo.addItem(
+                            owner = guest,
+                            food = (verifiedOrderable as FoodVerificationResult.Orderable).food,
+                            quantity = 2,
+                        ) is CartOperationResult.Success
                     )
-                    val cartItems = cart.getListCart()
+                    val cartItems = cartRepo.getCartSnapshot(guest)
                     assertEquals(1, cartItems.size)
                     assertEquals("food_001", cartItems[0].foodId)
                     assertEquals(89_000L, cartItems[0].unitPriceVnd)
@@ -656,7 +668,7 @@ class FirebaseSdkEmulatorIntegrationTest {
                     settingsJob.cancel()
                 }
             } finally {
-                prefs.edit().clear().commit()
+                roomDb.close()
                 runCatching { emulatorAdminRequest(testNs, "/", "DELETE", null) }
                 scope.cancel()
             }
@@ -684,9 +696,20 @@ class FirebaseSdkEmulatorIntegrationTest {
                         observeConnectionStatus = true,
                     )
 
+                val retryRoomDb =
+                    Room.inMemoryDatabaseBuilder(
+                            InstrumentationRegistry.getInstrumentation().targetContext,
+                            AppDatabase::class.java,
+                        )
+                        .build()
+                val retryCartRepo = CartRepositoryImpl(retryRoomDb, retryRoomDb.cartDao())
+                val retryCartObserver =
+                    ObserveActiveGuestCartUseCase(retryCartRepo, CalculateCartTotalUseCase(), scope)
                 val detailVm =
                     FoodDetailViewModel(
                         foodRepository = repository,
+                        cartRepository = retryCartRepo,
+                        observeActiveGuestCartUseCase = retryCartObserver,
                         savedStateHandle =
                             SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to "food_001")),
                     )
@@ -825,8 +848,280 @@ class FirebaseSdkEmulatorIntegrationTest {
                 } finally {
                     detailJob.cancel()
                     syncJob.cancel()
+                    retryRoomDb.close()
                 }
             } finally {
+                runCatching { emulatorAdminRequest(testNs, "/", "DELETE", null) }
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun tc06_08_realFirebaseSdk_cartReconcilesPriceChangeOosHiddenPausedAndFeeChangesLive() =
+        runBlocking {
+            val testNs = createIsolatedTestNamespace("tc0608cart")
+            val database = createIsolatedEmulatorDatabase(testNs)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val roomDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            val cartRepo = CartRepositoryImpl(roomDb, roomDb.cartDao())
+            val totalUseCase = CalculateCartTotalUseCase()
+            val cartObserver = ObserveActiveGuestCartUseCase(cartRepo, totalUseCase, scope)
+
+            try {
+                emulatorAdminRequest(testNs, "/", "PUT", sampleIsolatedMenuJson())
+                val repository =
+                    FoodRepositoryImpl(
+                        firebaseDatabase = database,
+                        applicationScope = scope,
+                        connectionController = FirebaseModule.provideFirebaseConnectionController(),
+                    )
+                val cartVm =
+                    CartViewModel(
+                        cartRepository = cartRepo,
+                        foodRepository = repository,
+                        observeActiveGuestCartUseCase = cartObserver,
+                        calculateCartEstimateUseCase = CalculateCartEstimateUseCase(totalUseCase),
+                    )
+                val cartJob = launch(Dispatchers.Default) { cartVm.uiState.collect {} }
+                try {
+                    val foods =
+                        withTimeout(15_000L) {
+                            repository.foodsState
+                                .filterIsInstance<DataStreamState.Success<List<Food>>>()
+                                .first()
+                                .data
+                        }
+                    val pizza = foods.first { it.id == "food_001" }
+                    val guest =
+                        (cartRepo.getOrCreateActiveGuestOwner() as CartOperationResult.Success)
+                            .value
+                    val addedLine =
+                        (cartRepo.addItem(guest, pizza, 1, "Ít cay") as CartOperationResult.Success)
+                            .value
+
+                    val initialContent =
+                        withTimeout(15_000L) {
+                            cartVm.uiState
+                                .first {
+                                    val c = it.contentState as? CartContentState.Content
+                                    c != null &&
+                                        c.estimate.shippingStatus ==
+                                            CartShippingEstimateStatus.VERIFIED
+                                }
+                                .contentState as CartContentState.Content
+                        }
+                    assertEquals(15_000L, initialContent.estimate.shippingFeeVnd)
+                    assertEquals(104_000L, initialContent.estimate.estimatedTotalVnd)
+
+                    // 1. Live shipping fee change (15k -> 20k) reflected immediately
+                    emulatorAdminRequest(testNs, "/StoreSettings/shippingFeeVnd", "PUT", "20000")
+                    val feeUpdated =
+                        withTimeout(15_000L) {
+                            cartVm.uiState
+                                .first {
+                                    (it.contentState as? CartContentState.Content)
+                                        ?.estimate
+                                        ?.shippingFeeVnd == 20_000L
+                                }
+                                .contentState as CartContentState.Content
+                        }
+                    assertEquals(109_000L, feeUpdated.estimate.estimatedTotalVnd)
+
+                    // 2. Live price change (89k -> 95k) -> Room stays 89k, UI shows old vs new
+                    emulatorAdminRequest(testNs, "/Foods/food_001/priceVnd", "PUT", "95000")
+                    val priceChangedContent =
+                        withTimeout(15_000L) {
+                            cartVm.uiState
+                                .first {
+                                    val c = it.contentState as? CartContentState.Content
+                                    c != null &&
+                                        c.items.single().availability is
+                                            CartLineAvailability.PriceChanged
+                                }
+                                .contentState as CartContentState.Content
+                        }
+                    assertTrue(priceChangedContent.estimate.hasPriceDifference)
+                    assertEquals(89_000L, priceChangedContent.estimate.savedSubtotalVnd)
+                    assertEquals(95_000L, priceChangedContent.estimate.liveSubtotalVnd)
+                    assertFalse(priceChangedContent.items.single().canIncrement)
+
+                    // User explicitly updates price -> Room updates in place preserving id/qty/note
+                    cartVm.confirmUpdateItemPrice(addedLine.id)
+                    withTimeout(15_000L) {
+                        cartVm.uiState.first {
+                            val c = it.contentState as? CartContentState.Content
+                            c != null &&
+                                c.items.single().storedUnitPriceVnd == 95_000L &&
+                                c.items.single().availability is CartLineAvailability.Available
+                        }
+                    }
+                    val roomLineAfterPrice = cartRepo.getCartSnapshot(guest).single()
+                    assertEquals(addedLine.id, roomLineAfterPrice.id)
+                    assertEquals(guest, roomLineAfterPrice.owner)
+                    assertEquals(1, roomLineAfterPrice.quantity)
+                    assertEquals("Ít cay", roomLineAfterPrice.note)
+                    assertEquals(95_000L, roomLineAfterPrice.unitPriceVnd)
+
+                    // 3. Out-of-stock -> Hidden -> Store paused -> Full recovery
+                    emulatorAdminRequest(testNs, "/Foods/food_001/isAvailable", "PUT", "false")
+                    withTimeout(15_000L) {
+                        cartVm.uiState.first {
+                            (it.contentState as? CartContentState.Content)
+                                ?.items
+                                ?.single()
+                                ?.availability is CartLineAvailability.OutOfStock
+                        }
+                    }
+
+                    emulatorAdminRequest(testNs, "/Foods/food_001/isActive", "PUT", "false")
+                    withTimeout(15_000L) {
+                        cartVm.uiState.first {
+                            (it.contentState as? CartContentState.Content)
+                                ?.items
+                                ?.single()
+                                ?.availability is CartLineAvailability.HiddenOrDeleted
+                        }
+                    }
+
+                    emulatorAdminRequest(testNs, "/StoreSettings/isAcceptingOrders", "PUT", "false")
+                    withTimeout(15_000L) { cartVm.uiState.first { it.isStorePaused } }
+
+                    // Restore live -> Cart recovers cleanly with Room line intact
+                    emulatorAdminRequest(testNs, "/Foods/food_001/isActive", "PUT", "true")
+                    emulatorAdminRequest(testNs, "/Foods/food_001/isAvailable", "PUT", "true")
+                    emulatorAdminRequest(testNs, "/StoreSettings/isAcceptingOrders", "PUT", "true")
+                    val recovered =
+                        withTimeout(15_000L) {
+                            cartVm.uiState.first { state ->
+                                val c = state.contentState as? CartContentState.Content
+                                val isOpen = !state.isStorePaused
+                                isOpen &&
+                                    c != null &&
+                                    c.items.single().availability is CartLineAvailability.Available
+                            }
+                        }
+                    val recoveredContent = recovered.contentState as CartContentState.Content
+                    assertEquals(115_000L, recoveredContent.estimate.estimatedTotalVnd)
+                } finally {
+                    cartJob.cancel()
+                }
+            } finally {
+                roomDb.close()
+                runCatching { emulatorAdminRequest(testNs, "/", "DELETE", null) }
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun task413_p202_realFirebaseSdk_backgroundReconnectBeforeVerify_abortsStaleAddAndAllowsFreshRetry() =
+        runBlocking {
+            val testNs = createIsolatedTestNamespace("p202preverify")
+            val database = createIsolatedEmulatorDatabase(testNs)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val roomDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            val cartRepo = CartRepositoryImpl(roomDb, roomDb.cartDao())
+            val totalUseCase = CalculateCartTotalUseCase()
+            val cartObserver = ObserveActiveGuestCartUseCase(cartRepo, totalUseCase, scope)
+
+            try {
+                emulatorAdminRequest(testNs, "/", "PUT", sampleIsolatedMenuJson())
+                val repository =
+                    FoodRepositoryImpl(
+                        firebaseDatabase = database,
+                        applicationScope = scope,
+                        connectionController = FirebaseModule.provideFirebaseConnectionController(),
+                    )
+                val foods =
+                    withTimeout(15_000L) {
+                        repository.foodsState
+                            .filterIsInstance<DataStreamState.Success<List<Food>>>()
+                            .first()
+                            .data
+                    }
+                val pizza = foods.first { it.id == "food_001" }
+                val guest =
+                    (cartRepo.getOrCreateActiveGuestOwner() as CartOperationResult.Success).value
+                assertTrue(
+                    cartRepo.addItem(guest, pizza, 1, "Ít cay") is CartOperationResult.Success
+                )
+
+                var gateEnabled = false
+                val ownerReadStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val allowOwnerReadResume = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val gatedCartRepo =
+                    object : com.example.foodapp.domain.repository.CartRepository by cartRepo {
+                        override suspend fun getActiveGuestOwner():
+                            com.example.foodapp.domain.model.CartOwner.Guest? {
+                            if (gateEnabled) {
+                                ownerReadStarted.complete(Unit)
+                                allowOwnerReadResume.await()
+                            }
+                            return cartRepo.getActiveGuestOwner()
+                        }
+                    }
+
+                val detailVm =
+                    FoodDetailViewModel(
+                        foodRepository = repository,
+                        cartRepository = gatedCartRepo,
+                        observeActiveGuestCartUseCase = cartObserver,
+                        savedStateHandle =
+                            SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to pizza.id)),
+                    )
+                val foodJob = scope.launch { detailVm.foodDetailState.collect {} }
+                val syncJob = scope.launch { detailVm.menuSyncState.collect {} }
+                try {
+                    withTimeout(15_000L) {
+                        detailVm.foodDetailState.first { it is FoodDetailUiState.Success }
+                        detailVm.menuSyncState.first { it is MenuSyncState.Verified }
+                    }
+                    val epochBeforeTap = repository.verificationEpoch
+                    gateEnabled = true
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        assertTrue(detailVm.canAddCurrentFoodToCart())
+                        detailVm.updateNote("PRE_VERIFY")
+                        detailVm.requestAddToCart()
+                    }
+                    withTimeout(5_000L) { ownerReadStarted.await() }
+
+                    // Full background -> goOffline -> Unverified -> goOnline -> foreground ->
+                    // Verified
+                    repository.onAppBackgrounded()
+                    database.goOffline()
+                    withTimeout(10_000L) {
+                        repository.menuSyncState.first { it is MenuSyncState.Unverified }
+                    }
+                    database.goOnline()
+                    repository.onAppForegrounded()
+                    withTimeout(15_000L) {
+                        repository.menuSyncState.first { it is MenuSyncState.Verified }
+                    }
+                    assertTrue(repository.verificationEpoch > epochBeforeTap)
+
+                    // Unblock stale pre-verify request -> MUST abort with zero Room write!
+                    allowOwnerReadResume.complete(Unit)
+                    withTimeout(15_000L) { detailVm.isVerifyingAddToCart.first { !it } }
+                    assertEquals(listOf("Ít cay"), cartRepo.getCartSnapshot(guest).map { it.note })
+
+                    // Fresh explicit retry by user succeeds cleanly ONCE!
+                    gateEnabled = false
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        detailVm.updateNote("FRESH_AFTER_RECONNECT")
+                        detailVm.requestAddToCart()
+                    }
+                    withTimeout(15_000L) { detailVm.isVerifyingAddToCart.first { !it } }
+                    assertEquals(
+                        listOf("Ít cay", "FRESH_AFTER_RECONNECT"),
+                        cartRepo.getCartSnapshot(guest).map { it.note },
+                    )
+                } finally {
+                    foodJob.cancel()
+                    syncJob.cancel()
+                }
+            } finally {
+                roomDb.close()
                 runCatching { emulatorAdminRequest(testNs, "/", "DELETE", null) }
                 scope.cancel()
             }

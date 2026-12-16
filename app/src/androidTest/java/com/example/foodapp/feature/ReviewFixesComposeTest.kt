@@ -11,12 +11,14 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.SavedStateHandle
+import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.example.foodapp.Helper.ManagmentCart
-import com.example.foodapp.Helper.TinyDB
 import com.example.foodapp.R
 import com.example.foodapp.core.navigation.Screen
 import com.example.foodapp.core.ui.theme.FoodAppTheme
+import com.example.foodapp.data.local.AppDatabase
+import com.example.foodapp.data.repository.CartRepositoryImpl
+import com.example.foodapp.domain.model.CartOperationResult
 import com.example.foodapp.domain.model.Category
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.Food
@@ -26,6 +28,8 @@ import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
 import com.example.foodapp.domain.model.UnverifiedReason
 import com.example.foodapp.domain.repository.FoodRepository
+import com.example.foodapp.domain.usecase.CalculateCartTotalUseCase
+import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
 import com.example.foodapp.feature.fooddetail.FoodDetailRoute
 import com.example.foodapp.feature.fooddetail.FoodDetailViewModel
 import com.example.foodapp.feature.home.HomeRoute
@@ -33,11 +37,18 @@ import com.example.foodapp.feature.home.HomeViewModel
 import com.example.foodapp.feature.itemlist.ItemListRoute
 import com.example.foodapp.feature.itemlist.ItemListViewModel
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,6 +57,27 @@ import org.junit.runner.RunWith
 class ReviewFixesComposeTest {
 
     @get:Rule val composeTestRule = createAndroidComposeRule<ComponentActivity>()
+
+    private lateinit var testRoomDb: AppDatabase
+    private lateinit var testCartRepo: CartRepositoryImpl
+    private lateinit var testCartScope: CoroutineScope
+    private lateinit var testCartObserver: ObserveActiveGuestCartUseCase
+
+    @Before
+    fun setUpRoomCart() {
+        testRoomDb =
+            Room.inMemoryDatabaseBuilder(composeTestRule.activity, AppDatabase::class.java).build()
+        testCartRepo = CartRepositoryImpl(testRoomDb, testRoomDb.cartDao())
+        testCartScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        testCartObserver =
+            ObserveActiveGuestCartUseCase(testCartRepo, CalculateCartTotalUseCase(), testCartScope)
+    }
+
+    @After
+    fun tearDownRoomCart() {
+        testCartScope.cancel()
+        testRoomDb.close()
+    }
 
     private class FakeComposeFoodRepository : FoodRepository {
         val categories = MutableStateFlow<DataStreamState<List<Category>>>(DataStreamState.Loading)
@@ -281,7 +313,7 @@ class ReviewFixesComposeTest {
                         )
                 }
             }
-        val viewModel = HomeViewModel(repository)
+        val viewModel = HomeViewModel(repository, testCartObserver)
 
         composeTestRule.setContent {
             FoodAppTheme {
@@ -346,16 +378,17 @@ class ReviewFixesComposeTest {
         val viewModel =
             FoodDetailViewModel(
                 foodRepository = repository,
+                cartRepository = testCartRepo,
+                observeActiveGuestCartUseCase = testCartObserver,
                 savedStateHandle = SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to "food_001")),
             )
-        var addCallbackCount = 0
 
         composeTestRule.setContent {
             FoodAppTheme {
                 FoodDetailRoute(
                     onBackClick = {},
-                    onAddToCartClick = { addCallbackCount++ },
                     onOpenDetail = {},
+                    onOpenCart = {},
                     viewModel = viewModel,
                 )
             }
@@ -373,12 +406,12 @@ class ReviewFixesComposeTest {
         composeTestRule.onNodeWithText(retryLabel).performClick()
         composeTestRule.waitForIdle()
 
-        // Out-of-stock food shows disabled CTA and blocks add-to-cart
+        // Out-of-stock food shows disabled CTA and blocks add-to-cart in Room
         composeTestRule.onNodeWithText("Pizza phô mai Margherita").assertIsDisplayed()
         composeTestRule.onNodeWithText(outOfStockCta).assertIsDisplayed()
         composeTestRule.onNodeWithText(outOfStockCta).performClick()
         composeTestRule.waitForIdle()
-        assertEquals(0, addCallbackCount)
+        assertEquals(null, runBlocking { testCartRepo.getActiveGuestOwner() })
 
         // Live transition to isActive = false immediately transitions to Unavailable state
         composeTestRule.runOnIdle {
@@ -392,54 +425,51 @@ class ReviewFixesComposeTest {
     }
 
     @Test
-    fun legacyCartUpgrade_ignoresOldUsdCartPreservesOtherPrefsAndSavesNewVndCartSafely() {
+    fun legacyCartUpgrade_ignoresOldCartListAndV2PreservesOtherPrefsAndSavesNewVndCartInRoom() {
         val prefsName = "test_legacy_cart_upgrade_prefs"
         val prefs = composeTestRule.activity.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         try {
-            // Seed legacy USD CartList, corrupted v2 string, and an unrelated app preference
+            val legacyUsdJson = """[{"Id":1,"Title":"Margherita","Price":10.99,"numberInCart":2}]"""
+            val legacyV2Json =
+                """[{"foodId":"food_001","foodName":"Old","unitPriceVnd":89000,"quantity":5}]"""
             prefs
                 .edit()
-                .putString(
-                    ManagmentCart.LEGACY_CART_STORAGE_KEY,
-                    """{"Id":1,"Title":"Margherita","Price":10.99,"numberInCart":2}""",
-                )
-                .putString(ManagmentCart.CART_STORAGE_KEY_V2, "{not-valid-json")
+                .putString("CartList", legacyUsdJson)
+                .putString("CartList_v2", legacyV2Json)
                 .putString("unrelated_user_setting", "must_remain_intact")
                 .commit()
 
-            val tinyDB = TinyDB(prefs)
-            val cart =
-                ManagmentCart(
-                    storage =
-                        object : com.example.foodapp.Helper.CartStorage {
-                            override fun readCartItems(key: String) = tinyDB.getListCartItems(key)
+            // Fresh Room cart MUST start empty regardless of legacy CartList / CartList_v2 keys
+            runBlocking {
+                assertEquals(null, testCartRepo.getActiveGuestOwner())
+                val guest =
+                    (testCartRepo.getOrCreateActiveGuestOwner() as CartOperationResult.Success)
+                        .value
+                assertTrue(testCartRepo.getCartSnapshot(guest).isEmpty())
 
-                            override fun writeCartItems(
-                                key: String,
-                                items: ArrayList<com.example.foodapp.domain.model.CartItem>,
-                            ) = tinyDB.putListCartItems(key, items)
-                        },
-                    notifyMessage = {},
-                )
+                // Adding a VNĐ dish writes strictly into Room, never touching SharedPreferences
+                val added =
+                    testCartRepo.addItem(
+                        owner = guest,
+                        food = sampleFood(id = "food_001", priceVnd = 89_000L),
+                        quantity = 2,
+                        note = "Ít cay",
+                    )
+                assertTrue(added is CartOperationResult.Success)
 
-            // Must NOT crash and must NOT interpret legacy $10.99 as VNĐ
-            assertTrue(cart.getListCart().isEmpty())
-            assertEquals(0L, cart.getTotalFeeVnd())
+                val persisted = testCartRepo.getCartSnapshot(guest)
+                assertEquals(1, persisted.size)
+                assertEquals("food_001", persisted.single().foodId)
+                assertEquals(89_000L, persisted.single().unitPriceVnd)
+                assertEquals(2, persisted.single().quantity)
+                assertEquals("Ít cay", persisted.single().note)
+                assertEquals(178_000L, persisted.single().lineTotalVnd)
+            }
 
-            // Adding a new VNĐ dish works and survives fresh TinyDB/ManagmentCart read
-            val added = cart.insertItem(sampleFood(id = "food_001", priceVnd = 89_000L), 2)
-            assertTrue(added)
-
-            val freshTinyDb = TinyDB(prefs)
-            val persisted = freshTinyDb.getListCartItems(ManagmentCart.CART_STORAGE_KEY_V2)
-            assertEquals(1, persisted.size)
-            assertEquals("food_001", persisted.single().foodId)
-            assertEquals(89_000L, persisted.single().unitPriceVnd)
-            assertEquals(2, persisted.single().quantity)
-            assertEquals(178_000L, persisted.single().lineTotalVnd)
-
-            // Other SharedPreferences keys were never wiped
+            // Neither legacy keys nor unrelated preferences were wiped or overwritten
+            assertEquals(legacyUsdJson, prefs.getString("CartList", null))
+            assertEquals(legacyV2Json, prefs.getString("CartList_v2", null))
             assertEquals("must_remain_intact", prefs.getString("unrelated_user_setting", null))
         } finally {
             prefs.edit().clear().commit()
@@ -463,7 +493,7 @@ class ReviewFixesComposeTest {
                 emitStoreSettings(DataStreamState.Loading)
                 onRetryStoreSettings = { emitStoreSettings(DataStreamState.Success(paused)) }
             }
-        val viewModel = HomeViewModel(repository)
+        val viewModel = HomeViewModel(repository, testCartObserver)
         var recomposeTick by mutableStateOf(0)
 
         composeTestRule.setContent {
@@ -560,6 +590,8 @@ class ReviewFixesComposeTest {
         val viewModel =
             FoodDetailViewModel(
                 foodRepository = repository,
+                cartRepository = testCartRepo,
+                observeActiveGuestCartUseCase = testCartObserver,
                 savedStateHandle = SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to "food_001")),
             )
         var recomposeTick by mutableStateOf(0)
@@ -569,8 +601,8 @@ class ReviewFixesComposeTest {
             FoodAppTheme {
                 FoodDetailRoute(
                     onBackClick = { unusedTick.hashCode() },
-                    onAddToCartClick = {},
                     onOpenDetail = {},
+                    onOpenCart = {},
                     viewModel = viewModel,
                 )
             }
@@ -658,10 +690,12 @@ class ReviewFixesComposeTest {
                 emitStoreSettings(DataStreamState.Success(open))
                 onRetryStoreSettings = { emitStoreSettings(DataStreamState.Success(paused)) }
             }
-        val homeVm = HomeViewModel(repository)
+        val homeVm = HomeViewModel(repository, testCartObserver)
         val detailVm =
             FoodDetailViewModel(
                 foodRepository = repository,
+                cartRepository = testCartRepo,
+                observeActiveGuestCartUseCase = testCartObserver,
                 savedStateHandle = SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to "food_001")),
             )
         var showDetail by mutableStateOf(false)
@@ -677,8 +711,8 @@ class ReviewFixesComposeTest {
                 } else {
                     FoodDetailRoute(
                         onBackClick = { showDetail = false },
-                        onAddToCartClick = {},
                         onOpenDetail = {},
+                        onOpenCart = {},
                         viewModel = detailVm,
                     )
                 }
@@ -752,9 +786,6 @@ class ReviewFixesComposeTest {
     @Test
     fun p201_foodDetailRoute_blocksStaleUnverifiedAndOutOfStockCartWrites_andPreservesExistingCart() {
         val context = composeTestRule.activity
-        val prefs =
-            context.getSharedPreferences("${context.packageName}_preferences", Context.MODE_PRIVATE)
-        prefs.edit().remove(ManagmentCart.CART_STORAGE_KEY_V2).commit()
 
         val food001 = sampleFood(id = "food_001", priceVnd = 89_000L, isAvailable = true)
         val food002 =
@@ -774,108 +805,106 @@ class ReviewFixesComposeTest {
         val viewModel =
             FoodDetailViewModel(
                 foodRepository = repository,
+                cartRepository = testCartRepo,
+                observeActiveGuestCartUseCase = testCartObserver,
                 savedStateHandle = SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to "food_001")),
             )
 
-        // Pre-populate cart with food_002 (existing cart must NEVER be mutated by blocked taps)
-        val cart = ManagmentCart(context)
-        composeTestRule.runOnUiThread { assertTrue(cart.insertItem(food002, 1)) }
-        val initialCart = cart.getListCart().toList()
-
-        try {
-            composeTestRule.setContent {
-                FoodAppTheme {
-                    FoodDetailRoute(
-                        onBackClick = {},
-                        onAddToCartClick = {},
-                        onOpenDetail = {},
-                        viewModel = viewModel,
-                    )
-                }
-            }
-            composeTestRule.waitForIdle()
-
-            val disconnectedBanner = context.getString(R.string.menu_sync_disconnected)
-            val syncingBanner = context.getString(R.string.menu_sync_syncing)
-            val blockedBtn = context.getString(R.string.action_cannot_add_unverified)
-            val syncingBtn = context.getString(R.string.action_syncing_menu)
-            val addBtn = context.getString(R.string.action_add_to_cart)
-            val retryBtn = context.getString(R.string.action_retry)
-
-            // 1. Disconnected: old food remains visible, banner + Retry shown, add blocked
-            composeTestRule.onNodeWithText("Pizza phô mai Margherita").assertIsDisplayed()
-            composeTestRule.onNodeWithText(disconnectedBanner).assertIsDisplayed()
-            composeTestRule.onNodeWithText(blockedBtn).assertIsDisplayed()
-            composeTestRule.onNodeWithText(addBtn).assertDoesNotExist()
-            composeTestRule.runOnIdle {
-                viewModel.requestAddToCart(persistToCart = { f, q -> cart.insertItem(f, q) })
-            }
-            assertEquals(initialCart, cart.getListCart().toList())
-
-            // 2. Syncing: syncing banner shown, add blocked
-            composeTestRule.runOnIdle { repository.menuSync.value = MenuSyncState.Syncing }
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText(syncingBanner).assertIsDisplayed()
-            composeTestRule.onNodeWithText(syncingBtn).assertIsDisplayed()
-            assertEquals(initialCart, cart.getListCart().toList())
-
-            // 3. Verified again, but live verify discovers out-of-stock -> UI updates, cart
-            // untouched
-            composeTestRule.runOnIdle {
-                repository.menuSync.value = MenuSyncState.Verified(2L)
-                repository.onVerifyFood = {
-                    val oos = food001.copy(isAvailable = false)
-                    repository.foods.value = DataStreamState.Success(listOf(oos, food002))
-                    FoodVerificationResult.OutOfStock(oos)
-                }
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText(addBtn).assertIsDisplayed().performClick()
-            composeTestRule.waitForIdle()
-            assertEquals(initialCart, cart.getListCart().toList())
-            composeTestRule
-                .onNodeWithText(context.getString(R.string.action_out_of_stock))
-                .assertIsDisplayed()
-
-            // 4. Restored valid -> single tap adds food_001 exactly once while preserving food_002
-            composeTestRule.runOnIdle {
-                repository.onVerifyFood = null
-                repository.foods.value = DataStreamState.Success(listOf(food001, food002))
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("+").performClick() // qty = 2
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText(addBtn).performClick()
-            composeTestRule.waitForIdle()
-
-            val finalCart = cart.getListCart()
-            assertEquals(2, finalCart.size)
-            assertEquals("food_002", finalCart[0].foodId)
-            assertEquals(1, finalCart[0].quantity)
-            assertEquals("food_001", finalCart[1].foodId)
-            assertEquals(89_000L, finalCart[1].unitPriceVnd)
-            assertEquals(2, finalCart[1].quantity)
-
-            // 5. Retry button on disconnected banner triggers retryMenuSync()
-            composeTestRule.runOnIdle {
-                repository.menuSync.value = MenuSyncState.Unverified(UnverifiedReason.DISCONNECTED)
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText(retryBtn).performClick()
-            composeTestRule.waitForIdle()
-            assertEquals(1, repository.menuSyncRetries.get())
-        } finally {
-            prefs.edit().remove(ManagmentCart.CART_STORAGE_KEY_V2).commit()
+        // Pre-populate Room cart with food_002 (existing Room cart must NEVER be mutated)
+        val guest = runBlocking {
+            val g =
+                (testCartRepo.getOrCreateActiveGuestOwner() as CartOperationResult.Success).value
+            assertTrue(testCartRepo.addItem(g, food002, 1) is CartOperationResult.Success)
+            g
         }
+        val initialCart = runBlocking { testCartRepo.getCartSnapshot(guest) }
+
+        composeTestRule.setContent {
+            FoodAppTheme {
+                FoodDetailRoute(
+                    onBackClick = {},
+                    onOpenDetail = {},
+                    onOpenCart = {},
+                    viewModel = viewModel,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val disconnectedBanner = context.getString(R.string.menu_sync_disconnected)
+        val syncingBanner = context.getString(R.string.menu_sync_syncing)
+        val blockedBtn = context.getString(R.string.action_cannot_add_unverified)
+        val syncingBtn = context.getString(R.string.action_syncing_menu)
+        val addBtn = context.getString(R.string.action_add_to_cart)
+        val retryBtn = context.getString(R.string.action_retry)
+
+        // 1. Disconnected: old food remains visible, banner + Retry shown, add blocked
+        composeTestRule.onNodeWithText("Pizza phô mai Margherita").assertIsDisplayed()
+        composeTestRule.onNodeWithText(disconnectedBanner).assertIsDisplayed()
+        composeTestRule.onNodeWithText(blockedBtn).assertIsDisplayed()
+        composeTestRule.onNodeWithText(addBtn).assertDoesNotExist()
+        composeTestRule.runOnIdle { viewModel.requestAddToCart() }
+        composeTestRule.waitForIdle()
+        assertEquals(initialCart, runBlocking { testCartRepo.getCartSnapshot(guest) })
+
+        // 2. Syncing: syncing banner shown, add blocked
+        composeTestRule.runOnIdle { repository.menuSync.value = MenuSyncState.Syncing }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(syncingBanner).assertIsDisplayed()
+        composeTestRule.onNodeWithText(syncingBtn).assertIsDisplayed()
+        assertEquals(initialCart, runBlocking { testCartRepo.getCartSnapshot(guest) })
+
+        // 3. Verified again, but live verify discovers out-of-stock -> UI updates, Room untouched
+        composeTestRule.runOnIdle {
+            repository.menuSync.value = MenuSyncState.Verified(2L)
+            repository.onVerifyFood = {
+                val oos = food001.copy(isAvailable = false)
+                repository.foods.value = DataStreamState.Success(listOf(oos, food002))
+                FoodVerificationResult.OutOfStock(oos)
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(addBtn).assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(initialCart, runBlocking { testCartRepo.getCartSnapshot(guest) })
+        composeTestRule
+            .onNodeWithText(context.getString(R.string.action_out_of_stock))
+            .assertIsDisplayed()
+
+        // 4. Restored valid -> single tap adds food_001 to Room while preserving food_002
+        composeTestRule.runOnIdle {
+            repository.onVerifyFood = null
+            repository.foods.value = DataStreamState.Success(listOf(food001, food002))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("+").performClick() // qty = 2
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(addBtn).performClick()
+        composeTestRule.waitUntil(5_000L) {
+            runBlocking { testCartRepo.getCartSnapshot(guest).size == 2 }
+        }
+
+        val finalCart = runBlocking { testCartRepo.getCartSnapshot(guest) }
+        assertEquals(2, finalCart.size)
+        val food002Line = finalCart.first { it.foodId == "food_002" }
+        val food001Line = finalCart.first { it.foodId == "food_001" }
+        assertEquals(1, food002Line.quantity)
+        assertEquals(89_000L, food001Line.unitPriceVnd)
+        assertEquals(2, food001Line.quantity)
+
+        // 5. Retry button on disconnected banner triggers retryMenuSync()
+        composeTestRule.runOnIdle {
+            repository.menuSync.value = MenuSyncState.Unverified(UnverifiedReason.DISCONNECTED)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(retryBtn).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, repository.menuSyncRetries.get())
     }
 
     @Test
     fun p201_foodDetailRoute_storeSettingsSchemaErrorStillAllowsAddToCartWhenMenuVerified() {
         val context = composeTestRule.activity
-        val prefs =
-            context.getSharedPreferences("${context.packageName}_preferences", Context.MODE_PRIVATE)
-        prefs.edit().remove(ManagmentCart.CART_STORAGE_KEY_V2).commit()
-
         val food001 = sampleFood(id = "food_001", priceVnd = 89_000L, isAvailable = true)
         val repository =
             FakeComposeFoodRepository().apply {
@@ -892,61 +921,64 @@ class ReviewFixesComposeTest {
         val viewModel =
             FoodDetailViewModel(
                 foodRepository = repository,
+                cartRepository = testCartRepo,
+                observeActiveGuestCartUseCase = testCartObserver,
                 savedStateHandle = SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to "food_001")),
             )
 
-        try {
-            composeTestRule.setContent {
-                FoodAppTheme {
-                    FoodDetailRoute(
-                        onBackClick = {},
-                        onAddToCartClick = {},
-                        onOpenDetail = {},
-                        viewModel = viewModel,
-                    )
-                }
+        composeTestRule.setContent {
+            FoodAppTheme {
+                FoodDetailRoute(
+                    onBackClick = {},
+                    onOpenDetail = {},
+                    onOpenCart = {},
+                    viewModel = viewModel,
+                )
             }
-            composeTestRule.waitForIdle()
-
-            composeTestRule
-                .onNodeWithText(context.getString(R.string.store_settings_stale_paused_notice))
-                .assertIsDisplayed()
-            composeTestRule
-                .onNodeWithText(context.getString(R.string.error_load_store_settings))
-                .assertIsDisplayed()
-            composeTestRule.onNodeWithText("+").performClick() // qty = 2
-            composeTestRule.waitForIdle()
-
-            // Retry StoreSettings preserves quantity and stale paused warning
-            composeTestRule.onNodeWithText(context.getString(R.string.action_retry)).performClick()
-            composeTestRule.waitForIdle()
-            assertEquals(1, repository.storeSettingsRetries.get())
-            assertEquals(0, repository.menuSyncRetries.get())
-            assertEquals(2, viewModel.quantity.value)
-
-            // Add to cart works while menu is Verified even though StoreSettings has schema error
-            composeTestRule
-                .onNodeWithText(context.getString(R.string.action_add_to_cart))
-                .assertIsDisplayed()
-                .performClick()
-            composeTestRule.waitForIdle()
-
-            val cartItems = ManagmentCart(context).getListCart()
-            assertEquals(1, cartItems.size)
-            assertEquals("food_001", cartItems[0].foodId)
-            assertEquals(89_000L, cartItems[0].unitPriceVnd)
-            assertEquals(2, cartItems[0].quantity)
-        } finally {
-            prefs.edit().remove(ManagmentCart.CART_STORAGE_KEY_V2).commit()
         }
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithText(context.getString(R.string.store_settings_stale_paused_notice))
+            .assertIsDisplayed()
+        composeTestRule
+            .onNodeWithText(context.getString(R.string.error_load_store_settings))
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("+").performClick() // qty = 2
+        composeTestRule.waitForIdle()
+
+        // Retry StoreSettings preserves quantity and stale paused warning
+        composeTestRule.onNodeWithText(context.getString(R.string.action_retry)).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, repository.storeSettingsRetries.get())
+        assertEquals(0, repository.menuSyncRetries.get())
+        assertEquals(2, viewModel.quantity.value)
+
+        // Add to cart writes to Room while menu is Verified even though StoreSettings errored
+        composeTestRule
+            .onNodeWithText(context.getString(R.string.action_add_to_cart))
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitUntil(5_000L) {
+            runBlocking {
+                val g = testCartRepo.getActiveGuestOwner()
+                g != null && testCartRepo.getCartSnapshot(g).isNotEmpty()
+            }
+        }
+
+        val cartItems = runBlocking {
+            val g = testCartRepo.getActiveGuestOwner()!!
+            testCartRepo.getCartSnapshot(g)
+        }
+        assertEquals(1, cartItems.size)
+        assertEquals("food_001", cartItems[0].foodId)
+        assertEquals(89_000L, cartItems[0].unitPriceVnd)
+        assertEquals(2, cartItems[0].quantity)
     }
 
     @Test
     fun p301_detailItemListAndHomeRoutes_dualCategoryAndFoodsError_singleRetryTapRecoversPreservingQuantity2Total178kAndCart() {
         val context = composeTestRule.activity
-        val prefs =
-            context.getSharedPreferences("${context.packageName}_preferences", Context.MODE_PRIVATE)
-        prefs.edit().remove(ManagmentCart.CART_STORAGE_KEY_V2).commit()
 
         val pizzaCat = sampleCategory("cat_001", "Pizza")
         val food001 = sampleFood(id = "food_001", priceVnd = 89_000L, isAvailable = true)
@@ -969,6 +1001,8 @@ class ReviewFixesComposeTest {
         val detailVm =
             FoodDetailViewModel(
                 foodRepository = repository,
+                cartRepository = testCartRepo,
+                observeActiveGuestCartUseCase = testCartObserver,
                 savedStateHandle = SavedStateHandle(mapOf(Screen.Detail.ARG_FOOD_ID to "food_001")),
             )
         val itemListVm =
@@ -976,142 +1010,135 @@ class ReviewFixesComposeTest {
                 foodRepository = repository,
                 savedStateHandle = SavedStateHandle(mapOf(Screen.Items.ARG_ID to "cat_001")),
             )
-        val homeVm = HomeViewModel(repository)
+        val homeVm = HomeViewModel(repository, testCartObserver)
 
-        val cart = ManagmentCart(context)
-        composeTestRule.runOnUiThread { assertTrue(cart.insertItem(food002, 1)) }
-        val initialCart = cart.getListCart().toList()
+        val guest = runBlocking {
+            val g =
+                (testCartRepo.getOrCreateActiveGuestOwner() as CartOperationResult.Success).value
+            assertTrue(testCartRepo.addItem(g, food002, 1) is CartOperationResult.Success)
+            g
+        }
+        val initialCart = runBlocking { testCartRepo.getCartSnapshot(guest) }
         var currentScreen by mutableStateOf("detail")
 
-        try {
-            composeTestRule.setContent {
-                FoodAppTheme {
-                    when (currentScreen) {
-                        "detail" ->
-                            FoodDetailRoute(
-                                onBackClick = {},
-                                onAddToCartClick = {},
-                                onOpenDetail = {},
-                                viewModel = detailVm,
-                            )
-                        "itemlist" ->
-                            ItemListRoute(
-                                fallbackTitle = "Pizza",
-                                onBackClick = {},
-                                onOpenDetail = {},
-                                viewModel = itemListVm,
-                            )
-                        else ->
-                            HomeRoute(
-                                onOpenItems = { _, _ -> },
-                                onOpenDetail = {},
-                                viewModel = homeVm,
-                            )
-                    }
+        composeTestRule.setContent {
+            FoodAppTheme {
+                when (currentScreen) {
+                    "detail" ->
+                        FoodDetailRoute(
+                            onBackClick = {},
+                            onOpenDetail = {},
+                            onOpenCart = {},
+                            viewModel = detailVm,
+                        )
+                    "itemlist" ->
+                        ItemListRoute(
+                            fallbackTitle = "Pizza",
+                            onBackClick = {},
+                            onOpenDetail = {},
+                            viewModel = itemListVm,
+                        )
+                    else ->
+                        HomeRoute(onOpenItems = { _, _ -> }, onOpenDetail = {}, viewModel = homeVm)
                 }
             }
-            composeTestRule.waitForIdle()
-
-            val retryLabel = context.getString(R.string.action_retry)
-
-            // 1. FoodDetailRoute: set qty = 2 (total 178.000 ₫), corrupt BOTH Category & Foods
-            composeTestRule.onNodeWithText("+").performClick()
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("178.000 \u20AB").assertIsDisplayed()
-
-            composeTestRule.runOnIdle {
-                repository.categories.value =
-                    DataStreamState.Error(IllegalStateException("Category=false"))
-                repository.foods.value =
-                    DataStreamState.Error(IllegalStateException("Foods=invalid schema"))
-                repository.menuSync.value =
-                    MenuSyncState.Unverified(UnverifiedReason.VERIFICATION_FAILED)
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule
-                .onNodeWithText(context.getString(R.string.error_load_food_detail))
-                .assertIsDisplayed()
-
-            // Single Retry tap WHILE data is still invalid -> calls retryMenuSync() ONCE
-            composeTestRule.onNodeWithText(retryLabel).performClick()
-            composeTestRule.waitForIdle()
-            assertEquals(1, repository.menuSyncRetries.get())
-            assertEquals(0, repository.categoriesRetries.get())
-            assertEquals(0, repository.foodsRetries.get())
-            assertEquals(initialCart, cart.getListCart().toList())
-
-            // Server restores Category then Foods without a second tap -> Detail recovers with
-            // qty=2 &
-            // 178.000 ₫
-            composeTestRule.runOnIdle {
-                repository.categories.value = DataStreamState.Success(listOf(pizzaCat))
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule
-                .onNodeWithText(context.getString(R.string.error_load_food_detail))
-                .assertIsDisplayed()
-
-            composeTestRule.runOnIdle {
-                repository.foods.value = DataStreamState.Success(listOf(food001, food002))
-                repository.menuSync.value = MenuSyncState.Verified(2L)
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("Pizza phô mai Margherita").assertIsDisplayed()
-            composeTestRule.onNodeWithText("178.000 \u20AB").assertIsDisplayed()
-            assertEquals(2, detailVm.quantity.value)
-            assertEquals(initialCart, cart.getListCart().toList())
-
-            // 2. ItemListRoute: corrupt BOTH -> single Retry tap calls retryMenuSync() ONCE
-            composeTestRule.runOnIdle {
-                currentScreen = "itemlist"
-                repository.categories.value =
-                    DataStreamState.Error(IllegalStateException("Category=false"))
-                repository.foods.value =
-                    DataStreamState.Error(IllegalStateException("Foods=invalid schema"))
-                repository.menuSync.value =
-                    MenuSyncState.Unverified(UnverifiedReason.VERIFICATION_FAILED)
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText(retryLabel).performClick()
-            composeTestRule.waitForIdle()
-            assertEquals(2, repository.menuSyncRetries.get())
-            assertEquals(0, repository.categoriesRetries.get())
-            assertEquals(0, repository.foodsRetries.get())
-
-            composeTestRule.runOnIdle {
-                repository.foods.value = DataStreamState.Success(listOf(food001, food002))
-                repository.categories.value = DataStreamState.Success(listOf(pizzaCat))
-                repository.menuSync.value = MenuSyncState.Verified(3L)
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("Pizza phô mai Margherita").assertIsDisplayed()
-
-            // 3. HomeRoute: corrupt BOTH -> single Retry tap on FeaturedFoods calls retryMenuSync()
-            //    ONCE and subsequent server restore recovers BOTH sections
-            composeTestRule.runOnIdle {
-                currentScreen = "home"
-                repository.categories.value =
-                    DataStreamState.Error(IllegalStateException("Category=false"))
-                repository.foods.value =
-                    DataStreamState.Error(IllegalStateException("Foods=invalid schema"))
-                repository.menuSync.value =
-                    MenuSyncState.Unverified(UnverifiedReason.VERIFICATION_FAILED)
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule.onAllNodesWithText(retryLabel)[1].performClick()
-            composeTestRule.waitForIdle()
-            assertEquals(3, repository.menuSyncRetries.get())
-
-            composeTestRule.runOnIdle {
-                repository.categories.value = DataStreamState.Success(listOf(pizzaCat))
-                repository.foods.value = DataStreamState.Success(listOf(food001, food002))
-                repository.menuSync.value = MenuSyncState.Verified(4L)
-            }
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("Pizza").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Pizza phô mai Margherita").assertIsDisplayed()
-        } finally {
-            prefs.edit().remove(ManagmentCart.CART_STORAGE_KEY_V2).commit()
         }
+        composeTestRule.waitForIdle()
+
+        val retryLabel = context.getString(R.string.action_retry)
+
+        // 1. FoodDetailRoute: set qty = 2 (total 178.000 ₫), corrupt BOTH Category & Foods
+        composeTestRule.onNodeWithText("+").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("178.000 \u20AB").assertIsDisplayed()
+
+        composeTestRule.runOnIdle {
+            repository.categories.value =
+                DataStreamState.Error(IllegalStateException("Category=false"))
+            repository.foods.value =
+                DataStreamState.Error(IllegalStateException("Foods=invalid schema"))
+            repository.menuSync.value =
+                MenuSyncState.Unverified(UnverifiedReason.VERIFICATION_FAILED)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule
+            .onNodeWithText(context.getString(R.string.error_load_food_detail))
+            .assertIsDisplayed()
+
+        // Single Retry tap WHILE data is still invalid -> calls retryMenuSync() ONCE
+        composeTestRule.onNodeWithText(retryLabel).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, repository.menuSyncRetries.get())
+        assertEquals(0, repository.categoriesRetries.get())
+        assertEquals(0, repository.foodsRetries.get())
+        assertEquals(initialCart, runBlocking { testCartRepo.getCartSnapshot(guest) })
+
+        // Server restores Category then Foods without a second tap
+        composeTestRule.runOnIdle {
+            repository.categories.value = DataStreamState.Success(listOf(pizzaCat))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule
+            .onNodeWithText(context.getString(R.string.error_load_food_detail))
+            .assertIsDisplayed()
+
+        composeTestRule.runOnIdle {
+            repository.foods.value = DataStreamState.Success(listOf(food001, food002))
+            repository.menuSync.value = MenuSyncState.Verified(2L)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Pizza phô mai Margherita").assertIsDisplayed()
+        composeTestRule.onNodeWithText("178.000 \u20AB").assertIsDisplayed()
+        assertEquals(2, detailVm.quantity.value)
+        assertEquals(initialCart, runBlocking { testCartRepo.getCartSnapshot(guest) })
+
+        // 2. ItemListRoute: corrupt BOTH -> single Retry tap calls retryMenuSync() ONCE
+        composeTestRule.runOnIdle {
+            currentScreen = "itemlist"
+            repository.categories.value =
+                DataStreamState.Error(IllegalStateException("Category=false"))
+            repository.foods.value =
+                DataStreamState.Error(IllegalStateException("Foods=invalid schema"))
+            repository.menuSync.value =
+                MenuSyncState.Unverified(UnverifiedReason.VERIFICATION_FAILED)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(retryLabel).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, repository.menuSyncRetries.get())
+        assertEquals(0, repository.categoriesRetries.get())
+        assertEquals(0, repository.foodsRetries.get())
+
+        composeTestRule.runOnIdle {
+            repository.foods.value = DataStreamState.Success(listOf(food001, food002))
+            repository.categories.value = DataStreamState.Success(listOf(pizzaCat))
+            repository.menuSync.value = MenuSyncState.Verified(3L)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Pizza phô mai Margherita").assertIsDisplayed()
+
+        // 3. HomeRoute: corrupt BOTH -> single Retry tap on FeaturedFoods calls retryMenuSync()
+        composeTestRule.runOnIdle {
+            currentScreen = "home"
+            repository.categories.value =
+                DataStreamState.Error(IllegalStateException("Category=false"))
+            repository.foods.value =
+                DataStreamState.Error(IllegalStateException("Foods=invalid schema"))
+            repository.menuSync.value =
+                MenuSyncState.Unverified(UnverifiedReason.VERIFICATION_FAILED)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithText(retryLabel)[1].performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(3, repository.menuSyncRetries.get())
+
+        composeTestRule.runOnIdle {
+            repository.categories.value = DataStreamState.Success(listOf(pizzaCat))
+            repository.foods.value = DataStreamState.Success(listOf(food001, food002))
+            repository.menuSync.value = MenuSyncState.Verified(4L)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Pizza").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Pizza phô mai Margherita").assertIsDisplayed()
     }
 }
