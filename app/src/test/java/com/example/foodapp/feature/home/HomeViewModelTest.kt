@@ -5,17 +5,24 @@ import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.core.ui.UiState
 import com.example.foodapp.data.mapper.SchemaMappingException
 import com.example.foodapp.domain.model.DataStreamState
+import com.example.foodapp.domain.usecase.CalculateCartTotalUseCase
+import com.example.foodapp.domain.usecase.CartBadgeFormatter
+import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
+import com.example.foodapp.testutil.FakeCartRepository
 import com.example.foodapp.testutil.FakeFoodRepository
 import com.example.foodapp.testutil.MainDispatcherRule
 import com.example.foodapp.testutil.TestMenuFixtures
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 
@@ -24,11 +31,25 @@ class HomeViewModelTest {
 
     @get:Rule val mainDispatcherRule = MainDispatcherRule()
 
+    private fun TestScope.createHomeViewModel(
+        foodRepository: FakeFoodRepository,
+        cartRepository: FakeCartRepository = FakeCartRepository(),
+    ): HomeViewModel {
+        val observer =
+            ObserveActiveGuestCartUseCase(
+                cartRepository = cartRepository,
+                calculateCartTotalUseCase = CalculateCartTotalUseCase(),
+                applicationScope = backgroundScope,
+                stopTimeoutMillis = 0L,
+            )
+        return HomeViewModel(foodRepository, observer)
+    }
+
     @Test
     fun categoriesFeaturedFoodsAndStoreSettings_transitionFromLoadingToSuccessWithLocalFiltering() =
         runTest {
             val repository = FakeFoodRepository()
-            val viewModel = HomeViewModel(repository)
+            val viewModel = createHomeViewModel(repository)
 
             val job1 =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -116,7 +137,7 @@ class HomeViewModelTest {
                 emitFoods(DataStreamState.Success(emptyList()))
                 emitStoreSettings(DataStreamState.Success(null))
             }
-        val viewModel = HomeViewModel(repository)
+        val viewModel = createHomeViewModel(repository)
 
         val job1 =
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -161,7 +182,7 @@ class HomeViewModelTest {
                 }
                 onRetryFoods = { emitFoods(DataStreamState.Success(listOf(expectedFood))) }
             }
-        val viewModel = HomeViewModel(repository)
+        val viewModel = createHomeViewModel(repository)
 
         val job1 =
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -231,7 +252,7 @@ class HomeViewModelTest {
                         emitStoreSettings(DataStreamState.Success(pausedSettings))
                     }
                 }
-            val viewModel = HomeViewModel(repository)
+            val viewModel = createHomeViewModel(repository)
 
             val job1 =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -304,7 +325,7 @@ class HomeViewModelTest {
                 FakeFoodRepository().apply {
                     emitStoreSettings(DataStreamState.Success(openSettings))
                 }
-            val viewModel = HomeViewModel(repository)
+            val viewModel = createHomeViewModel(repository)
 
             // 1. Start on Home while store is accepting orders (true)
             val job1 =
@@ -379,7 +400,7 @@ class HomeViewModelTest {
                 FakeFoodRepository().apply {
                     emitStoreSettings(DataStreamState.Success(pausedSettings))
                 }
-            val viewModel = HomeViewModel(repository)
+            val viewModel = createHomeViewModel(repository)
 
             // Start on Home with paused -> error
             val job1 =
@@ -459,7 +480,7 @@ class HomeViewModelTest {
                     emitFoods(DataStreamState.Error(SchemaMappingException("Foods=invalid schema")))
                     emitStoreSettings(DataStreamState.Success(TestMenuFixtures.storeSettings()))
                 }
-            val viewModel = HomeViewModel(repository)
+            val viewModel = createHomeViewModel(repository)
 
             val job1 =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -498,5 +519,120 @@ class HomeViewModelTest {
 
             job1.cancel()
             job2.cancel()
+        }
+
+    @Test
+    fun cartBadgeCount_tracksTotalQuantityFromRoom_formatsOver99_andClearsOnOwnerSwitch() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val foodRepo = FakeFoodRepository()
+            val cartRepo = FakeCartRepository()
+            val viewModel = createHomeViewModel(foodRepo, cartRepo)
+
+            val badgeJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.cartBadgeCount.collect {}
+                }
+            runCurrent()
+            assertEquals(0, viewModel.cartBadgeCount.value)
+            assertEquals(null, CartBadgeFormatter.formatBadgeText(viewModel.cartBadgeCount.value))
+
+            val g1 = cartRepo.setActiveGuestDirect("home_guest_1")
+            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
+            cartRepo.seedItem(g1, pizza, quantity = 50, note = "A")
+            cartRepo.seedItem(g1, pizza, quantity = 55, note = "B")
+            runCurrent()
+
+            // Total quantity = 105 (not line count 2), badge text caps at "99+"
+            assertEquals(105, viewModel.cartBadgeCount.value)
+            assertEquals("99+", CartBadgeFormatter.formatBadgeText(viewModel.cartBadgeCount.value))
+
+            // Switching guest session clears old owner's badge immediately
+            val g2 = cartRepo.setActiveGuestDirect("home_guest_2")
+            cartRepo.seedItem(g2, pizza, quantity = 2, note = "")
+            runCurrent()
+            assertEquals(2, viewModel.cartBadgeCount.value)
+            assertEquals("2", CartBadgeFormatter.formatBadgeText(viewModel.cartBadgeCount.value))
+
+            badgeJob.cancel()
+        }
+
+    @Test
+    fun p203_homeCartBadgeCount_afterTimeoutAndOwnerSwitch_neverReplaysOldGuestBadge() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val foodRepo = FakeFoodRepository()
+            val cartRepo = FakeCartRepository()
+            val gA = cartRepo.setActiveGuestDirect("home_a")
+            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
+            cartRepo.seedItem(gA, pizza, quantity = 7)
+
+            val viewModel = createHomeViewModel(foodRepo, cartRepo)
+            val j1 =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.cartBadgeCount.collect {}
+                }
+            runCurrent()
+            assertEquals(7, viewModel.cartBadgeCount.value)
+
+            j1.cancel()
+            runCurrent()
+            advanceTimeBy(15_000L)
+            runCurrent()
+
+            val gB = cartRepo.setActiveGuestDirect("home_b")
+            cartRepo.seedItem(gB, pizza, quantity = 1)
+            runCurrent()
+
+            assertEquals(0, viewModel.cartBadgeCount.first())
+            val emissions = mutableListOf<Int>()
+            val j2 =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.cartBadgeCount.collect { emissions.add(it) }
+                }
+            runCurrent()
+            assertFalse(emissions.contains(7))
+            assertEquals(1, viewModel.cartBadgeCount.value)
+            j2.cancel()
+        }
+
+    @Test
+    fun task412_p301_homeBadge_beforeTimeoutWithoutRunCurrent_neverReplaysOldGuestBadge() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val foodRepo = FakeFoodRepository()
+            val cartRepo = FakeCartRepository()
+            val gA = cartRepo.setActiveGuestDirect("home_301_a")
+            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
+            cartRepo.seedItem(gA, pizza, quantity = 7)
+
+            val sharedObserver =
+                ObserveActiveGuestCartUseCase(
+                    cartRepository = cartRepo,
+                    calculateCartTotalUseCase = CalculateCartTotalUseCase(),
+                    applicationScope = backgroundScope,
+                    stopTimeoutMillis = 5_000L,
+                )
+            val viewModel = HomeViewModel(foodRepo, sharedObserver)
+            val j1 =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.cartBadgeCount.collect {}
+                }
+            runCurrent()
+            assertEquals(7, viewModel.cartBadgeCount.value)
+
+            j1.cancel()
+            advanceTimeBy(1_000L)
+            val gB = cartRepo.setActiveGuestDirect("home_301_b")
+            cartRepo.seedItem(gB, pizza, quantity = 1)
+            // Call first() immediately WITHOUT runCurrent()
+            assertEquals(0, viewModel.cartBadgeCount.first())
+
+            val emissions = mutableListOf<Int>()
+            val j2 =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.cartBadgeCount.collect { emissions.add(it) }
+                }
+            runCurrent()
+            assertFalse(emissions.contains(7))
+            assertEquals(1, viewModel.cartBadgeCount.value)
+            j2.cancel()
         }
 }

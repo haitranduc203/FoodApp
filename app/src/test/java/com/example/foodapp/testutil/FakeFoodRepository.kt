@@ -9,11 +9,21 @@ import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
 import com.example.foodapp.domain.model.UnverifiedReason
 import com.example.foodapp.domain.repository.FoodRepository
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 class FakeFoodRepository : FoodRepository {
+
+    private data class FoodOrderableSignature(
+        val visible: Boolean,
+        val isAvailable: Boolean,
+        val canBeOrdered: Boolean,
+        val priceVnd: Long,
+        val isInvalid: Boolean,
+    )
 
     private val _categoriesState =
         MutableStateFlow<DataStreamState<List<Category>>>(DataStreamState.Loading)
@@ -30,6 +40,22 @@ class FakeFoodRepository : FoodRepository {
 
     private val _menuSyncState = MutableStateFlow<MenuSyncState>(MenuSyncState.Verified(1L))
     override val menuSyncState: StateFlow<MenuSyncState> = _menuSyncState.asStateFlow()
+
+    private val _invalidFoodIds = MutableStateFlow<Set<String>>(emptySet())
+    override val invalidFoodIds: StateFlow<Set<String>> = _invalidFoodIds.asStateFlow()
+
+    private val _isAppInForeground = MutableStateFlow(true)
+    override val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    private val _verificationEpoch = AtomicLong(0L)
+    override val verificationEpoch: Long
+        get() = _verificationEpoch.get()
+
+    private val foodSignatures = ConcurrentHashMap<String, FoodOrderableSignature>()
+    private val foodMutationEpochs = ConcurrentHashMap<String, AtomicLong>()
+
+    override fun foodMutationEpoch(foodId: String): Long =
+        foodMutationEpochs[foodId.trim()]?.get() ?: 0L
 
     private var _lastKnownStoreSettings: StoreSettings? = null
     override val lastKnownStoreSettings: StoreSettings?
@@ -57,15 +83,31 @@ class FakeFoodRepository : FoodRepository {
     var onVerifyFoodForCart: (suspend (String) -> FoodVerificationResult)? = null
 
     fun emitCategories(state: DataStreamState<List<Category>>) {
+        if (state is DataStreamState.Error || state is DataStreamState.Loading) {
+            _verificationEpoch.incrementAndGet()
+        }
         _categoriesState.value = state
+        updateFoodSignatures()
     }
 
     fun emitFoods(state: DataStreamState<List<Food>>) {
+        if (state is DataStreamState.Error || state is DataStreamState.Loading) {
+            _verificationEpoch.incrementAndGet()
+        }
         _foodsState.value = state
+        updateFoodSignatures()
     }
 
     fun emitMenuSyncState(state: MenuSyncState) {
+        if (state !is MenuSyncState.Verified) {
+            _verificationEpoch.incrementAndGet()
+        }
         _menuSyncState.value = state
+    }
+
+    fun emitInvalidFoodIds(ids: Set<String>) {
+        _invalidFoodIds.value = ids
+        updateFoodSignatures()
     }
 
     fun emitStoreSettings(state: DataStreamState<StoreSettings?>) {
@@ -77,11 +119,13 @@ class FakeFoodRepository : FoodRepository {
 
     override fun retryCategories() {
         categoriesRetryCount++
+        _verificationEpoch.incrementAndGet()
         onRetryCategories?.invoke()
     }
 
     override fun retryFoods() {
         foodsRetryCount++
+        _verificationEpoch.incrementAndGet()
         onRetryFoods?.invoke()
     }
 
@@ -92,13 +136,27 @@ class FakeFoodRepository : FoodRepository {
 
     override fun retryMenuSync() {
         menuSyncRetryCount++
+        _verificationEpoch.incrementAndGet()
         onRetryMenuSync?.invoke()
+    }
+
+    override fun onAppBackgrounded() {
+        _isAppInForeground.value = false
+        _verificationEpoch.incrementAndGet()
+    }
+
+    override fun onAppForegrounded() {
+        _isAppInForeground.value = true
+        _verificationEpoch.incrementAndGet()
     }
 
     override suspend fun verifyOrderableFoodForCart(foodId: String): FoodVerificationResult {
         verifyFoodCallCount++
         onVerifyFoodForCart?.let {
             return it(foodId)
+        }
+        if (!_isAppInForeground.value) {
+            return FoodVerificationResult.Unverified(UnverifiedReason.VERIFICATION_FAILED)
         }
         val currentSync = _menuSyncState.value
         if (currentSync !is MenuSyncState.Verified) {
@@ -120,7 +178,42 @@ class FakeFoodRepository : FoodRepository {
             ) ?: return FoodVerificationResult.Unavailable
         if (!food.isAvailable) return FoodVerificationResult.OutOfStock(food)
         if (!food.canBeOrdered) return FoodVerificationResult.Unavailable
-        return FoodVerificationResult.Orderable(food)
+        return FoodVerificationResult.Orderable(
+            food = food,
+            verifiedSyncGeneration = currentSync.syncGeneration,
+            verificationEpoch = verificationEpoch,
+            foodMutationEpoch = foodMutationEpoch(food.id),
+        )
+    }
+
+    private fun updateFoodSignatures() {
+        val categories = (_categoriesState.value as? DataStreamState.Success)?.data ?: return
+        val foods = (_foodsState.value as? DataStreamState.Success)?.data ?: return
+        val invalidIds = _invalidFoodIds.value
+        val validCategoryIds = categories.mapTo(HashSet()) { it.id }
+        val foodsById = foods.associateBy { it.id }
+        val allIds = HashSet<String>(foodsById.keys.size + invalidIds.size + foodSignatures.size)
+        allIds.addAll(foodsById.keys)
+        allIds.addAll(invalidIds)
+        allIds.addAll(foodSignatures.keys)
+        for (foodId in allIds) {
+            val food = foodsById[foodId]
+            val isInvalid = foodId in invalidIds
+            val visible =
+                food != null && !isInvalid && food.isActive && food.categoryId in validCategoryIds
+            val signature =
+                FoodOrderableSignature(
+                    visible = visible,
+                    isAvailable = visible && food.isAvailable,
+                    canBeOrdered = visible && food.canBeOrdered,
+                    priceVnd = if (visible) food.priceVnd else -1L,
+                    isInvalid = isInvalid,
+                )
+            val prev = foodSignatures.put(foodId, signature)
+            if (prev != null && prev != signature) {
+                foodMutationEpochs.computeIfAbsent(foodId) { AtomicLong(0L) }.incrementAndGet()
+            }
+        }
     }
 }
 

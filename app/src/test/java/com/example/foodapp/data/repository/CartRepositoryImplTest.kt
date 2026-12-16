@@ -316,5 +316,155 @@ class CartRepositoryImplTest {
         assertCancels { repo.removeItem(guest, 1L) }
         assertCancels { repo.clearCart(guest) }
         assertCancels { repo.mergeGuestCartToAccount("sess_1", account) }
+        assertCancels { repo.updateItemPriceSnapshot(guest, 1L, 89_000L, food) }
+    }
+
+    @Test
+    fun updateItemPriceSnapshot_andPriceConflictGuards_enforceConditionalInPlaceUpdate() = runTest {
+        val dao = mockk<CartDao>(relaxed = true)
+        val repo = CartRepositoryImpl(dao, passthroughTx, { 9_000L })
+        val guest = CartOwner.Guest("sess_price")
+        val updatedFood = TestMenuFixtures.food(id = "food_001", priceVnd = 95_000L)
+        val existingRow =
+            CartEntity(
+                id = 42L,
+                ownerKey = guest.storageKey,
+                foodId = "food_001",
+                foodName = "Old Name",
+                imagePath = "file:///android_asset/food/old.jpg",
+                unitPriceVnd = 89_000L,
+                quantity = 3,
+                normalizedNote = "Ít cay",
+                createdAt = 1_000L,
+                updatedAt = 2_000L,
+            )
+
+        coEvery { dao.findGuestSession("sess_price") } returns activeSession("sess_price")
+        coEvery { dao.findByIdAndOwner(42L, guest.storageKey) } returns existingRow
+        coEvery { dao.update(any()) } returns 1
+
+        // Conditional mismatch rejects without mutating DAO
+        val conflict = repo.updateItemPriceSnapshot(guest, 42L, 80_000L, updatedFood)
+        assertEquals(CartOperationResult.PriceChangedConflict(42L, 89_000L, 95_000L), conflict)
+        coVerify(exactly = 0) { dao.update(any()) }
+
+        // Conditional match updates in place preserving id, owner, qty, note, createdAt
+        val ok = repo.updateItemPriceSnapshot(guest, 42L, 89_000L, updatedFood)
+        val item = (ok as CartOperationResult.Success).value
+        assertEquals(42L, item.id)
+        assertEquals(guest, item.owner)
+        assertEquals(3, item.quantity)
+        assertEquals("Ít cay", item.note)
+        assertEquals(1_000L, item.createdAt)
+        assertEquals(9_000L, item.updatedAt)
+        assertEquals(95_000L, item.unitPriceVnd)
+        coVerify(exactly = 1) { dao.update(any()) }
+        coVerify(exactly = 0) { dao.deleteByIdAndOwner(any(), any()) }
+        coVerify(exactly = 0) { dao.insert(any()) }
+
+        // addItem with rejectIfExistingPriceDiffers=true blocks silent overwrite
+        coEvery { dao.findByOwnerFoodAndNote(guest.storageKey, "food_001", "Ít cay") } returns
+            existingRow
+        val addConflict =
+            repo.addItem(
+                owner = guest,
+                food = updatedFood,
+                quantity = 1,
+                note = "Ít cay",
+                rejectIfExistingPriceDiffers = true,
+            )
+        assertEquals(CartOperationResult.PriceChangedConflict(42L, 89_000L, 95_000L), addConflict)
+
+        // updateItemNote with rejectIfMergedPriceDiffers=true blocks colliding merge across prices
+        val sourceDifferentPrice =
+            existingRow.copy(id = 43L, unitPriceVnd = 95_000L, normalizedNote = "Khác")
+        coEvery { dao.findByIdAndOwner(43L, guest.storageKey) } returns sourceDifferentPrice
+        val noteConflict =
+            repo.updateItemNote(
+                owner = guest,
+                cartItemId = 43L,
+                newNote = "Ít cay",
+                rejectIfMergedPriceDiffers = true,
+            )
+        assertEquals(CartOperationResult.PriceChangedConflict(42L, 89_000L, 95_000L), noteConflict)
+    }
+
+    @Test
+    fun adjustItemQuantity_enforcesRelativeDeltaGuardsAndPreCommitAbort() = runTest {
+        val dao = mockk<CartDao>(relaxed = true)
+        val repo = CartRepositoryImpl(dao, passthroughTx, { 12_000L })
+        val guest = CartOwner.Guest("sess_adjust")
+        val rowAt98 =
+            CartEntity(
+                id = 51L,
+                ownerKey = guest.storageKey,
+                foodId = "food_001",
+                foodName = "Pizza Margherita",
+                imagePath = "file:///android_asset/food/margherita.jpg",
+                unitPriceVnd = 89_000L,
+                quantity = 98,
+                normalizedNote = "",
+                createdAt = 1_000L,
+                updatedAt = 2_000L,
+            )
+
+        coEvery { dao.findGuestSession("sess_adjust") } returns activeSession("sess_adjust")
+        coEvery { dao.findByIdAndOwner(51L, guest.storageKey) } returns rowAt98
+        coEvery { dao.update(any()) } returns 1
+
+        // 98 + 1 -> 99 succeeds using authoritative Room quantity
+        val incOk =
+            repo.adjustItemQuantity(
+                owner = guest,
+                cartItemId = 51L,
+                delta = 1,
+                expectedFoodId = "food_001",
+                expectedUnitPriceVnd = 89_000L,
+            )
+        assertEquals(99, (incOk as CartOperationResult.Success).value.quantity)
+
+        // 99 + 1 -> rejected with QuantityLimitExceeded
+        coEvery { dao.findByIdAndOwner(51L, guest.storageKey) } returns rowAt98.copy(quantity = 99)
+        val limitHit =
+            repo.adjustItemQuantity(
+                owner = guest,
+                cartItemId = 51L,
+                delta = 1,
+                expectedFoodId = "food_001",
+                expectedUnitPriceVnd = 89_000L,
+            )
+        assertEquals(
+            CartOperationResult.QuantityLimitExceeded(currentQuantity = 99, requestedQuantity = 1),
+            limitHit,
+        )
+
+        // 1 - 1 -> InvalidQuantity(0), never writes 0
+        coEvery { dao.findByIdAndOwner(51L, guest.storageKey) } returns rowAt98.copy(quantity = 1)
+        val decZero = repo.adjustItemQuantity(owner = guest, cartItemId = 51L, delta = -1)
+        assertEquals(CartOperationResult.InvalidQuantity(0), decZero)
+
+        // Price mismatch -> PriceChangedConflict
+        val priceMismatch =
+            repo.adjustItemQuantity(
+                owner = guest,
+                cartItemId = 51L,
+                delta = 1,
+                expectedFoodId = "food_001",
+                expectedUnitPriceVnd = 95_000L,
+            )
+        assertEquals(CartOperationResult.PriceChangedConflict(51L, 89_000L, 95_000L), priceMismatch)
+
+        // Pre-commit guard false -> WriteAborted without DAO mutation
+        val aborted =
+            repo.adjustItemQuantity(
+                owner = guest,
+                cartItemId = 51L,
+                delta = 1,
+                expectedFoodId = "food_001",
+                expectedUnitPriceVnd = 89_000L,
+                isWriteStillValid = { false },
+            )
+        assertEquals(CartOperationResult.WriteAborted, aborted)
+        coVerify(exactly = 1) { dao.update(any()) }
     }
 }

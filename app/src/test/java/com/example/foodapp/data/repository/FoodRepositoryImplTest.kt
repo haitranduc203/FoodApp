@@ -1430,6 +1430,347 @@ class FoodRepositoryImplTest {
             settingsJob.cancel()
         }
 
+    @Test
+    fun task412_p203_verificationContinuityAndZeroLagMenuSyncState_detectDisconnectOosAndPriceBounce() =
+        runTest {
+            val firebaseDatabase = mockk<FirebaseDatabase>()
+            val connectedRef = mockk<DatabaseReference>()
+            val categoryRef = mockk<DatabaseReference>()
+            val foodsRef = mockk<DatabaseReference>()
+            val storeSettingsRef = mockk<DatabaseReference>()
+
+            val connectedListeners = mutableListOf<ValueEventListener>()
+            val categoryListeners = mutableListOf<ValueEventListener>()
+            val foodsListeners = mutableListOf<ValueEventListener>()
+
+            every { firebaseDatabase.getReference(".info/connected") } returns connectedRef
+            every { firebaseDatabase.getReference("Category") } returns categoryRef
+            every { firebaseDatabase.getReference("Foods") } returns foodsRef
+            every { firebaseDatabase.getReference("StoreSettings") } returns storeSettingsRef
+
+            every { connectedRef.addValueEventListener(capture(connectedListeners)) } answers
+                {
+                    connectedListeners.last()
+                }
+            every { connectedRef.removeEventListener(any<ValueEventListener>()) } just runs
+            every { categoryRef.addValueEventListener(capture(categoryListeners)) } answers
+                {
+                    categoryListeners.last()
+                }
+            every { categoryRef.removeEventListener(any<ValueEventListener>()) } just runs
+            every { foodsRef.addValueEventListener(capture(foodsListeners)) } answers
+                {
+                    foodsListeners.last()
+                }
+            every { foodsRef.removeEventListener(any<ValueEventListener>()) } just runs
+            every { storeSettingsRef.addValueEventListener(any<ValueEventListener>()) } answers
+                {
+                    firstArg()
+                }
+            every { storeSettingsRef.removeEventListener(any<ValueEventListener>()) } just runs
+
+            val repository =
+                FoodRepositoryImpl(
+                    firebaseDatabase = firebaseDatabase,
+                    applicationScope = backgroundScope,
+                    stopTimeoutMillis = 5_000L,
+                    initialConnectTimeoutMillis = 10_000L,
+                    connectionController =
+                        object : FirebaseConnectionController {
+                            override fun reconnect(
+                                firebaseDatabase: FirebaseDatabase,
+                                reason: String,
+                            ) {}
+                        },
+                    observeConnectionStatus = true,
+                )
+
+            val syncJob =
+                launch(UnconfinedTestDispatcher(testScheduler)) {
+                    repository.menuSyncState.collect {}
+                }
+            val catJob =
+                launch(UnconfinedTestDispatcher(testScheduler)) {
+                    repository.categoriesState.collect {}
+                }
+            val foodJob =
+                launch(UnconfinedTestDispatcher(testScheduler)) { repository.foodsState.collect {} }
+            runCurrent()
+
+            val catSnap = mockCollectionSnapshot(listOf("cat_001" to sampleRawCategoryMap()))
+            val twoFoods89k =
+                mockCollectionSnapshot(
+                    listOf(
+                        "food_001" to sampleRawFoodMap(id = "food_001", priceVnd = 89_000L),
+                        "food_002" to sampleRawFoodMap(id = "food_002", priceVnd = 75_000L),
+                    )
+                )
+            connectedListeners.last().onDataChange(mockConnectedSnapshot(true))
+            categoryListeners.last().onDataChange(catSnap)
+            foodsListeners.last().onDataChange(twoFoods89k)
+            runCurrent()
+
+            // Verify food_001 -> public menuSyncState has ZERO lag behind verifiedSyncGeneration
+            val verify1Deferred = async { repository.verifyOrderableFoodForCart("food_001") }
+            runCurrent()
+            categoryListeners.last().onDataChange(catSnap)
+            foodsListeners.last().onDataChange(twoFoods89k)
+            runCurrent()
+            val v1 = verify1Deferred.await() as FoodVerificationResult.Orderable
+            assertEquals(
+                MenuSyncState.Verified(v1.verifiedSyncGeneration!!),
+                repository.menuSyncState.value,
+            )
+            assertTrue(
+                repository.isVerificationContinuityIntact(
+                    foodId = "food_001",
+                    verifiedEpoch = v1.verificationEpoch,
+                    verifiedFoodMutationEpoch = v1.foodMutationEpoch,
+                )
+            )
+            assertTrue(
+                repository.validateLiveFoodForCartWrite(
+                    "food_001",
+                    89_000L,
+                    v1.verifiedSyncGeneration,
+                ) is com.example.foodapp.domain.model.LiveFoodWriteValidity.Valid
+            )
+
+            // Unrelated food_002 price change does NOT invalidate food_001 verification continuity!
+            foodsListeners
+                .last()
+                .onDataChange(
+                    mockCollectionSnapshot(
+                        listOf(
+                            "food_001" to sampleRawFoodMap(id = "food_001", priceVnd = 89_000L),
+                            "food_002" to sampleRawFoodMap(id = "food_002", priceVnd = 82_000L),
+                        )
+                    )
+                )
+            runCurrent()
+            assertTrue(
+                repository.isVerificationContinuityIntact(
+                    foodId = "food_001",
+                    verifiedEpoch = v1.verificationEpoch,
+                    verifiedFoodMutationEpoch = v1.foodMutationEpoch,
+                )
+            )
+
+            // food_001 goes OOS then returns Available -> foodMutationEpoch invalidates v1
+            // permanently!
+            foodsListeners
+                .last()
+                .onDataChange(
+                    mockCollectionSnapshot(
+                        listOf(
+                            "food_001" to
+                                sampleRawFoodMap(
+                                    id = "food_001",
+                                    priceVnd = 89_000L,
+                                    isAvailable = false,
+                                )
+                        )
+                    )
+                )
+            foodsListeners.last().onDataChange(twoFoods89k)
+            runCurrent()
+            assertFalse(
+                repository.isVerificationContinuityIntact(
+                    foodId = "food_001",
+                    verifiedEpoch = v1.verificationEpoch,
+                    verifiedFoodMutationEpoch = v1.foodMutationEpoch,
+                )
+            )
+
+            // Fresh verification v2 after recovery -> then background + disconnect + foreground +
+            // reconnect
+            val verify2Deferred = async { repository.verifyOrderableFoodForCart("food_001") }
+            runCurrent()
+            categoryListeners.last().onDataChange(catSnap)
+            foodsListeners.last().onDataChange(twoFoods89k)
+            runCurrent()
+            val v2 = verify2Deferred.await() as FoodVerificationResult.Orderable
+            assertTrue(
+                repository.isVerificationContinuityIntact(
+                    foodId = "food_001",
+                    verifiedEpoch = v2.verificationEpoch,
+                    verifiedFoodMutationEpoch = v2.foodMutationEpoch,
+                )
+            )
+
+            repository.onAppBackgrounded()
+            connectedListeners.last().onDataChange(mockConnectedSnapshot(false))
+            runCurrent()
+            repository.onAppForegrounded()
+            connectedListeners.last().onDataChange(mockConnectedSnapshot(true))
+            runCurrent()
+            categoryListeners.last().onDataChange(catSnap)
+            foodsListeners.last().onDataChange(twoFoods89k)
+            runCurrent()
+            assertTrue(repository.menuSyncState.value is MenuSyncState.Verified)
+            assertFalse(
+                repository.isVerificationContinuityIntact(
+                    foodId = "food_001",
+                    verifiedEpoch = v2.verificationEpoch,
+                    verifiedFoodMutationEpoch = v2.foodMutationEpoch,
+                )
+            )
+
+            syncJob.cancel()
+            catJob.cancel()
+            foodJob.cancel()
+        }
+
+    @Test
+    fun task413_p202_verifyOrderableFoodForCart_invalidatedWhileQueuedOnMutex_abortsWithoutStartingNewResync_whileDistinctValidRequestsSucceed() =
+        runTest {
+            val firebaseDatabase = mockk<FirebaseDatabase>()
+            val connectedRef = mockk<DatabaseReference>()
+            val categoryRef = mockk<DatabaseReference>()
+            val foodsRef = mockk<DatabaseReference>()
+            val storeSettingsRef = mockk<DatabaseReference>()
+
+            val connectedListeners = mutableListOf<ValueEventListener>()
+            val categoryListeners = mutableListOf<ValueEventListener>()
+            val foodsListeners = mutableListOf<ValueEventListener>()
+
+            every { firebaseDatabase.getReference(".info/connected") } returns connectedRef
+            every { firebaseDatabase.getReference("Category") } returns categoryRef
+            every { firebaseDatabase.getReference("Foods") } returns foodsRef
+            every { firebaseDatabase.getReference("StoreSettings") } returns storeSettingsRef
+            every { connectedRef.addValueEventListener(capture(connectedListeners)) } answers
+                {
+                    connectedListeners.last()
+                }
+            every { connectedRef.removeEventListener(any<ValueEventListener>()) } just runs
+            every { categoryRef.addValueEventListener(capture(categoryListeners)) } answers
+                {
+                    categoryListeners.last()
+                }
+            every { categoryRef.removeEventListener(any<ValueEventListener>()) } just runs
+            every { foodsRef.addValueEventListener(capture(foodsListeners)) } answers
+                {
+                    foodsListeners.last()
+                }
+            every { foodsRef.removeEventListener(any<ValueEventListener>()) } just runs
+            every { storeSettingsRef.addValueEventListener(any<ValueEventListener>()) } answers
+                {
+                    firstArg()
+                }
+            every { storeSettingsRef.removeEventListener(any<ValueEventListener>()) } just runs
+
+            val repository =
+                FoodRepositoryImpl(
+                    firebaseDatabase = firebaseDatabase,
+                    applicationScope = backgroundScope,
+                    stopTimeoutMillis = 5_000L,
+                    initialConnectTimeoutMillis = 10_000L,
+                    connectionController =
+                        object : FirebaseConnectionController {
+                            override fun reconnect(
+                                firebaseDatabase: FirebaseDatabase,
+                                reason: String,
+                            ) {}
+                        },
+                    observeConnectionStatus = true,
+                )
+
+            val syncJob =
+                launch(UnconfinedTestDispatcher(testScheduler)) {
+                    repository.menuSyncState.collect {}
+                }
+            val catJob =
+                launch(UnconfinedTestDispatcher(testScheduler)) {
+                    repository.categoriesState.collect {}
+                }
+            val foodJob =
+                launch(UnconfinedTestDispatcher(testScheduler)) { repository.foodsState.collect {} }
+            runCurrent()
+
+            val catSnap = mockCollectionSnapshot(listOf("cat_001" to sampleRawCategoryMap()))
+            val twoFoods =
+                mockCollectionSnapshot(
+                    listOf(
+                        "food_001" to sampleRawFoodMap(id = "food_001", priceVnd = 89_000L),
+                        "food_002" to sampleRawFoodMap(id = "food_002", priceVnd = 75_000L),
+                    )
+                )
+            connectedListeners.last().onDataChange(mockConnectedSnapshot(true))
+            categoryListeners.last().onDataChange(catSnap)
+            foodsListeners.last().onDataChange(twoFoods)
+            runCurrent()
+
+            // 1. Request A holds verifyMutex; Request B queues on verifyMutex while foreground/
+            //    connected -> background + disconnect + foreground + reconnect happens before A
+            //    releases mutex -> Request B MUST return Unverified immediately without starting a
+            //    new resync!
+            val reqA = async { repository.verifyOrderableFoodForCart("food_001") }
+            runCurrent()
+            val reqB = async { repository.verifyOrderableFoodForCart("food_002") }
+            runCurrent()
+
+            val epochBeforeBounce = repository.verificationEpoch
+            repository.onAppBackgrounded()
+            connectedListeners.last().onDataChange(mockConnectedSnapshot(false))
+            runCurrent()
+            repository.onAppForegrounded()
+            connectedListeners.last().onDataChange(mockConnectedSnapshot(true))
+            runCurrent()
+            categoryListeners.last().onDataChange(catSnap)
+            foodsListeners.last().onDataChange(twoFoods)
+            runCurrent()
+
+            assertTrue(repository.verificationEpoch > epochBeforeBounce)
+            val resA = reqA.await()
+            val resB = reqB.await()
+            assertTrue(
+                "reqA should be Unverified after bounce, got $resA",
+                resA is FoodVerificationResult.Unverified,
+            )
+            assertTrue(
+                "reqB queued on mutex should be Unverified after bounce, got $resB",
+                resB is FoodVerificationResult.Unverified,
+            )
+
+            // 2. Two valid concurrent requests for TWO DISTINCT foods with NO disconnect/bounce
+            //    BOTH succeed through verifyMutex!
+            val valid1 = async { repository.verifyOrderableFoodForCart("food_001") }
+            runCurrent()
+            val valid2 = async { repository.verifyOrderableFoodForCart("food_002") }
+            runCurrent()
+            // Complete verify #1
+            categoryListeners.last().onDataChange(catSnap)
+            foodsListeners.last().onDataChange(twoFoods)
+            runCurrent()
+            // Complete verify #2
+            categoryListeners.last().onDataChange(catSnap)
+            foodsListeners.last().onDataChange(twoFoods)
+            runCurrent()
+
+            val out1 = valid1.await() as FoodVerificationResult.Orderable
+            val out2 = valid2.await() as FoodVerificationResult.Orderable
+            assertEquals("food_001", out1.food.id)
+            assertEquals("food_002", out2.food.id)
+            assertTrue(
+                repository.isVerificationContinuityIntact(
+                    foodId = "food_001",
+                    verifiedEpoch = out1.verificationEpoch,
+                    verifiedFoodMutationEpoch = out1.foodMutationEpoch,
+                )
+            )
+            assertTrue(
+                repository.isVerificationContinuityIntact(
+                    foodId = "food_002",
+                    verifiedEpoch = out2.verificationEpoch,
+                    verifiedFoodMutationEpoch = out2.foodMutationEpoch,
+                )
+            )
+
+            syncJob.cancel()
+            catJob.cancel()
+            foodJob.cancel()
+        }
+
     private fun mockConnectedSnapshot(connected: Boolean): DataSnapshot =
         mockk<DataSnapshot>().also { snapshot ->
             every { snapshot.exists() } returns true
