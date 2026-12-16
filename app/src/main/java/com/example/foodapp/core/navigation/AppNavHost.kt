@@ -8,6 +8,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.foodapp.feature.cart.CartRoute
 import com.example.foodapp.feature.fooddetail.FoodDetailRoute
 import com.example.foodapp.feature.home.HomeRoute
 import com.example.foodapp.feature.itemlist.ItemListRoute
@@ -26,6 +27,7 @@ fun AppNavHost(
             HomeRoute(
                 onOpenItems = { id, title -> navController.navigate(Screen.Items.path(id, title)) },
                 onOpenDetail = { foodId -> navController.navigate(Screen.Detail.path(foodId)) },
+                onOpenCart = { navController.navigateToCartSingleTop() },
             )
         }
         composable(
@@ -50,11 +52,28 @@ fun AppNavHost(
         ) {
             FoodDetailRoute(
                 onBackClick = { navController.navigateUp() },
-                onAddToCartClick = {},
                 onOpenDetail = { nextFoodId ->
                     navController.navigate(Screen.Detail.path(nextFoodId))
+                },
+                onOpenCart = { navController.navigateToCartSingleTop() },
+            )
+        }
+        composable(route = Screen.Cart.route) {
+            CartRoute(
+                onBackClick = { navController.navigateUp() },
+                onBackToMenu = {
+                    val poppedToHome =
+                        navController.popBackStack(route = Screen.Home.route, inclusive = false)
+                    if (!poppedToHome) {
+                        navController.navigateUp()
+                    }
                 },
             )
         }
     }
+}
+
+internal fun NavHostController.navigateToCartSingleTop() {
+    if (currentDestination?.route == Screen.Cart.route) return
+    navigate(Screen.Cart.route) { launchSingleTop = true }
 }

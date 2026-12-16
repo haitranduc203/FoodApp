@@ -18,6 +18,8 @@ sealed class Screen(val route: String) {
 
         fun path(foodId: String): String = "detail/${encodeNavArg(foodId)}"
     }
+
+    data object Cart : Screen("cart")
 }
 
 private fun encodeNavArg(value: String): String =

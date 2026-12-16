@@ -12,6 +12,8 @@ import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.MenuFilters
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.repository.FoodRepository
+import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
+import com.example.foodapp.domain.usecase.stateInResettingOnStop
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
@@ -21,7 +23,22 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 @HiltViewModel
-class HomeViewModel @Inject constructor(private val foodRepository: FoodRepository) : ViewModel() {
+class HomeViewModel
+@Inject
+constructor(
+    private val foodRepository: FoodRepository,
+    observeActiveGuestCartUseCase: ObserveActiveGuestCartUseCase,
+) : ViewModel() {
+
+    val cartBadgeCount: StateFlow<Int> =
+        observeActiveGuestCartUseCase
+            .observeCartStateVerifiedOnStart()
+            .map { it.badgeQuantity }
+            .stateInResettingOnStop(
+                scope = viewModelScope,
+                stopTimeoutMillis = STOP_TIMEOUT_MILLIS,
+                initialValue = 0,
+            )
 
     val storeSettingsState: StateFlow<StoreSettingsUiState> =
         foodRepository.storeSettingsState

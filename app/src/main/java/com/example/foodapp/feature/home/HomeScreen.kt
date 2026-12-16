@@ -42,12 +42,14 @@ import com.example.foodapp.domain.model.StoreSettings
 fun HomeRoute(
     onOpenItems: (id: String, title: String) -> Unit,
     onOpenDetail: (foodId: String) -> Unit,
+    onOpenCart: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val storeSettingsState by viewModel.storeSettingsState.collectAsStateWithLifecycle()
     val menuSyncState by viewModel.menuSyncState.collectAsStateWithLifecycle()
     val categoriesState by viewModel.categoriesState.collectAsStateWithLifecycle()
     val featuredFoodsState by viewModel.featuredFoodsState.collectAsStateWithLifecycle()
+    val cartBadgeCount by viewModel.cartBadgeCount.collectAsStateWithLifecycle()
 
     HomeScreen(
         storeSettingsState = storeSettingsState,
@@ -55,6 +57,8 @@ fun HomeRoute(
         featuredFoodsState = featuredFoodsState,
         onOpenItems = onOpenItems,
         onOpenDetail = onOpenDetail,
+        onOpenCart = onOpenCart,
+        cartBadgeCount = cartBadgeCount,
         onRetryCategories = viewModel::retryCategories,
         onRetryFeaturedFoods = viewModel::retryFeaturedFoods,
         onRetryStoreSettings = viewModel::retryStoreSettings,
@@ -73,11 +77,16 @@ fun HomeScreen(
     onRetryCategories: () -> Unit,
     onRetryFeaturedFoods: () -> Unit,
     onRetryStoreSettings: () -> Unit,
+    onOpenCart: () -> Unit = {},
+    cartBadgeCount: Int = 0,
     menuSyncState: MenuSyncState = MenuSyncState.Verified(0L),
     onRetryMenuSync: () -> Unit = {},
 ) {
     val scaffoldState = rememberScaffoldState()
-    Scaffold(bottomBar = { MyBottomBar() }, scaffoldState = scaffoldState) { paddingValues ->
+    Scaffold(
+        bottomBar = { MyBottomBar(cartBadgeCount = cartBadgeCount, onOpenCart = onOpenCart) },
+        scaffoldState = scaffoldState,
+    ) { paddingValues ->
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             modifier =
