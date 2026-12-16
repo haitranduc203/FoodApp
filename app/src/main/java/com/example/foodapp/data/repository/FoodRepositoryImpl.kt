@@ -10,6 +10,7 @@ import com.example.foodapp.domain.model.Category
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.FoodVerificationResult
+import com.example.foodapp.domain.model.LiveFoodWriteValidity
 import com.example.foodapp.domain.model.MenuFilters
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
@@ -19,6 +20,7 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -36,10 +38,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -111,12 +115,33 @@ internal constructor(
         val preserveLastSuccessOnReload: Boolean,
     )
 
+    private data class FoodOrderableSignature(
+        val visible: Boolean,
+        val isAvailable: Boolean,
+        val canBeOrdered: Boolean,
+        val priceVnd: Long,
+        val isInvalid: Boolean,
+    )
+
     private val syncGenerationCounter = AtomicLong(1L)
+    private val lastVerifiedSyncGeneration = AtomicLong(0L)
+    private val activeSyncIsCartVerifyOnly = AtomicBoolean(false)
+    private val verificationEpochCounter = AtomicLong(0L)
+    private val foodSignatures = ConcurrentHashMap<String, FoodOrderableSignature>()
+    private val foodMutationEpochs = ConcurrentHashMap<String, AtomicLong>()
     private val completedCategoriesGen = AtomicLong(0L)
     private val completedFoodsGen = AtomicLong(0L)
     private val rtdbConnected = AtomicBoolean(!observeConnectionStatus)
     private val hasEverConnected = AtomicBoolean(false)
-    private val isAppInForeground = AtomicBoolean(true)
+    private val isAppInForegroundFlag = AtomicBoolean(true)
+    private val _isAppInForeground = MutableStateFlow(true)
+    override val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+    override val verificationEpoch: Long
+        get() = verificationEpochCounter.get()
+
+    override fun foodMutationEpoch(foodId: String): Long =
+        foodMutationEpochs[foodId.trim()]?.get() ?: 0L
+
     private val lastReconnectMillis = AtomicLong(Long.MIN_VALUE)
     private val activeSyncWatchdog = AtomicReference<Job?>(null)
     private val verifyMutex = Mutex()
@@ -136,6 +161,9 @@ internal constructor(
         )
     private val storeSettingsRetryTrigger = MutableStateFlow(0L)
     private val _menuSyncState = MutableStateFlow<MenuSyncState>(MenuSyncState.Syncing)
+    private val _invalidFoodIds = MutableStateFlow<Set<String>>(emptySet())
+
+    override val invalidFoodIds: StateFlow<Set<String>> = _invalidFoodIds
 
     private val connectionObserverFlow: Flow<Boolean> =
         if (!observeConnectionStatus) {
@@ -166,13 +194,37 @@ internal constructor(
             }
         }
 
-    override val menuSyncState: StateFlow<MenuSyncState> =
-        combine(_menuSyncState, connectionObserverFlow) { syncState, _ -> syncState }
-            .stateIn(
-                scope = applicationScope,
-                started = SharingStarted.WhileSubscribed(stopTimeoutMillis),
-                initialValue = _menuSyncState.value,
-            )
+    override val menuSyncState: StateFlow<MenuSyncState> = _menuSyncState.asStateFlow()
+
+    init {
+        if (observeConnectionStatus) {
+            applicationScope.launch {
+                var connectionJob: Job? = null
+                var stopJob: Job? = null
+                _menuSyncState.subscriptionCount
+                    .map { it > 0 }
+                    .distinctUntilChanged()
+                    .collect { hasSubscribers ->
+                        if (hasSubscribers) {
+                            stopJob?.cancel()
+                            stopJob = null
+                            if (connectionJob == null || connectionJob?.isActive != true) {
+                                connectionJob = launch { connectionObserverFlow.collect {} }
+                            }
+                        } else {
+                            stopJob?.cancel()
+                            stopJob = launch {
+                                if (stopTimeoutMillis > 0L) {
+                                    delay(stopTimeoutMillis)
+                                }
+                                connectionJob?.cancel()
+                                connectionJob = null
+                            }
+                        }
+                    }
+            }
+        }
+    }
 
     override val lastKnownStoreSettings: StoreSettings?
         get() = lastKnownStoreSettingsRef.get()
@@ -243,6 +295,7 @@ internal constructor(
             )
 
     override fun retryCategories() {
+        verificationEpochCounter.incrementAndGet()
         startBoundedMenuResync(
             reason = "retry_categories",
             triggerReconnectIfDisconnected = true,
@@ -253,6 +306,7 @@ internal constructor(
     }
 
     override fun retryFoods() {
+        verificationEpochCounter.incrementAndGet()
         startBoundedMenuResync(
             reason = "retry_foods",
             triggerReconnectIfDisconnected = true,
@@ -270,6 +324,7 @@ internal constructor(
     }
 
     override fun retryMenuSync() {
+        verificationEpochCounter.incrementAndGet()
         startBoundedMenuResync(
             reason = "manual_retry_menu_sync",
             triggerReconnectIfDisconnected = true,
@@ -280,12 +335,18 @@ internal constructor(
     }
 
     override fun onAppBackgrounded() {
-        isAppInForeground.set(false)
+        isAppInForegroundFlag.set(false)
+        _isAppInForeground.value = false
+        activeSyncIsCartVerifyOnly.set(false)
+        verificationEpochCounter.incrementAndGet()
         cancelActiveSyncWatchdog()
     }
 
     override fun onAppForegrounded() {
-        isAppInForeground.set(true)
+        isAppInForegroundFlag.set(true)
+        _isAppInForeground.value = true
+        activeSyncIsCartVerifyOnly.set(false)
+        verificationEpochCounter.incrementAndGet()
         LOGGER.log(
             Level.INFO,
             "App returned to foreground (rtdbConnected=${rtdbConnected.get()}); starting fresh menu verification",
@@ -307,15 +368,73 @@ internal constructor(
         }
     }
 
-    override suspend fun verifyOrderableFoodForCart(foodId: String): FoodVerificationResult =
-        verifyMutex.withLock {
-            val cleanFoodId = foodId.trim()
-            if (cleanFoodId.isBlank()) {
-                return@withLock FoodVerificationResult.Unavailable
+    override fun validateLiveFoodForCartWrite(
+        foodId: String,
+        expectedPriceVnd: Long,
+        verifiedSyncGeneration: Long?,
+    ): LiveFoodWriteValidity {
+        if (!isAppInForegroundFlag.get()) return LiveFoodWriteValidity.Unverified
+        if (observeConnectionStatus && !rtdbConnected.get()) {
+            return LiveFoodWriteValidity.Unverified
+        }
+        val currentSync = _menuSyncState.value
+        val lastVerifiedGen = lastVerifiedSyncGeneration.get()
+        val syncValid =
+            when (currentSync) {
+                is MenuSyncState.Verified ->
+                    verifiedSyncGeneration == null ||
+                        currentSync.syncGeneration >= verifiedSyncGeneration
+                is MenuSyncState.Syncing ->
+                    verifiedSyncGeneration != null &&
+                        lastVerifiedGen >= verifiedSyncGeneration &&
+                        activeSyncIsCartVerifyOnly.get()
+                is MenuSyncState.Unverified -> false
             }
+        if (!syncValid) return LiveFoodWriteValidity.Unverified
+        val cleanFoodId = foodId.trim()
+        if (cleanFoodId.isBlank()) return LiveFoodWriteValidity.Unavailable
+        if (cleanFoodId in _invalidFoodIds.value) return LiveFoodWriteValidity.Unavailable
+        val categories = lastValidCategories.get() ?: return LiveFoodWriteValidity.Unverified
+        val foods = lastValidFoods.get() ?: return LiveFoodWriteValidity.Unverified
+        val liveFood =
+            MenuFilters.findVisibleFoodById(
+                foods = foods,
+                categories = categories,
+                foodId = cleanFoodId,
+            ) ?: return LiveFoodWriteValidity.Unavailable
+        if (!liveFood.isAvailable) return LiveFoodWriteValidity.OutOfStock(liveFood)
+        if (!liveFood.canBeOrdered) return LiveFoodWriteValidity.Unavailable
+        if (liveFood.priceVnd != expectedPriceVnd) {
+            return LiveFoodWriteValidity.PriceChanged(liveFood)
+        }
+        return LiveFoodWriteValidity.Valid(liveFood)
+    }
+
+    override suspend fun verifyOrderableFoodForCart(foodId: String): FoodVerificationResult {
+        val cleanFoodId = foodId.trim()
+        if (cleanFoodId.isBlank()) {
+            return FoodVerificationResult.Unavailable
+        }
+        if (observeConnectionStatus && !rtdbConnected.get()) {
+            markMenuUnverified(UnverifiedReason.DISCONNECTED)
+            return FoodVerificationResult.Unverified(UnverifiedReason.DISCONNECTED)
+        }
+        if (!isAppInForegroundFlag.get()) {
+            return FoodVerificationResult.Unverified(UnverifiedReason.VERIFICATION_FAILED)
+        }
+        // Capture verification epoch BEFORE queuing on verifyMutex so any background/disconnect/
+        // recovery cycle occurring while waiting for the lock permanently invalidates this request.
+        val epochAtRequest = verificationEpochCounter.get()
+
+        return verifyMutex.withLock {
             if (observeConnectionStatus && !rtdbConnected.get()) {
-                _menuSyncState.value = MenuSyncState.Unverified(UnverifiedReason.DISCONNECTED)
+                markMenuUnverified(UnverifiedReason.DISCONNECTED)
                 return@withLock FoodVerificationResult.Unverified(UnverifiedReason.DISCONNECTED)
+            }
+            if (!isAppInForegroundFlag.get() || verificationEpochCounter.get() != epochAtRequest) {
+                return@withLock FoodVerificationResult.Unverified(
+                    UnverifiedReason.VERIFICATION_FAILED
+                )
             }
 
             coroutineScope {
@@ -330,6 +449,7 @@ internal constructor(
                             allowHalfOpenReconnect = false,
                             forceReloadCategories = false,
                             forceReloadFoods = false,
+                            isCartVerifyOnly = true,
                         )
 
                     val terminalState =
@@ -355,7 +475,7 @@ internal constructor(
                             }
                         if (syncGenerationCounter.get() == verifyGen) {
                             cancelActiveSyncWatchdog()
-                            _menuSyncState.value = MenuSyncState.Unverified(reason)
+                            markMenuUnverified(reason)
                         }
                         return@coroutineScope FoodVerificationResult.Unverified(reason)
                     }
@@ -384,7 +504,21 @@ internal constructor(
                     if (!freshFood.canBeOrdered) {
                         return@coroutineScope FoodVerificationResult.Unavailable
                     }
-                    FoodVerificationResult.Orderable(freshFood)
+                    if (
+                        !isAppInForegroundFlag.get() ||
+                            (observeConnectionStatus && !rtdbConnected.get()) ||
+                            verificationEpochCounter.get() != epochAtRequest
+                    ) {
+                        return@coroutineScope FoodVerificationResult.Unverified(
+                            UnverifiedReason.VERIFICATION_FAILED
+                        )
+                    }
+                    FoodVerificationResult.Orderable(
+                        food = freshFood,
+                        verifiedSyncGeneration = terminalState.syncGeneration,
+                        verificationEpoch = epochAtRequest,
+                        foodMutationEpoch = foodMutationEpoch(cleanFoodId),
+                    )
                 } finally {
                     syncKeeper.cancel()
                     categoriesKeeper.cancel()
@@ -392,6 +526,7 @@ internal constructor(
                 }
             }
         }
+    }
 
     private fun handleConnectionStateChanged(connected: Boolean) {
         val previouslyConnected = rtdbConnected.getAndSet(connected)
@@ -436,13 +571,14 @@ internal constructor(
             }
         } else {
             if (previouslyConnected || hasEverConnected.get()) {
+                val inForegroundAtDrop = isAppInForegroundFlag.get()
                 LOGGER.log(
                     Level.WARNING,
-                    "RTDB .info/connected dropped to false (inForeground=${isAppInForeground.get()})",
+                    "RTDB .info/connected dropped to false (inForeground=$inForegroundAtDrop)",
                 )
                 cancelActiveSyncWatchdog()
-                _menuSyncState.value = MenuSyncState.Unverified(UnverifiedReason.DISCONNECTED)
-                if (previouslyConnected && isAppInForeground.get()) {
+                markMenuUnverified(UnverifiedReason.DISCONNECTED)
+                if (previouslyConnected && inForegroundAtDrop) {
                     startBoundedMenuResync(
                         reason = "foreground_connection_drop",
                         triggerReconnectIfDisconnected = true,
@@ -461,10 +597,17 @@ internal constructor(
         allowHalfOpenReconnect: Boolean,
         forceReloadCategories: Boolean,
         forceReloadFoods: Boolean,
+        isCartVerifyOnly: Boolean = false,
     ): Long {
         val nextGen = syncGenerationCounter.incrementAndGet()
         completedCategoriesGen.set(0L)
         completedFoodsGen.set(0L)
+        activeSyncIsCartVerifyOnly.set(
+            isCartVerifyOnly &&
+                isAppInForegroundFlag.get() &&
+                (!observeConnectionStatus || rtdbConnected.get()) &&
+                lastVerifiedSyncGeneration.get() > 0L
+        )
         _menuSyncState.value = MenuSyncState.Syncing
 
         val reconnectedAtStart =
@@ -482,23 +625,35 @@ internal constructor(
             "Menu resync gen=$nextGen reason=$reason preserveCategories=$preserveCategories preserveFoods=$preserveFoods",
         )
 
-        categoriesRequest.update {
-            StreamRequest(
-                sequence = it.sequence + 1L,
-                syncGeneration = nextGen,
-                preserveLastSuccessOnReload = preserveCategories,
-            )
+        categoriesRequest.update { current ->
+            if (nextGen < current.syncGeneration) {
+                current
+            } else {
+                StreamRequest(
+                    sequence = current.sequence + 1L,
+                    syncGeneration = nextGen,
+                    preserveLastSuccessOnReload = preserveCategories,
+                )
+            }
         }
-        foodsRequest.update {
-            StreamRequest(
-                sequence = it.sequence + 1L,
-                syncGeneration = nextGen,
-                preserveLastSuccessOnReload = preserveFoods,
-            )
+        foodsRequest.update { current ->
+            if (nextGen < current.syncGeneration) {
+                current
+            } else {
+                StreamRequest(
+                    sequence = current.sequence + 1L,
+                    syncGeneration = nextGen,
+                    preserveLastSuccessOnReload = preserveFoods,
+                )
+            }
         }
 
         val totalTimeoutMs = initialConnectTimeoutMillis
-        if (totalTimeoutMs != null && observeConnectionStatus) {
+        if (
+            totalTimeoutMs != null &&
+                observeConnectionStatus &&
+                syncGenerationCounter.get() == nextGen
+        ) {
             val watchdog =
                 applicationScope.launch {
                     val halfOpenMs =
@@ -550,7 +705,7 @@ internal constructor(
                         Level.WARNING,
                         "Menu sync gen=$nextGen ($reason) timed out after ${totalTimeoutMs}ms -> Unverified($timeoutReason)",
                     )
-                    _menuSyncState.value = MenuSyncState.Unverified(timeoutReason)
+                    markMenuUnverified(timeoutReason)
                 }
             activeSyncWatchdog.getAndSet(watchdog)?.cancel()
         } else {
@@ -594,7 +749,7 @@ internal constructor(
                     } else {
                         UnverifiedReason.VERIFICATION_FAILED
                     }
-                _menuSyncState.value = MenuSyncState.Unverified(reason)
+                markMenuUnverified(reason)
             }
             is DataStreamState.Loading -> Unit
         }
@@ -616,10 +771,16 @@ internal constructor(
                     } else {
                         UnverifiedReason.VERIFICATION_FAILED
                     }
-                _menuSyncState.value = MenuSyncState.Unverified(reason)
+                markMenuUnverified(reason)
             }
             is DataStreamState.Loading -> Unit
         }
+    }
+
+    private fun markMenuUnverified(reason: UnverifiedReason) {
+        activeSyncIsCartVerifyOnly.set(false)
+        verificationEpochCounter.incrementAndGet()
+        _menuSyncState.value = MenuSyncState.Unverified(reason)
     }
 
     private fun isGenerationVerified(generation: Long): Boolean {
@@ -635,11 +796,44 @@ internal constructor(
         val currentGen = syncGenerationCounter.get()
         if (isGenerationVerified(currentGen)) {
             cancelActiveSyncWatchdog()
+            activeSyncIsCartVerifyOnly.set(false)
+            lastVerifiedSyncGeneration.set(currentGen)
             val prev = _menuSyncState.value
             if (prev !is MenuSyncState.Verified || prev.syncGeneration != currentGen) {
                 LOGGER.log(Level.INFO, "Menu sync verified gen=$currentGen")
             }
             _menuSyncState.value = MenuSyncState.Verified(currentGen)
+        }
+    }
+
+    private fun updateFoodOrderableSignatures() {
+        val categories = lastValidCategories.get() ?: return
+        val foods = lastValidFoods.get() ?: return
+        val invalidIds = _invalidFoodIds.value
+        val validCategoryIds = categories.mapTo(HashSet()) { it.id }
+        val foodsById = foods.associateBy { it.id }
+        val allTrackedIds =
+            HashSet<String>(foodsById.keys.size + invalidIds.size + foodSignatures.size)
+        allTrackedIds.addAll(foodsById.keys)
+        allTrackedIds.addAll(invalidIds)
+        allTrackedIds.addAll(foodSignatures.keys)
+        for (foodId in allTrackedIds) {
+            val food = foodsById[foodId]
+            val isInvalid = foodId in invalidIds
+            val visible =
+                food != null && !isInvalid && food.isActive && food.categoryId in validCategoryIds
+            val signature =
+                FoodOrderableSignature(
+                    visible = visible,
+                    isAvailable = visible && food.isAvailable,
+                    canBeOrdered = visible && food.canBeOrdered,
+                    priceVnd = if (visible) food.priceVnd else -1L,
+                    isInvalid = isInvalid,
+                )
+            val previous = foodSignatures.put(foodId, signature)
+            if (previous != null && previous != signature) {
+                foodMutationEpochs.computeIfAbsent(foodId) { AtomicLong(0L) }.incrementAndGet()
+            }
         }
     }
 
@@ -709,7 +903,10 @@ internal constructor(
                         }
                     if (lastValidValue != null) {
                         when (mappedState) {
-                            is DataStreamState.Success -> lastValidValue.set(mappedState.data)
+                            is DataStreamState.Success -> {
+                                lastValidValue.set(mappedState.data)
+                                updateFoodOrderableSignatures()
+                            }
                             is DataStreamState.Error -> lastValidValue.set(null)
                             is DataStreamState.Loading -> Unit
                         }
@@ -795,10 +992,12 @@ internal constructor(
 
     private fun parseFoodsSnapshot(snapshot: DataSnapshot): DataStreamState<List<Food>> {
         if (!snapshot.exists() || snapshot.value == null) {
+            _invalidFoodIds.value = emptySet()
             return DataStreamState.Success(emptyList())
         }
         val rawRoot = snapshot.value
         if (rawRoot !is Map<*, *> && rawRoot !is List<*>) {
+            _invalidFoodIds.value = emptySet()
             return DataStreamState.Error(
                 SchemaMappingException(
                     "Expected collection at /$NODE_FOODS, got ${rawRoot?.javaClass?.simpleName}"
@@ -817,11 +1016,13 @@ internal constructor(
             entries.add(child.key to dto)
         }
         if (entries.isEmpty()) {
+            _invalidFoodIds.value = emptySet()
             return DataStreamState.Error(
                 SchemaMappingException("Non-null /$NODE_FOODS node contained no child entries")
             )
         }
         val mapped = FoodMenuMapper.mapFoods(entries)
+        _invalidFoodIds.value = mapped.skippedKeys
         if (mapped.skippedCount > 0) {
             LOGGER.log(
                 Level.WARNING,

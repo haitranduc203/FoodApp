@@ -196,6 +196,8 @@ internal constructor(
         food: Food,
         quantity: Int,
         note: String?,
+        rejectIfExistingPriceDiffers: Boolean,
+        isWriteStillValid: () -> Boolean,
     ): CartOperationResult<CartItem> {
         val invalidFoodReason = CartRules.validateFoodForCart(food)
         if (invalidFoodReason != null) {
@@ -216,18 +218,31 @@ internal constructor(
 
         return try {
             transactionRunner.run {
+                if (!isWriteStillValid()) {
+                    return@run CartOperationResult.WriteAborted
+                }
                 requireActiveIfGuest(owner)?.let {
                     return@run it
                 }
                 val now = clockMillis()
                 val existing = cartDao.findByOwnerFoodAndNote(ownerKey, food.id, normalizedNote)
                 if (existing != null) {
+                    if (rejectIfExistingPriceDiffers && existing.unitPriceVnd != food.priceVnd) {
+                        return@run CartOperationResult.PriceChangedConflict(
+                            cartItemId = existing.id,
+                            storedUnitPriceVnd = existing.unitPriceVnd,
+                            attemptedUnitPriceVnd = food.priceVnd,
+                        )
+                    }
                     val mergedQuantity =
                         CartRules.addWithinLineLimit(existing.quantity, quantity)
                             ?: return@run CartOperationResult.QuantityLimitExceeded(
                                 currentQuantity = existing.quantity,
                                 requestedQuantity = quantity,
                             )
+                    if (!isWriteStillValid()) {
+                        return@run CartOperationResult.WriteAborted
+                    }
                     val updated =
                         existing.copy(
                             foodName = food.name,
@@ -244,6 +259,9 @@ internal constructor(
                     }
                     CartOperationResult.Success(CartEntityMapper.toDomain(updated))
                 } else {
+                    if (!isWriteStillValid()) {
+                        return@run CartOperationResult.WriteAborted
+                    }
                     val entity =
                         CartEntity(
                             ownerKey = ownerKey,
@@ -262,6 +280,69 @@ internal constructor(
                     )
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun addItemToNewFirstGuestIfNone(
+        food: Food,
+        quantity: Int,
+        note: String?,
+        isWriteStillValid: () -> Boolean,
+    ): CartOperationResult<CartItem> {
+        val invalidFoodReason = CartRules.validateFoodForCart(food)
+        if (invalidFoodReason != null) {
+            return CartOperationResult.InvalidFood(invalidFoodReason)
+        }
+        if (quantity < CartRules.MIN_LINE_QUANTITY) {
+            return CartOperationResult.InvalidQuantity(quantity)
+        }
+        if (quantity > CartRules.MAX_LINE_QUANTITY) {
+            return CartOperationResult.QuantityLimitExceeded(
+                currentQuantity = 0,
+                requestedQuantity = quantity,
+            )
+        }
+
+        val normalizedNote = CartRules.normalizeNote(note)
+
+        return try {
+            transactionRunner.run {
+                if (!isWriteStillValid()) {
+                    return@run CartOperationResult.WriteAborted
+                }
+                val existing = cartDao.findActiveGuestSession()
+                if (existing != null) {
+                    return@run CartOperationResult.SessionInactive(
+                        guestSessionId = existing.sessionId,
+                        reason = GuestSessionInactiveReason.ALREADY_ACTIVE,
+                    )
+                }
+                val now = clockMillis()
+                val createdOwner = createFreshActiveGuestSessionLocked(now)
+                if (!isWriteStillValid()) {
+                    throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
+                }
+                val entity =
+                    CartEntity(
+                        ownerKey = createdOwner.storageKey,
+                        foodId = food.id,
+                        foodName = food.name,
+                        imagePath = food.imagePath,
+                        unitPriceVnd = food.priceVnd,
+                        quantity = quantity,
+                        normalizedNote = normalizedNote,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                val insertedId = cartDao.insert(entity)
+                CartOperationResult.Success(CartEntityMapper.toDomain(entity.copy(id = insertedId)))
+            }
+        } catch (abort: AbortOperationTransactionException) {
+            abort.result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -312,10 +393,85 @@ internal constructor(
         }
     }
 
+    override suspend fun adjustItemQuantity(
+        owner: CartOwner,
+        cartItemId: Long,
+        delta: Int,
+        expectedFoodId: String?,
+        expectedUnitPriceVnd: Long?,
+        isWriteStillValid: () -> Boolean,
+    ): CartOperationResult<CartItem> {
+        if (cartItemId <= 0L) {
+            return CartOperationResult.NotFound
+        }
+        if (delta == 0) {
+            return CartOperationResult.InvalidQuantity(0)
+        }
+
+        val ownerKey = owner.storageKey
+        return try {
+            transactionRunner.run {
+                if (!isWriteStillValid()) {
+                    return@run CartOperationResult.WriteAborted
+                }
+                requireActiveIfGuest(owner)?.let {
+                    return@run it
+                }
+                val existing =
+                    cartDao.findByIdAndOwner(cartItemId, ownerKey)
+                        ?: return@run CartOperationResult.NotFound
+                if (expectedFoodId != null && existing.foodId != expectedFoodId) {
+                    return@run CartOperationResult.NotFound
+                }
+                if (expectedUnitPriceVnd != null && existing.unitPriceVnd != expectedUnitPriceVnd) {
+                    return@run CartOperationResult.PriceChangedConflict(
+                        cartItemId = existing.id,
+                        storedUnitPriceVnd = existing.unitPriceVnd,
+                        attemptedUnitPriceVnd = expectedUnitPriceVnd,
+                    )
+                }
+                val targetQuantity =
+                    if (delta > 0) {
+                        CartRules.addWithinLineLimit(existing.quantity, delta)
+                            ?: return@run CartOperationResult.QuantityLimitExceeded(
+                                currentQuantity = existing.quantity,
+                                requestedQuantity = delta,
+                            )
+                    } else {
+                        val candidate = existing.quantity.toLong() + delta.toLong()
+                        if (candidate < CartRules.MIN_LINE_QUANTITY) {
+                            return@run CartOperationResult.InvalidQuantity(
+                                candidate
+                                    .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
+                                    .toInt()
+                            )
+                        }
+                        candidate.toInt()
+                    }
+                if (!isWriteStillValid()) {
+                    return@run CartOperationResult.WriteAborted
+                }
+                val updated = existing.copy(quantity = targetQuantity, updatedAt = clockMillis())
+                val affected = cartDao.update(updated)
+                if (affected != 1) {
+                    throw IllegalStateException(
+                        "Expected 1 updated row for cartItemId=$cartItemId, got $affected"
+                    )
+                }
+                CartOperationResult.Success(CartEntityMapper.toDomain(updated))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
     override suspend fun updateItemNote(
         owner: CartOwner,
         cartItemId: Long,
         newNote: String?,
+        rejectIfMergedPriceDiffers: Boolean,
     ): CartOperationResult<CartItem> {
         if (cartItemId <= 0L) {
             return CartOperationResult.NotFound
@@ -349,6 +505,13 @@ internal constructor(
                     }
                     CartOperationResult.Success(CartEntityMapper.toDomain(updated))
                 } else {
+                    if (rejectIfMergedPriceDiffers && source.unitPriceVnd != target.unitPriceVnd) {
+                        return@run CartOperationResult.PriceChangedConflict(
+                            cartItemId = target.id,
+                            storedUnitPriceVnd = target.unitPriceVnd,
+                            attemptedUnitPriceVnd = source.unitPriceVnd,
+                        )
+                    }
                     val mergedQuantity =
                         CartRules.addWithinLineLimit(target.quantity, source.quantity)
                             ?: return@run CartOperationResult.QuantityLimitExceeded(
@@ -381,6 +544,73 @@ internal constructor(
                     }
                     CartOperationResult.Success(CartEntityMapper.toDomain(mergedTarget))
                 }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun updateItemPriceSnapshot(
+        owner: CartOwner,
+        cartItemId: Long,
+        expectedCurrentUnitPriceVnd: Long,
+        verifiedFood: Food,
+        isWriteStillValid: () -> Boolean,
+    ): CartOperationResult<CartItem> {
+        if (cartItemId <= 0L) {
+            return CartOperationResult.NotFound
+        }
+        val invalidFoodReason = CartRules.validateFoodForCart(verifiedFood)
+        if (invalidFoodReason != null) {
+            return CartOperationResult.InvalidFood(invalidFoodReason)
+        }
+        if (expectedCurrentUnitPriceVnd <= 0L) {
+            return CartOperationResult.InvalidInput("expectedCurrentUnitPriceVnd must be positive")
+        }
+
+        val ownerKey = owner.storageKey
+        return try {
+            transactionRunner.run {
+                if (!isWriteStillValid()) {
+                    return@run CartOperationResult.WriteAborted
+                }
+                requireActiveIfGuest(owner)?.let {
+                    return@run it
+                }
+                val existing =
+                    cartDao.findByIdAndOwner(cartItemId, ownerKey)
+                        ?: return@run CartOperationResult.NotFound
+                if (existing.foodId != verifiedFood.id) {
+                    return@run CartOperationResult.InvalidInput(
+                        "Cart item foodId=${existing.foodId} does not match verified foodId=${verifiedFood.id}"
+                    )
+                }
+                if (existing.unitPriceVnd != expectedCurrentUnitPriceVnd) {
+                    return@run CartOperationResult.PriceChangedConflict(
+                        cartItemId = existing.id,
+                        storedUnitPriceVnd = existing.unitPriceVnd,
+                        attemptedUnitPriceVnd = verifiedFood.priceVnd,
+                    )
+                }
+                if (!isWriteStillValid()) {
+                    return@run CartOperationResult.WriteAborted
+                }
+                val updated =
+                    existing.copy(
+                        foodName = verifiedFood.name,
+                        imagePath = verifiedFood.imagePath,
+                        unitPriceVnd = verifiedFood.priceVnd,
+                        updatedAt = clockMillis(),
+                    )
+                val affected = cartDao.update(updated)
+                if (affected != 1) {
+                    throw IllegalStateException(
+                        "Expected 1 updated row for cartItemId=$cartItemId, got $affected"
+                    )
+                }
+                CartOperationResult.Success(CartEntityMapper.toDomain(updated))
             }
         } catch (e: CancellationException) {
             throw e

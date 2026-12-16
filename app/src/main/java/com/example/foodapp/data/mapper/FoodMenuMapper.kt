@@ -11,7 +11,12 @@ import java.net.URI
 
 class SchemaMappingException(message: String) : IllegalStateException(message)
 
-data class MappedCollection<T>(val items: List<T>, val rawCount: Int, val skippedCount: Int)
+data class MappedCollection<T>(
+    val items: List<T>,
+    val rawCount: Int,
+    val skippedCount: Int,
+    val skippedKeys: Set<String> = emptySet(),
+)
 
 object FoodMenuMapper {
 
@@ -214,6 +219,7 @@ object FoodMenuMapper {
     fun mapCategories(entries: List<Pair<String?, CategoryDto?>>): MappedCollection<Category> {
         val valid = mutableListOf<Category>()
         val seenIds = HashSet<String>()
+        val skippedKeys = LinkedHashSet<String>()
         var skipped = 0
         for ((key, dto) in entries) {
             val mapped = mapCategory(key, dto)
@@ -221,12 +227,14 @@ object FoodMenuMapper {
                 valid.add(mapped)
             } else {
                 skipped++
+                key?.trim()?.takeIf { it.isNotEmpty() }?.let(skippedKeys::add)
             }
         }
         return MappedCollection(
             items = valid.sortedBy { it.id },
             rawCount = entries.size,
             skippedCount = skipped,
+            skippedKeys = skippedKeys,
         )
     }
 
@@ -279,6 +287,7 @@ object FoodMenuMapper {
     fun mapFoods(entries: List<Pair<String?, FoodDto?>>): MappedCollection<Food> {
         val valid = mutableListOf<Food>()
         val seenIds = HashSet<String>()
+        val skippedKeys = LinkedHashSet<String>()
         var skipped = 0
         for ((key, dto) in entries) {
             val mapped = mapFood(key, dto)
@@ -286,12 +295,14 @@ object FoodMenuMapper {
                 valid.add(mapped)
             } else {
                 skipped++
+                key?.trim()?.takeIf { it.isNotEmpty() }?.let(skippedKeys::add)
             }
         }
         return MappedCollection(
             items = valid.sortedBy { it.id },
             rawCount = entries.size,
             skippedCount = skipped,
+            skippedKeys = skippedKeys,
         )
     }
 
