@@ -23,6 +23,16 @@ val firebaseEmulatorPort =
         ?.takeIf { it in 1..65535 }
         ?: error("Invalid firebaseEmulatorPort Gradle property; expected integer 1..65535")
 
+val firebaseAuthEmulatorPort =
+    providers
+        .gradleProperty("firebaseAuthEmulatorPort")
+        .orElse("9099")
+        .get()
+        .trim()
+        .toIntOrNull()
+        ?.takeIf { it in 1..65535 }
+        ?: error("Invalid firebaseAuthEmulatorPort Gradle property; expected integer 1..65535")
+
 val firebaseEmulatorDbUrl = "https://demo-uilovefoodapp-default-rtdb.firebaseio.com"
 val firebaseProductionDbUrl =
     "https://foodapp-6ac14-default-rtdb.asia-southeast1.firebasedatabase.app"
@@ -46,6 +56,7 @@ android {
             buildConfigField("String", "FIREBASE_DATABASE_URL", "\"$firebaseEmulatorDbUrl\"")
             buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"$firebaseEmulatorHost\"")
             buildConfigField("int", "FIREBASE_EMULATOR_PORT", "$firebaseEmulatorPort")
+            buildConfigField("int", "FIREBASE_AUTH_EMULATOR_PORT", "$firebaseAuthEmulatorPort")
         }
         release {
             buildConfigField("String", "FIREBASE_DATABASE_URL", "\"$firebaseProductionDbUrl\"")
@@ -94,6 +105,7 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    implementation(libs.firebase.auth)
     implementation(libs.firebase.database)
     implementation(libs.hilt.android)
     implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)

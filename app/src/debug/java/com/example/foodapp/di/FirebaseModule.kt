@@ -3,6 +3,7 @@ package com.example.foodapp.di
 import android.util.Log
 import com.example.foodapp.BuildConfig
 import com.example.foodapp.data.repository.FirebaseConnectionController
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.Logger
 import dagger.Module
@@ -21,6 +22,27 @@ object FirebaseModule {
     private val logger = JulLogger.getLogger("DebugFirebaseModule")
 
     @Volatile private var cachedEmulatorDatabase: FirebaseDatabase? = null
+    @Volatile private var cachedEmulatorAuth: FirebaseAuth? = null
+
+    @Provides
+    @Singleton
+    fun provideFirebaseAuth(): FirebaseAuth {
+        // Debug builds unconditionally target the local Firebase Auth Emulator
+        // and NEVER authenticate against production Firebase Auth.
+        cachedEmulatorAuth?.let {
+            return it
+        }
+        return synchronized(emulatorLock) {
+            cachedEmulatorAuth
+                ?: FirebaseAuth.getInstance().also { auth ->
+                    auth.useEmulator(
+                        BuildConfig.FIREBASE_EMULATOR_HOST,
+                        BuildConfig.FIREBASE_AUTH_EMULATOR_PORT,
+                    )
+                    cachedEmulatorAuth = auth
+                }
+        }
+    }
 
     @Provides
     @Singleton

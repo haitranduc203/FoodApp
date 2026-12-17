@@ -3,6 +3,7 @@ package com.example.foodapp.di
 import com.example.foodapp.BuildConfig
 import com.example.foodapp.data.repository.DefaultFirebaseConnectionController
 import com.example.foodapp.data.repository.FirebaseConnectionController
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.FirebaseDatabase
 import dagger.Module
 import dagger.Provides
@@ -13,6 +14,13 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 object FirebaseModule {
+
+    @Provides
+    @Singleton
+    fun provideFirebaseAuth(): FirebaseAuth {
+        // Release builds use production Firebase Authentication with zero useEmulator() calls.
+        return FirebaseAuth.getInstance()
+    }
 
     @Provides
     @Singleton

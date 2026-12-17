@@ -220,3 +220,24 @@ newFoodId = "food_" + padStart(oldId + 1, 3, '0')
      - **Trường tùy chọn (`Foods.rating`, `Foods.calories`):** nếu không có dữ liệu thì bỏ khóa khỏi JSON lưu RTDB. Nếu dữ liệu đầu vào hợp lệ có chứa `null` ở các trường này, hàm chuẩn hóa thuần `normalizeSeedForRtdb` (không mutate object gốc) tự động lược bỏ khóa đó trước khi gửi `PATCH` và trước khi so sánh read-back.
      - **Trường bắt buộc** (`id`, `categoryId`, `name`, `description`, `priceVnd`, `imagePath`, `preparationTimeMinutes`, `isActive`, `isAvailable`, `isFeatured`, `createdAt`, `updatedAt`, toàn bộ 12 trường của `StoreSettings`): `null` hoặc `undefined` bị **từ chối ngay** ở bước validation.
      - **Giá trị hợp lệ `0` và `false`** (`rating: 0`, `calories: 0`, `minimumOrderVnd: 0`, `isAvailable: false`, `isActive: false`): được **bảo toàn nguyên vẹn** — tuyệt đối không chuyển `null` thành `0` vì hai trạng thái mang ý nghĩa nghiệp vụ khác nhau (chưa có đánh giá vs điểm 0).
+
+
+---
+
+## 8. Schema Tài khoản, Phân quyền và Sổ địa chỉ (Bổ sung Task 5 / 5.1)
+
+### 8.1. `Roles/{uid}`
+- Giá trị chuỗi `"CUSTOMER"` hoặc `"ADMIN"` (mặc định nếu chưa tồn tại node được hiểu là `"CUSTOMER"`).
+- **Security Rules:** Chỉ chính chủ (`auth != null && auth.uid === $uid`) được đọc; `.write: false` chặn hoàn toàn client tự cấp hoặc sửa vai trò.
+
+### 8.2. `Users/{uid}`
+- Các trường: `uid` (khớp `$uid`), `fullName` (`1..100` ký tự), `email` (`1..254` ký tự), `phone` (`<= 20` ký tự, tùy chọn), `createdAt` (số, bất biến sau khi tạo), `updatedAt` (số).
+- Tạo hồ sơ lần đầu dùng RTDB `runTransaction` (`createUserProfileIfAbsent`) để không ghi đè dữ liệu đã có khi lỗi đọc mạng hoặc tạo đồng thời.
+
+### 8.3. `Addresses/{uid}` (Nguồn chân lý địa chỉ mặc định duy nhất — Task 5.2)
+- `Addresses/{uid}/defaultAddressId`: chuỗi scalar **duy nhất** trên server trỏ tới đúng một `$addressId` đang tồn tại dưới `Addresses/{uid}`.
+- `Addresses/{uid}/{addressId}` (`$addressId !== "defaultAddressId"`): `{ id, recipientName, phone, addressLine, note, createdAt, updatedAt }` — **không lưu cờ `isDefault` trùng lặp trên server** (`$other: false` từ chối ghi `isDefault` vào bản ghi con); trạng thái `UserAddress.isDefault` được suy ra trực tiếp khi đọc từ `id == defaultAddressId`.
+- **Ràng buộc ở cấp danh sách `Addresses/$uid/.validate`:**
+  - Khi danh sách còn ít nhất một địa chỉ, `defaultAddressId` bắt buộc tồn tại và trỏ tới một `$addressId` thực sự tồn tại (`newData.hasChild(newData.child('defaultAddressId').val())`).
+  - Chặn xóa riêng địa chỉ đang là mặc định (tránh dangling pointer) và chặn xóa riêng `defaultAddressId` khi danh sách còn địa chỉ. Khi xóa địa chỉ cuối cùng, toàn bộ node `Addresses/{uid}` bị xóa nguyên tử (`null`).
+- Mọi thao tác thêm, sửa, đổi mặc định và xóa địa chỉ từ Android đều chạy trong RTDB `runTransaction(..., fireLocalEvents = false)` nguyên tử trên `Addresses/{uid}`. Dữ liệu cũ (nếu còn sót `isDefault` từ trước Task 5.2) vẫn được đọc an toàn qua `normalizeSingleDefault()` và tự chuẩn hóa khi ghi.

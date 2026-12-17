@@ -2,16 +2,21 @@ package com.example.foodapp.di
 
 import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.local.dao.CartDao
+import com.example.foodapp.domain.repository.AuthRepository
 import com.example.foodapp.domain.repository.CartRepository
+import com.example.foodapp.domain.repository.UserRepository
+import com.example.foodapp.domain.session.UserSessionManager
 import com.example.foodapp.domain.usecase.CalculateCartTotalUseCase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.database.FirebaseDatabase
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 
 /**
  * Debug-only Hilt entry point allowing instrumented verification tests to inspect the real
- * [SingletonComponent] bindings for Room [AppDatabase], [CartDao], [CartRepository], and
- * [CalculateCartTotalUseCase] without adding test-only hooks to release builds.
+ * [SingletonComponent] bindings for Room, Cart, Firebase Auth/RTDB, and Session without adding
+ * test-only hooks to release builds.
  */
 @EntryPoint
 @InstallIn(SingletonComponent::class)
@@ -23,4 +28,14 @@ interface CartFoundationDebugEntryPoint {
     fun cartRepository(): CartRepository
 
     fun calculateCartTotalUseCase(): CalculateCartTotalUseCase
+
+    fun firebaseAuth(): FirebaseAuth
+
+    fun firebaseDatabase(): FirebaseDatabase
+
+    fun authRepository(): AuthRepository
+
+    fun userRepository(): UserRepository
+
+    fun userSessionManager(): UserSessionManager
 }

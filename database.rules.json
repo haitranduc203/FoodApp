@@ -9,7 +9,13 @@
     "Foods": {
       ".read": true,
       ".write": "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN'",
-      ".indexOn": ["categoryId", "isActive", "isFeatured", "priceVnd", "createdAt"]
+      ".indexOn": [
+        "categoryId",
+        "isActive",
+        "isFeatured",
+        "priceVnd",
+        "createdAt"
+      ]
     },
     "StoreSettings": {
       ".read": true,
@@ -19,6 +25,47 @@
       "BestSelling": {
         ".read": true,
         ".write": "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN'"
+      }
+    },
+    "Roles": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": false
+      }
+    },
+    "Users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['fullName', 'email', 'createdAt']) && newData.child('fullName').isString() && newData.child('fullName').val().length > 0 && newData.child('fullName').val().length <= 100 && newData.child('email').isString() && newData.child('email').val().length > 0 && newData.child('email').val().length <= 254 && (!newData.hasChild('phone') || (newData.child('phone').isString() && newData.child('phone').val().length <= 20)) && newData.child('createdAt').isNumber() && (!data.exists() || newData.child('createdAt').val() === data.child('createdAt').val()) && (!newData.hasChild('updatedAt') || newData.child('updatedAt').isNumber()) && (!newData.hasChild('uid') || (newData.child('uid').isString() && newData.child('uid').val() === $uid))",
+        "uid": { ".validate": true },
+        "fullName": { ".validate": true },
+        "email": { ".validate": true },
+        "phone": { ".validate": true },
+        "createdAt": { ".validate": true },
+        "updatedAt": { ".validate": true },
+        "$other": { ".validate": false }
+      }
+    },
+    "Addresses": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChild('defaultAddressId') && newData.child('defaultAddressId').isString() && newData.child('defaultAddressId').val().length > 0 && newData.child('defaultAddressId').val() !== 'defaultAddressId' && newData.hasChild(newData.child('defaultAddressId').val())",
+        "defaultAddressId": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val() !== 'defaultAddressId'"
+        },
+        "$addressId": {
+          ".validate": "$addressId !== 'defaultAddressId' && newData.hasChildren(['id', 'recipientName', 'phone', 'addressLine', 'createdAt']) && newData.child('id').isString() && newData.child('id').val() === $addressId && newData.child('recipientName').isString() && newData.child('recipientName').val().length > 0 && newData.child('recipientName').val().length <= 100 && newData.child('phone').isString() && newData.child('phone').val().length > 0 && newData.child('phone').val().length <= 20 && newData.child('addressLine').isString() && newData.child('addressLine').val().length > 0 && newData.child('addressLine').val().length <= 300 && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 200)) && newData.child('createdAt').isNumber() && (!newData.hasChild('updatedAt') || newData.child('updatedAt').isNumber())",
+          "id": { ".validate": true },
+          "recipientName": { ".validate": true },
+          "phone": { ".validate": true },
+          "addressLine": { ".validate": true },
+          "note": { ".validate": true },
+          "createdAt": { ".validate": true },
+          "updatedAt": { ".validate": true },
+          "$other": { ".validate": false }
+        }
       }
     }
   }
