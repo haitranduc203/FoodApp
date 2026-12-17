@@ -132,4 +132,139 @@
     <string name="cd_profile">Hồ sơ</string>
     <string name="cd_notifications">Thông báo</string>
     <string name="cd_search">Tìm kiếm</string>
+    <string name="cd_favorite">Yêu thích</string>
+
+    <!-- Task 5: Authentication, Session, Profile, Address & Admin -->
+    <string name="session_initializing">Đang khôi phục phiên làm việc…</string>
+    <string name="session_verifying_role">Đang xác minh quyền tài khoản…</string>
+    <string name="session_role_error_title">Không thể xác minh quyền tài khoản</string>
+    <string name="session_role_error_desc">Ứng dụng chưa thể kiểm tra vai trò của tài khoản trên máy chủ. Để đảm bảo an toàn phân quyền, vui lòng thử lại hoặc đăng xuất.</string>
+    <string name="session_expired_message">Phiên đăng nhập đã hết hạn hoặc tài khoản không còn hiệu lực. Vui lòng đăng nhập lại.</string>
+    <string name="session_signed_out_message">Bạn đã đăng xuất thành công.</string>
+
+    <string name="auth_login_title">Đăng nhập</string>
+    <string name="auth_login_subtitle">Đăng nhập để đặt hàng, lưu địa chỉ giao hàng và đồng bộ tài khoản.</string>
+    <string name="auth_register_title">Tạo tài khoản</string>
+    <string name="auth_register_subtitle">Đăng ký tài khoản khách hàng để đặt món nhanh hơn.</string>
+    <string name="auth_forgot_password_title">Quên mật khẩu</string>
+    <string name="auth_forgot_password_subtitle">Nhập email đã đăng ký để nhận liên kết đặt lại mật khẩu.</string>
+    <string name="auth_change_password_title">Đổi mật khẩu</string>
+    <string name="auth_change_password_subtitle">Nhập mật khẩu hiện tại và mật khẩu mới để cập nhật bảo mật.</string>
+
+    <string name="auth_field_full_name">Họ và tên</string>
+    <string name="auth_field_email">Email</string>
+    <string name="auth_field_phone">Số điện thoại (không bắt buộc)</string>
+    <string name="auth_field_phone_required">Số điện thoại</string>
+    <string name="auth_field_password">Mật khẩu</string>
+    <string name="auth_field_confirm_password">Xác nhận mật khẩu</string>
+    <string name="auth_field_current_password">Mật khẩu hiện tại</string>
+    <string name="auth_field_new_password">Mật khẩu mới</string>
+    <string name="auth_field_confirm_new_password">Nhập lại mật khẩu mới</string>
+
+    <string name="auth_action_login">Đăng nhập</string>
+    <string name="auth_action_register">Đăng ký</string>
+    <string name="auth_action_send_reset">Gửi email đặt lại mật khẩu</string>
+    <string name="auth_action_change_password">Cập nhật mật khẩu</string>
+    <string name="auth_action_forgot_password">Quên mật khẩu?</string>
+    <string name="auth_action_go_to_register">Chưa có tài khoản? Đăng ký ngay</string>
+    <string name="auth_action_go_to_login">Đã có tài khoản? Đăng nhập</string>
+    <string name="auth_action_continue_guest">Tiếp tục với vai trò khách</string>
+    <string name="auth_action_sign_out">Đăng xuất</string>
+    <string name="auth_action_show_password">Hiện</string>
+    <string name="auth_action_hide_password">Ẩn</string>
+
+    <string name="auth_reset_sent_message">Đã gửi hướng dẫn đặt lại mật khẩu tới %1$s. Vui lòng kiểm tra hộp thư của bạn.</string>
+    <string name="auth_change_password_success">Đổi mật khẩu thành công.</string>
+
+    <string name="auth_error_invalid_credentials">Email hoặc mật khẩu không chính xác.</string>
+    <string name="auth_error_user_not_found">Không tìm thấy tài khoản với email này.</string>
+    <string name="auth_error_email_in_use">Email này đã được sử dụng cho tài khoản khác.</string>
+    <string name="auth_error_weak_password">Mật khẩu quá yếu. Vui lòng nhập tối thiểu 6 ký tự.</string>
+    <string name="auth_error_invalid_email">Định dạng email không hợp lệ.</string>
+    <string name="auth_error_too_many_requests">Bạn thao tác quá nhiều lần. Vui lòng thử lại sau ít phút.</string>
+    <string name="auth_error_network">Không có kết nối mạng hoặc máy chủ tạm thời không phản hồi. Vui lòng thử lại.</string>
+    <string name="auth_error_requires_recent_login">Vì lý do bảo mật, vui lòng đăng nhập lại trước khi thực hiện thao tác này.</string>
+    <string name="auth_error_session_expired">Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.</string>
+    <string name="auth_error_permission_denied">Bạn không có quyền thực hiện thao tác này.</string>
+    <string name="auth_error_profile_sync">Tài khoản đã được tạo nhưng chưa đồng bộ được hồ sơ lên máy chủ. Bạn có thể thử đồng bộ lại.</string>
+    <string name="auth_error_unknown">Đã xảy ra lỗi không mong muốn. Vui lòng thử lại.</string>
+
+    <string name="validation_name_invalid">Vui lòng nhập họ tên từ 2 đến 100 ký tự.</string>
+    <string name="validation_email_invalid">Vui lòng nhập địa chỉ email hợp lệ.</string>
+    <string name="validation_password_invalid">Mật khẩu phải có ít nhất 6 ký tự hợp lệ.</string>
+    <string name="validation_password_mismatch">Mật khẩu xác nhận không khớp.</string>
+    <string name="validation_current_password_required">Vui lòng nhập mật khẩu hiện tại.</string>
+    <string name="validation_new_password_same">Mật khẩu mới phải khác mật khẩu hiện tại.</string>
+    <string name="validation_phone_invalid">Số điện thoại không hợp lệ (cần 9–15 chữ số).</string>
+    <string name="validation_address_line_invalid">Vui lòng nhập địa chỉ chi tiết tối thiểu 5 ký tự.</string>
+    <string name="validation_note_too_long">Ghi chú tối đa 200 ký tự.</string>
+
+    <string name="profile_title">Tài khoản</string>
+    <string name="profile_guest_title">Bạn đang dùng chế độ Khách</string>
+    <string name="profile_guest_subtitle">Bạn vẫn có thể xem thực đơn và thêm món vào giỏ hàng. Đăng nhập để đặt hàng, quản lý sổ địa chỉ và lưu món yêu thích.</string>
+    <string name="profile_role_customer">Khách hàng</string>
+    <string name="profile_role_admin">Quản lý cửa hàng</string>
+    <string name="profile_section_info">Thông tin cá nhân</string>
+    <string name="profile_action_save">Lưu thông tin</string>
+    <string name="profile_save_success">Đã cập nhật thông tin tài khoản.</string>
+    <string name="profile_sync_pending_banner">Hồ sơ tài khoản chưa được đồng bộ hoàn tất lên máy chủ. Nhấn Đồng bộ ngay để khắc phục.</string>
+    <string name="profile_action_sync_now">Đồng bộ ngay</string>
+    <string name="profile_menu_addresses">Sổ địa chỉ giao hàng</string>
+    <string name="profile_menu_addresses_subtitle">Thêm, sửa, xóa và chọn địa chỉ mặc định</string>
+    <string name="profile_menu_change_password">Đổi mật khẩu</string>
+    <string name="profile_menu_change_password_subtitle">Cập nhật mật khẩu đăng nhập hiện tại</string>
+    <string name="profile_sign_out_title">Đăng xuất tài khoản?</string>
+    <string name="profile_sign_out_message">Giỏ hàng riêng của tài khoản vẫn được lưu an toàn. Ứng dụng sẽ chuyển sang phiên khách mới.</string>
+    <string name="profile_error_load">Không thể tải hồ sơ người dùng từ máy chủ.</string>
+
+    <string name="address_title">Sổ địa chỉ</string>
+    <string name="address_action_add">Thêm địa chỉ</string>
+    <string name="address_empty_title">Chưa có địa chỉ giao hàng</string>
+    <string name="address_empty_subtitle">Thêm địa chỉ nhận hàng để thuận tiện khi đặt món.</string>
+    <string name="address_badge_default">Mặc định</string>
+    <string name="address_action_set_default">Đặt mặc định</string>
+    <string name="address_action_edit">Sửa</string>
+    <string name="address_action_delete">Xóa</string>
+    <string name="address_dialog_add_title">Thêm địa chỉ mới</string>
+    <string name="address_dialog_edit_title">Cập nhật địa chỉ</string>
+    <string name="address_field_recipient">Tên người nhận</string>
+    <string name="address_field_line">Địa chỉ chi tiết</string>
+    <string name="address_field_note">Ghi chú giao hàng (không bắt buộc)</string>
+    <string name="address_field_is_default">Đặt làm địa chỉ mặc định</string>
+    <string name="address_action_save">Lưu địa chỉ</string>
+    <string name="address_delete_title">Xóa địa chỉ này?</string>
+    <string name="address_delete_message">Địa chỉ \"%1$s\" sẽ bị xóa khỏi tài khoản của bạn.</string>
+    <string name="address_saved_message">Đã lưu địa chỉ giao hàng.</string>
+    <string name="address_deleted_message">Đã xóa địa chỉ.</string>
+    <string name="address_default_updated_message">Đã cập nhật địa chỉ mặc định.</string>
+    <string name="address_error_load">Không thể tải danh sách địa chỉ. Vui lòng thử lại.</string>
+
+    <string name="admin_title">Khu vực quản lý</string>
+    <string name="admin_welcome">Xin chào, Quản trị viên</string>
+    <string name="admin_role_verified_badge">Đã xác minh quyền ADMIN</string>
+    <string name="admin_entry_notice">Đây là điểm vào khu vực quản lý cửa hàng. Các màn hình vận hành đơn hàng, thực đơn, thống kê và cài đặt sẽ được triển khai ở các giai đoạn tiếp theo.</string>
+    <string name="admin_module_orders">Hàng đợi đơn hàng</string>
+    <string name="admin_module_menu">Quản lý thực đơn</string>
+    <string name="admin_module_stats">Thống kê doanh thu</string>
+    <string name="admin_module_settings">Cài đặt cửa hàng</string>
+    <string name="admin_module_upcoming">Sắp ra mắt</string>
+
+    <string name="cart_action_login_to_checkout">Đăng nhập để đặt hàng</string>
+    <string name="cart_guest_checkout_note">Đăng nhập để đặt hàng. Giỏ hàng hiện tại của bạn sẽ tự động được gộp vào tài khoản.</string>
+    <string name="cart_merge_success">Đã gộp %1$d dòng (%2$d món) từ giỏ khách vào tài khoản của bạn.</string>
+    <string name="cart_merge_conflict_price">Giỏ khách và giỏ tài khoản có cùng món nhưng khác đơn giá. Giỏ khách vẫn được giữ nguyên — bạn muốn gộp theo giá mới nhất hay bỏ qua giỏ khách?</string>
+    <string name="cart_merge_conflict_quantity">Không thể gộp giỏ khách vì có món vượt giới hạn 99 phần mỗi dòng. Hãy giảm số lượng trong giỏ tài khoản rồi nhấn Thử lại hoặc bỏ qua giỏ khách.</string>
+    <string name="cart_merge_conflict_generic">Không thể tự động gộp giỏ khách do xung đột dữ liệu. Giỏ hàng tài khoản vẫn an toàn.</string>
+    <string name="cart_merge_failed">Lỗi lưu trữ khi gộp giỏ khách. Giỏ khách vẫn được giữ nguyên — vui lòng thử lại.</string>
+    <string name="cart_merge_action_accept_price">Gộp (cập nhật giá mới)</string>
+    <string name="cart_merge_action_retry">Thử lại gộp giỏ</string>
+    <string name="cart_merge_action_discard_guest">Bỏ qua giỏ khách</string>
+    <string name="cart_merge_action_dismiss">Đóng</string>
+
+    <string name="auth_required_favorite">Vui lòng đăng nhập để quản lý món yêu thích.</string>
+    <string name="auth_required_order">Vui lòng đăng nhập để xem và theo dõi đơn hàng.</string>
+    <string name="auth_required_address">Vui lòng đăng nhập để quản lý sổ địa chỉ.</string>
+    <string name="feature_favorite_coming_soon">Tính năng Yêu thích sẽ ra mắt ở giai đoạn tiếp theo.</string>
+    <string name="feature_order_coming_soon">Tính năng Đơn hàng sẽ ra mắt ở giai đoạn tiếp theo.</string>
+    <string name="session_admin_role_revoked">Quyền quản trị của tài khoản này đã thay đổi. Đã chuyển về giao diện khách hàng.</string>
 </resources>
