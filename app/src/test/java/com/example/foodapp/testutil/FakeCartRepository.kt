@@ -14,13 +14,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 
-class FakeCartRepository : CartRepository {
+open class FakeCartRepository : CartRepository {
     private val nextItemId = AtomicLong(1L)
     private val nextSessionIndex = AtomicLong(1L)
     private val clock = AtomicLong(1_000L)
 
     private val activeGuestOwner = MutableStateFlow<CartOwner.Guest?>(null)
     private val sessionStates = LinkedHashMap<String, String>()
+    private val pendingOwnerBySession = LinkedHashMap<String, CartOwner.Account>()
     private val itemsByOwner = MutableStateFlow<Map<String, List<CartItem>>>(emptyMap())
 
     var startNewGuestSessionCount: Int = 0
@@ -130,12 +131,87 @@ class FakeCartRepository : CartRepository {
                 updateOwnerItems(prev.storageKey) { emptyList() }
             }
             sessionStates[prev.sessionId] = "ENDED"
+            pendingOwnerBySession.remove(prev.sessionId)
         }
         val newId = "guest_sess_${nextSessionIndex.getAndIncrement()}"
         val owner = CartOwner.Guest(newId)
         sessionStates[newId] = "ACTIVE"
         activeGuestOwner.value = owner
         return CartOperationResult.Success(owner)
+    }
+
+    override suspend fun getPendingGuestOwnersForAccount(
+        targetOwner: CartOwner.Account
+    ): CartOperationResult<List<CartOwner.Guest>> {
+        val pending =
+            pendingOwnerBySession.entries
+                .filter { (sessionId, owner) ->
+                    sessionStates[sessionId] == "PENDING_MERGE" && owner == targetOwner
+                }
+                .map { CartOwner.Guest(it.key) }
+        return CartOperationResult.Success(pending)
+    }
+
+    override suspend fun parkActiveGuestSessionForAccount(
+        targetOwner: CartOwner.Account,
+        startFreshGuest: Boolean,
+    ): CartOperationResult<CartOwner.Guest?> {
+        val active = activeGuestOwner.value
+        var parked: CartOwner.Guest? = null
+        if (active != null) {
+            val items = itemsByOwner.value[active.storageKey].orEmpty()
+            if (items.isNotEmpty()) {
+                sessionStates[active.sessionId] = "PENDING_MERGE"
+                pendingOwnerBySession[active.sessionId] = targetOwner
+                parked = active
+            } else {
+                sessionStates[active.sessionId] = "ENDED"
+            }
+            activeGuestOwner.value = null
+        }
+        if (startFreshGuest) {
+            val newId = "guest_sess_${nextSessionIndex.getAndIncrement()}"
+            val fresh = CartOwner.Guest(newId)
+            sessionStates[newId] = "ACTIVE"
+            activeGuestOwner.value = fresh
+        }
+        return CartOperationResult.Success(parked)
+    }
+
+    override suspend fun discardPendingGuestSessionForAccount(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+    ): CartOperationResult<Unit> {
+        val state = sessionStates[guestSessionId]
+        val boundOwner = pendingOwnerBySession[guestSessionId]
+        if (state != "PENDING_MERGE" || boundOwner != targetOwner) {
+            return CartOperationResult.SessionInactive(
+                guestSessionId = guestSessionId,
+                reason = GuestSessionInactiveReason.ENDED,
+            )
+        }
+        updateOwnerItems(CartOwner.Guest(guestSessionId).storageKey) { emptyList() }
+        sessionStates[guestSessionId] = "ENDED"
+        pendingOwnerBySession.remove(guestSessionId)
+        return CartOperationResult.Success(Unit)
+    }
+
+    protected fun isPendingForOwnerOrActive(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+    ): Boolean {
+        val state = sessionStates[guestSessionId]
+        return state == "ACTIVE" ||
+            (state == "PENDING_MERGE" && pendingOwnerBySession[guestSessionId] == targetOwner)
+    }
+
+    protected fun markMergedForOwner(guestSessionId: String) {
+        updateOwnerItems(CartOwner.Guest(guestSessionId).storageKey) { emptyList() }
+        sessionStates[guestSessionId] = "MERGED"
+        pendingOwnerBySession.remove(guestSessionId)
+        if (activeGuestOwner.value?.sessionId == guestSessionId) {
+            activeGuestOwner.value = null
+        }
     }
 
     override fun observeCart(owner: CartOwner): Flow<List<CartItem>> = flow {
@@ -152,8 +228,11 @@ class FakeCartRepository : CartRepository {
     }
 
     override suspend fun getCartSnapshot(owner: CartOwner): List<CartItem> {
-        if (owner is CartOwner.Guest && sessionStates[owner.sessionId] != "ACTIVE") {
-            return emptyList()
+        if (owner is CartOwner.Guest) {
+            val st = sessionStates[owner.sessionId]
+            if (st != "ACTIVE" && st != "PENDING_MERGE") {
+                return emptyList()
+            }
         }
         return itemsByOwner.value[owner.storageKey].orEmpty()
     }
@@ -505,16 +584,23 @@ class FakeCartRepository : CartRepository {
     override suspend fun mergeGuestCartToAccount(
         guestSessionId: String,
         targetOwner: CartOwner.Account,
+        rejectOnPriceConflict: Boolean,
     ): CartMergeResult = CartMergeResult.InvalidInput("Not used in FakeCartRepository")
 
     private fun requireActiveIfGuest(owner: CartOwner): CartOperationResult.SessionInactive? {
         if (owner !is CartOwner.Guest) return null
         return when (sessionStates[owner.sessionId]) {
             "ACTIVE" -> null
+            "PENDING_MERGE",
             "ENDED" ->
                 CartOperationResult.SessionInactive(
                     owner.sessionId,
                     GuestSessionInactiveReason.ENDED,
+                )
+            "MERGED" ->
+                CartOperationResult.SessionInactive(
+                    owner.sessionId,
+                    GuestSessionInactiveReason.MERGED,
                 )
             else ->
                 CartOperationResult.SessionInactive(
