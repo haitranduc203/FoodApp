@@ -171,6 +171,119 @@ internal constructor(
         }
     }
 
+    override suspend fun getPendingGuestOwnersForAccount(
+        targetOwner: CartOwner.Account
+    ): CartOperationResult<List<CartOwner.Guest>> {
+        return try {
+            val sessions = cartDao.findPendingGuestSessionsForOwner(targetOwner.storageKey)
+            CartOperationResult.Success(sessions.map { CartOwner.Guest(it.sessionId) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun parkActiveGuestSessionForAccount(
+        targetOwner: CartOwner.Account,
+        startFreshGuest: Boolean,
+    ): CartOperationResult<CartOwner.Guest?> {
+        return try {
+            transactionRunner.run {
+                val now = clockMillis()
+                val active = cartDao.findActiveGuestSession()
+                var parkedOwner: CartOwner.Guest? = null
+                if (active != null) {
+                    val activeGuest = CartOwner.Guest(active.sessionId)
+                    val items = cartDao.getByOwner(activeGuest.storageKey)
+                    if (items.isNotEmpty()) {
+                        val updated =
+                            cartDao.markGuestSessionPendingMerge(
+                                sessionId = active.sessionId,
+                                targetOwnerKey = targetOwner.storageKey,
+                            )
+                        if (updated != 1) {
+                            throw IllegalStateException(
+                                "Expected 1 guest session parked PENDING_MERGE for sessionId=${active.sessionId}, got $updated"
+                            )
+                        }
+                        parkedOwner = activeGuest
+                    } else {
+                        val ended = cartDao.markGuestSessionEnded(active.sessionId, now)
+                        if (ended != 1) {
+                            throw IllegalStateException(
+                                "Expected 1 empty guest session marked ENDED for sessionId=${active.sessionId}, got $ended"
+                            )
+                        }
+                    }
+                }
+                if (startFreshGuest) {
+                    createFreshActiveGuestSessionLocked(now)
+                }
+                CartOperationResult.Success(parkedOwner)
+            }
+        } catch (abort: AbortOperationTransactionException) {
+            abort.result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
+    override suspend fun discardPendingGuestSessionForAccount(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+    ): CartOperationResult<Unit> {
+        if (!CartRules.isValidGuestSessionId(guestSessionId)) {
+            return CartOperationResult.InvalidInput(
+                "guestSessionId must be non-blank, trimmed, and free of control characters"
+            )
+        }
+        return try {
+            transactionRunner.run {
+                val session =
+                    cartDao.findGuestSession(guestSessionId)
+                        ?: return@run CartOperationResult.SessionInactive(
+                            guestSessionId = guestSessionId,
+                            reason = GuestSessionInactiveReason.NOT_FOUND,
+                        )
+                if (
+                    session.state != GuestSessionEntity.STATE_PENDING_MERGE ||
+                        session.pendingTargetOwnerKey != targetOwner.storageKey
+                ) {
+                    val reason =
+                        when (session.state) {
+                            GuestSessionEntity.STATE_MERGED -> GuestSessionInactiveReason.MERGED
+                            else -> GuestSessionInactiveReason.ENDED
+                        }
+                    return@run CartOperationResult.SessionInactive(
+                        guestSessionId = guestSessionId,
+                        reason = reason,
+                    )
+                }
+                val guestKey = CartOwner.Guest(guestSessionId).storageKey
+                cartDao.deleteAllByOwner(guestKey)
+                val updated =
+                    cartDao.markPendingGuestSessionEndedForOwner(
+                        sessionId = guestSessionId,
+                        targetOwnerKey = targetOwner.storageKey,
+                        endedAt = clockMillis(),
+                    )
+                if (updated != 1) {
+                    throw IllegalStateException(
+                        "Expected 1 pending guest session ended for sessionId=$guestSessionId, got $updated"
+                    )
+                }
+                CartOperationResult.Success(Unit)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
+        }
+    }
+
     override fun observeCart(owner: CartOwner): Flow<List<CartItem>> {
         val entitiesFlow =
             when (owner) {
@@ -185,7 +298,7 @@ internal constructor(
     override suspend fun getCartSnapshot(owner: CartOwner): List<CartItem> {
         val entities =
             when (owner) {
-                is CartOwner.Guest -> cartDao.getActiveGuestItems(owner.sessionId)
+                is CartOwner.Guest -> cartDao.getActiveOrPendingGuestItems(owner.sessionId)
                 is CartOwner.Account -> cartDao.getByOwner(owner.storageKey)
             }
         return entities.map(CartEntityMapper::toDomain)
@@ -663,6 +776,32 @@ internal constructor(
     override suspend fun mergeGuestCartToAccount(
         guestSessionId: String,
         targetOwner: CartOwner.Account,
+        rejectOnPriceConflict: Boolean,
+    ): CartMergeResult =
+        mergeGuestCartToAccountInternal(
+            guestSessionId = guestSessionId,
+            targetOwner = targetOwner,
+            rejectOnPriceConflict = rejectOnPriceConflict,
+            parkActiveSessionOnConflict = false,
+        )
+
+    override suspend fun claimAndMergeGuestCartToAccount(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+        rejectOnPriceConflict: Boolean,
+    ): CartMergeResult =
+        mergeGuestCartToAccountInternal(
+            guestSessionId = guestSessionId,
+            targetOwner = targetOwner,
+            rejectOnPriceConflict = rejectOnPriceConflict,
+            parkActiveSessionOnConflict = true,
+        )
+
+    private suspend fun mergeGuestCartToAccountInternal(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+        rejectOnPriceConflict: Boolean,
+        parkActiveSessionOnConflict: Boolean,
     ): CartMergeResult {
         if (!CartRules.isValidGuestSessionId(guestSessionId)) {
             return CartMergeResult.InvalidInput(
@@ -701,6 +840,24 @@ internal constructor(
                         )
                 when (session.state) {
                     GuestSessionEntity.STATE_ACTIVE -> Unit
+                    GuestSessionEntity.STATE_PENDING_MERGE -> {
+                        val boundKey = session.pendingTargetOwnerKey
+                        if (boundKey != targetOwnerKey) {
+                            val boundAccount =
+                                boundKey?.let { CartOwner.fromStorageKey(it) as? CartOwner.Account }
+                            return@run if (boundAccount != null) {
+                                CartMergeResult.SessionConflict(
+                                    guestSessionId = guestSessionId,
+                                    mergedIntoOwner = boundAccount,
+                                )
+                            } else {
+                                CartMergeResult.SessionInactive(
+                                    guestSessionId = guestSessionId,
+                                    reason = GuestSessionInactiveReason.ENDED,
+                                )
+                            }
+                        }
+                    }
                     GuestSessionEntity.STATE_ENDED ->
                         return@run CartMergeResult.SessionInactive(
                             guestSessionId = guestSessionId,
@@ -718,15 +875,26 @@ internal constructor(
 
                 val now = clockMillis()
                 val guestItems = cartDao.getByOwner(guestOwnerKey)
+                val plannedUpdates = mutableListOf<CartEntity>()
+                val plannedInserts = mutableListOf<CartEntity>()
                 var mergedQuantityTotal = 0
 
+                // Pre-validate every guest line BEFORE mutating any cart_items so that when
+                // parkActiveSessionOnConflict=true, a conflict can atomically commit
+                // PENDING_MERGE ownership in SQLite with zero cart_items or receipt mutation.
                 for (guestItem in guestItems) {
                     if (!CartRules.isValidLineQuantity(guestItem.quantity)) {
-                        throw AbortMergeTransactionException(
+                        val conflict =
                             CartMergeResult.InvalidInput(
                                 "Stored guest item id=${guestItem.id} has invalid quantity=${guestItem.quantity}"
                             )
-                        )
+                        if (
+                            parkActiveSessionOnConflict &&
+                                session.state == GuestSessionEntity.STATE_ACTIVE
+                        ) {
+                            parkActiveSessionInsideTx(guestSessionId, targetOwnerKey)
+                        }
+                        return@run conflict
                     }
                     val existingAccountItem =
                         cartDao.findByOwnerFoodAndNote(
@@ -735,21 +903,48 @@ internal constructor(
                             normalizedNote = guestItem.normalizedNote,
                         )
                     if (existingAccountItem != null) {
+                        if (
+                            rejectOnPriceConflict &&
+                                existingAccountItem.unitPriceVnd != guestItem.unitPriceVnd
+                        ) {
+                            val conflict =
+                                CartMergeResult.PriceChangedConflict(
+                                    foodId = guestItem.foodId,
+                                    normalizedNote = guestItem.normalizedNote,
+                                    existingAccountUnitPriceVnd = existingAccountItem.unitPriceVnd,
+                                    guestUnitPriceVnd = guestItem.unitPriceVnd,
+                                )
+                            if (
+                                parkActiveSessionOnConflict &&
+                                    session.state == GuestSessionEntity.STATE_ACTIVE
+                            ) {
+                                parkActiveSessionInsideTx(guestSessionId, targetOwnerKey)
+                            }
+                            return@run conflict
+                        }
                         val mergedQuantity =
                             CartRules.addWithinLineLimit(
                                 existingAccountItem.quantity,
                                 guestItem.quantity,
                             )
-                                ?: throw AbortMergeTransactionException(
-                                    CartMergeResult.QuantityLimitExceeded(
-                                        foodId = guestItem.foodId,
-                                        normalizedNote = guestItem.normalizedNote,
-                                        existingAccountQuantity = existingAccountItem.quantity,
-                                        guestQuantity = guestItem.quantity,
-                                    )
+                        if (mergedQuantity == null) {
+                            val conflict =
+                                CartMergeResult.QuantityLimitExceeded(
+                                    foodId = guestItem.foodId,
+                                    normalizedNote = guestItem.normalizedNote,
+                                    existingAccountQuantity = existingAccountItem.quantity,
+                                    guestQuantity = guestItem.quantity,
                                 )
+                            if (
+                                parkActiveSessionOnConflict &&
+                                    session.state == GuestSessionEntity.STATE_ACTIVE
+                            ) {
+                                parkActiveSessionInsideTx(guestSessionId, targetOwnerKey)
+                            }
+                            return@run conflict
+                        }
                         val takeGuestSnapshot = guestItem.updatedAt >= existingAccountItem.updatedAt
-                        val updatedAccountItem =
+                        plannedUpdates.add(
                             existingAccountItem.copy(
                                 foodName =
                                     if (takeGuestSnapshot) guestItem.foodName
@@ -763,14 +958,9 @@ internal constructor(
                                 quantity = mergedQuantity,
                                 updatedAt = now,
                             )
-                        val affected = cartDao.update(updatedAccountItem)
-                        if (affected != 1) {
-                            throw IllegalStateException(
-                                "Expected 1 updated account cart row for id=${existingAccountItem.id}, got $affected"
-                            )
-                        }
+                        )
                     } else {
-                        cartDao.insert(
+                        plannedInserts.add(
                             CartEntity(
                                 ownerKey = targetOwnerKey,
                                 foodId = guestItem.foodId,
@@ -787,6 +977,18 @@ internal constructor(
                     mergedQuantityTotal += guestItem.quantity
                 }
 
+                for (updatedAccountItem in plannedUpdates) {
+                    val affected = cartDao.update(updatedAccountItem)
+                    if (affected != 1) {
+                        throw IllegalStateException(
+                            "Expected 1 updated account cart row for id=${updatedAccountItem.id}, got $affected"
+                        )
+                    }
+                }
+                for (newAccountItem in plannedInserts) {
+                    cartDao.insert(newAccountItem)
+                }
+
                 if (guestItems.isNotEmpty()) {
                     val deletedGuestRows = cartDao.deleteAllByOwner(guestOwnerKey)
                     if (deletedGuestRows != guestItems.size) {
@@ -796,7 +998,8 @@ internal constructor(
                     }
                 }
 
-                val markedMerged = cartDao.markGuestSessionMerged(guestSessionId, now)
+                val markedMerged =
+                    cartDao.markGuestSessionMerged(guestSessionId, targetOwnerKey, now)
                 if (markedMerged != 1) {
                     throw IllegalStateException(
                         "Expected 1 guest session row marked MERGED for sessionId=$guestSessionId, got $markedMerged"
@@ -820,12 +1023,23 @@ internal constructor(
                     mergedTotalQuantity = mergedQuantityTotal,
                 )
             }
-        } catch (abort: AbortMergeTransactionException) {
-            abort.result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             CartMergeResult.StorageError(e)
+        }
+    }
+
+    private suspend fun parkActiveSessionInsideTx(guestSessionId: String, targetOwnerKey: String) {
+        val parked =
+            cartDao.markGuestSessionPendingMerge(
+                sessionId = guestSessionId,
+                targetOwnerKey = targetOwnerKey,
+            )
+        if (parked != 1) {
+            throw IllegalStateException(
+                "Expected 1 active guest session parked PENDING_MERGE for sessionId=$guestSessionId, got $parked"
+            )
         }
     }
 
@@ -872,6 +1086,7 @@ internal constructor(
                 )
         return when (session.state) {
             GuestSessionEntity.STATE_ACTIVE -> null
+            GuestSessionEntity.STATE_PENDING_MERGE,
             GuestSessionEntity.STATE_ENDED ->
                 CartOperationResult.SessionInactive(
                     guestSessionId = owner.sessionId,
@@ -888,8 +1103,6 @@ internal constructor(
                 )
         }
     }
-
-    private class AbortMergeTransactionException(val result: CartMergeResult) : RuntimeException()
 
     private class AbortOperationTransactionException(val result: CartOperationResult<Nothing>) :
         RuntimeException()

@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.local.dao.CartDao
+import com.example.foodapp.domain.session.CartIsolationLockStore
+import com.example.foodapp.domain.session.SharedPrefsCartIsolationLockStore
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -23,8 +25,14 @@ object DatabaseModule {
                 klass = AppDatabase::class.java,
                 name = AppDatabase.DATABASE_NAME,
             )
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .build()
 
     @Provides fun provideCartDao(database: AppDatabase): CartDao = database.cartDao()
+
+    @Provides
+    @Singleton
+    fun provideCartIsolationLockStore(
+        @ApplicationContext context: Context
+    ): CartIsolationLockStore = SharedPrefsCartIsolationLockStore(context)
 }

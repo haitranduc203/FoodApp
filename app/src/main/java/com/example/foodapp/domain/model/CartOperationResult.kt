@@ -95,6 +95,13 @@ sealed interface CartMergeResult {
         val maxQuantity: Int = CartRules.MAX_LINE_QUANTITY,
     ) : CartMergeResult
 
+    data class PriceChangedConflict(
+        val foodId: String,
+        val normalizedNote: String,
+        val existingAccountUnitPriceVnd: Long,
+        val guestUnitPriceVnd: Long,
+    ) : CartMergeResult
+
     data class InvalidInput(val detail: String) : CartMergeResult
 
     data class StorageError(val cause: Throwable) : CartMergeResult

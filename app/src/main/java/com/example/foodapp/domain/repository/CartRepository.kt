@@ -23,6 +23,35 @@ interface CartRepository {
         clearPreviousItems: Boolean = true
     ): CartOperationResult<CartOwner.Guest>
 
+    /**
+     * Returns all guest sessions currently parked in `PENDING_MERGE` state bound exclusively to
+     * [targetOwner], ordered oldest-first.
+     */
+    suspend fun getPendingGuestOwnersForAccount(
+        targetOwner: CartOwner.Account
+    ): CartOperationResult<List<CartOwner.Guest>>
+
+    /**
+     * Atomically detaches the current `ACTIVE` guest session (if it contains items) into
+     * `PENDING_MERGE` bound durably to [targetOwner] so it cannot be viewed, merged, or discarded
+     * by Guest or any other account. Optionally creates a fresh empty `ACTIVE` guest session in the
+     * same transaction (e.g., on sign-out).
+     */
+    suspend fun parkActiveGuestSessionForAccount(
+        targetOwner: CartOwner.Account,
+        startFreshGuest: Boolean = false,
+    ): CartOperationResult<CartOwner.Guest?>
+
+    /**
+     * Atomically deletes items and marks `ENDED` a `PENDING_MERGE` guest session ONLY when its
+     * persisted `pending_target_owner_key` matches [targetOwner]. Rejects any other account without
+     * modifying rows.
+     */
+    suspend fun discardPendingGuestSessionForAccount(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+    ): CartOperationResult<Unit>
+
     fun observeCart(owner: CartOwner): Flow<List<CartItem>>
 
     suspend fun getCartSnapshot(owner: CartOwner): List<CartItem>
@@ -97,5 +126,24 @@ interface CartRepository {
     suspend fun mergeGuestCartToAccount(
         guestSessionId: String,
         targetOwner: CartOwner.Account,
+        rejectOnPriceConflict: Boolean = false,
     ): CartMergeResult
+
+    /**
+     * Atomically claims ownership of an `ACTIVE` guest session for [targetOwner] and merges it into
+     * [targetOwner]'s cart inside a single transaction. If a validation conflict occurs
+     * (`PriceChangedConflict`, `QuantityLimitExceeded`, or `InvalidInput`) while the session is
+     * `ACTIVE`, commits the session into `PENDING_MERGE` bound durably to [targetOwner] (detaching
+     * `active_slot`) without mutating any `cart_items` or inserting a merge receipt.
+     */
+    suspend fun claimAndMergeGuestCartToAccount(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+        rejectOnPriceConflict: Boolean = false,
+    ): CartMergeResult =
+        mergeGuestCartToAccount(
+            guestSessionId = guestSessionId,
+            targetOwner = targetOwner,
+            rejectOnPriceConflict = rejectOnPriceConflict,
+        )
 }

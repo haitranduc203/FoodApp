@@ -13,7 +13,7 @@ import java.util.UUID
 
 @Database(
     entities = [CartEntity::class, GuestCartMergeEntity::class, GuestSessionEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -130,6 +130,29 @@ abstract class AppDatabase : RoomDatabase() {
                         .use { cursor ->
                             return cursor.moveToFirst()
                         }
+                }
+            }
+
+        /**
+         * Explicit non-destructive migration from schema v2 to schema v3: adds persistent
+         * `pending_target_owner_key` column and index on `guest_sessions` so unmerged/conflicted
+         * guest carts can be atomically detached from the active Guest slot (`active_slot = NULL`,
+         * `state = 'PENDING_MERGE'`) and bound durably to their owning `user:<uid>` across logout,
+         * process death, and database reopen.
+         */
+        val MIGRATION_2_3: Migration =
+            object : Migration(2, 3) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        "ALTER TABLE `guest_sessions` ADD COLUMN `pending_target_owner_key` TEXT DEFAULT NULL"
+                    )
+                    db.execSQL(
+                        """
+                        CREATE INDEX IF NOT EXISTS `idx_guest_sessions_pending_owner`
+                        ON `guest_sessions` (`pending_target_owner_key`)
+                        """
+                            .trimIndent()
+                    )
                 }
             }
     }
