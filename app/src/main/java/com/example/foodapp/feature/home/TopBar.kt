@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -42,13 +43,17 @@ import com.example.foodapp.domain.model.StoreSettings
 fun TopBar(
     storeSettingsState: StoreSettingsUiState = StoreSettingsUiState.Empty,
     onRetryStoreSettings: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
 ) {
     Column(modifier = Modifier.padding(top = 48.dp).padding(horizontal = 16.dp).fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Image(
                 painter = painterResource(R.drawable.profile),
                 contentDescription = stringResource(R.string.cd_profile),
-                modifier = Modifier.size(45.dp).clickable {},
+                modifier =
+                    Modifier.size(45.dp)
+                        .testTag("home_top_profile_button")
+                        .clickable(onClick = onOpenProfile),
             )
             var text by rememberSaveable { mutableStateOf("") }
             TextField(

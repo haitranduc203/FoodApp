@@ -5,6 +5,7 @@ import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.CartRules
 import com.example.foodapp.domain.model.Food
+import com.example.foodapp.domain.model.GuestCartMergeStatus
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.usecase.CartEstimateSummary
 
@@ -91,7 +92,7 @@ sealed interface CartContentState {
     data class ReadError(@get:StringRes @param:StringRes val messageResId: Int) : CartContentState
 
     data class Content(
-        val activeOwner: CartOwner.Guest,
+        val activeOwner: CartOwner,
         val items: List<CartLineUiModel>,
         val estimate: CartEstimateSummary,
     ) : CartContentState
@@ -106,4 +107,6 @@ data class CartScreenUiState(
     val isClearingAll: Boolean = false,
     val dialogState: CartDialogState = CartDialogState.None,
     val actionMessage: CartActionMessage? = null,
+    val isGuestSession: Boolean = true,
+    val guestCartMergeStatus: GuestCartMergeStatus = GuestCartMergeStatus.None,
 )

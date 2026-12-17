@@ -43,6 +43,9 @@ fun HomeRoute(
     onOpenItems: (id: String, title: String) -> Unit,
     onOpenDetail: (foodId: String) -> Unit,
     onOpenCart: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    onOpenOrders: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val storeSettingsState by viewModel.storeSettingsState.collectAsStateWithLifecycle()
@@ -58,6 +61,9 @@ fun HomeRoute(
         onOpenItems = onOpenItems,
         onOpenDetail = onOpenDetail,
         onOpenCart = onOpenCart,
+        onOpenFavorites = onOpenFavorites,
+        onOpenOrders = onOpenOrders,
+        onOpenProfile = onOpenProfile,
         cartBadgeCount = cartBadgeCount,
         onRetryCategories = viewModel::retryCategories,
         onRetryFeaturedFoods = viewModel::retryFeaturedFoods,
@@ -78,13 +84,24 @@ fun HomeScreen(
     onRetryFeaturedFoods: () -> Unit,
     onRetryStoreSettings: () -> Unit,
     onOpenCart: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    onOpenOrders: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
     cartBadgeCount: Int = 0,
     menuSyncState: MenuSyncState = MenuSyncState.Verified(0L),
     onRetryMenuSync: () -> Unit = {},
 ) {
     val scaffoldState = rememberScaffoldState()
     Scaffold(
-        bottomBar = { MyBottomBar(cartBadgeCount = cartBadgeCount, onOpenCart = onOpenCart) },
+        bottomBar = {
+            MyBottomBar(
+                cartBadgeCount = cartBadgeCount,
+                onOpenCart = onOpenCart,
+                onOpenFavorites = onOpenFavorites,
+                onOpenOrders = onOpenOrders,
+                onOpenProfile = onOpenProfile,
+            )
+        },
         scaffoldState = scaffoldState,
     ) { paddingValues ->
         LazyVerticalGrid(
@@ -101,6 +118,7 @@ fun HomeScreen(
                 TopBar(
                     storeSettingsState = storeSettingsState,
                     onRetryStoreSettings = onRetryStoreSettings,
+                    onOpenProfile = onOpenProfile,
                 )
             }
             if (

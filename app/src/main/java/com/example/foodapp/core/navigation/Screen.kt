@@ -20,6 +20,47 @@ sealed class Screen(val route: String) {
     }
 
     data object Cart : Screen("cart")
+
+    data object Login : Screen("auth/login?redirect={redirect}&reason={reason}") {
+        const val ARG_REDIRECT = "redirect"
+        const val ARG_REASON = "reason"
+
+        fun path(redirect: String = REDIRECT_NONE, reason: String = REASON_NONE): String =
+            "auth/login?redirect=${encodeNavArg(redirect)}&reason=${encodeNavArg(reason)}"
+    }
+
+    data object Register : Screen("auth/register?redirect={redirect}") {
+        const val ARG_REDIRECT = "redirect"
+
+        fun path(redirect: String = REDIRECT_NONE): String =
+            "auth/register?redirect=${encodeNavArg(redirect)}"
+    }
+
+    data object ForgotPassword : Screen("auth/forgot-password?email={email}") {
+        const val ARG_EMAIL = "email"
+
+        fun path(email: String = ""): String = "auth/forgot-password?email=${encodeNavArg(email)}"
+    }
+
+    data object Profile : Screen("profile")
+
+    data object Addresses : Screen("addresses")
+
+    data object ChangePassword : Screen("profile/change-password")
+
+    data object AdminDashboard : Screen("admin/dashboard")
+
+    companion object {
+        const val REDIRECT_NONE = ""
+        const val REDIRECT_CART = "cart"
+        const val REDIRECT_ADDRESSES = "addresses"
+        const val REDIRECT_PROFILE = "profile"
+
+        const val REASON_NONE = ""
+        const val REASON_FAVORITE = "favorite"
+        const val REASON_ORDER = "order"
+        const val REASON_ADDRESS = "address"
+    }
 }
 
 private fun encodeNavArg(value: String): String =

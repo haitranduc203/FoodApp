@@ -1,79 +1,486 @@
 package com.example.foodapp.core.navigation
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.foodapp.R
+import com.example.foodapp.domain.model.SessionEvent
+import com.example.foodapp.domain.model.UserRole
+import com.example.foodapp.domain.model.UserSessionState
+import com.example.foodapp.feature.address.AddressBookRoute
+import com.example.foodapp.feature.admin.AdminDashboardScreen
+import com.example.foodapp.feature.auth.ChangePasswordRoute
+import com.example.foodapp.feature.auth.ForgotPasswordRoute
+import com.example.foodapp.feature.auth.LoginRoute
+import com.example.foodapp.feature.auth.RegisterRoute
 import com.example.foodapp.feature.cart.CartRoute
 import com.example.foodapp.feature.fooddetail.FoodDetailRoute
 import com.example.foodapp.feature.home.HomeRoute
 import com.example.foodapp.feature.itemlist.ItemListRoute
+import com.example.foodapp.feature.profile.ProfileRoute
+import kotlinx.coroutines.launch
 
 @Composable
 fun AppNavHost(
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
+    sessionViewModel: SessionViewModel = hiltViewModel(),
 ) {
-    NavHost(
-        navController = navController,
-        startDestination = Screen.Home.route,
-        modifier = modifier,
-    ) {
-        composable(route = Screen.Home.route) {
-            HomeRoute(
-                onOpenItems = { id, title -> navController.navigate(Screen.Items.path(id, title)) },
-                onOpenDetail = { foodId -> navController.navigate(Screen.Detail.path(foodId)) },
-                onOpenCart = { navController.navigateToCartSingleTop() },
-            )
-        }
-        composable(
-            route = Screen.Items.route,
-            arguments =
-                listOf(
-                    navArgument(Screen.Items.ARG_ID) { type = NavType.StringType },
-                    navArgument(Screen.Items.ARG_TITLE) { type = NavType.StringType },
-                ),
-        ) { backStackEntry ->
-            val fallbackTitle =
-                backStackEntry.arguments?.getString(Screen.Items.ARG_TITLE).orEmpty()
-            ItemListRoute(
-                fallbackTitle = fallbackTitle,
-                onBackClick = { navController.navigateUp() },
-                onOpenDetail = { foodId -> navController.navigate(Screen.Detail.path(foodId)) },
-            )
-        }
-        composable(
-            route = Screen.Detail.route,
-            arguments = listOf(navArgument(Screen.Detail.ARG_FOOD_ID) { type = NavType.StringType }),
-        ) {
-            FoodDetailRoute(
-                onBackClick = { navController.navigateUp() },
-                onOpenDetail = { nextFoodId ->
-                    navController.navigate(Screen.Detail.path(nextFoodId))
-                },
-                onOpenCart = { navController.navigateToCartSingleTop() },
-            )
-        }
-        composable(route = Screen.Cart.route) {
-            CartRoute(
-                onBackClick = { navController.navigateUp() },
-                onBackToMenu = {
-                    val poppedToHome =
-                        navController.popBackStack(route = Screen.Home.route, inclusive = false)
-                    if (!poppedToHome) {
-                        navController.navigateUp()
+    val sessionState by sessionViewModel.sessionState.collectAsStateWithLifecycle()
+    val isSessionActionBusy by sessionViewModel.isActionInProgress.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val resources = LocalResources.current
+
+    LaunchedEffect(sessionViewModel, resources) {
+        sessionViewModel.sessionEvents.collect { event ->
+            val message =
+                when (event) {
+                    SessionEvent.SessionExpired -> {
+                        navController.navigateClearingBackStack(Screen.Home.route)
+                        resources.getString(R.string.session_expired_message)
                     }
-                },
+                    SessionEvent.SignedOut -> {
+                        navController.navigateClearingBackStack(Screen.Home.route)
+                        resources.getString(R.string.session_signed_out_message)
+                    }
+                    SessionEvent.AdminRoleRevoked -> {
+                        navController.navigateClearingBackStack(Screen.Home.route)
+                        resources.getString(R.string.session_admin_role_revoked)
+                    }
+                    is SessionEvent.GuestCartMerged ->
+                        resources.getString(
+                            R.string.cart_merge_success,
+                            event.mergedLineCount,
+                            event.mergedTotalQuantity,
+                        )
+                }
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
+        }
+    }
+
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = currentBackStackEntry?.destination?.route
+
+    // Enforce strict role-based navigation and clean back stack across auth transitions.
+    LaunchedEffect(sessionState, currentRoute) {
+        when (sessionState) {
+            is UserSessionState.Admin -> {
+                val allowedForAdmin =
+                    currentRoute == Screen.AdminDashboard.route ||
+                        currentRoute == Screen.ChangePassword.route
+                if (currentRoute != null && !allowedForAdmin) {
+                    navController.navigateClearingBackStack(Screen.AdminDashboard.route)
+                }
+            }
+
+            is UserSessionState.Customer -> {
+                if (currentRoute == Screen.AdminDashboard.route) {
+                    navController.navigateClearingBackStack(Screen.Home.route)
+                }
+            }
+
+            UserSessionState.Guest -> {
+                val protectedForGuest =
+                    currentRoute == Screen.AdminDashboard.route ||
+                        currentRoute == Screen.Addresses.route ||
+                        currentRoute == Screen.ChangePassword.route
+                if (protectedForGuest) {
+                    navController.navigateClearingBackStack(Screen.Home.route)
+                }
+            }
+
+            UserSessionState.Initializing,
+            is UserSessionState.VerifyingRole,
+            is UserSessionState.RoleVerificationFailed -> Unit
+        }
+    }
+
+    fun showTransientNotice(messageResId: Int) {
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = resources.getString(messageResId),
+                duration = SnackbarDuration.Short,
             )
         }
+    }
+
+    fun handleAuthSuccess(role: UserRole, redirect: String) {
+        if (role == UserRole.ADMIN) {
+            navController.navigateClearingBackStack(Screen.AdminDashboard.route)
+            return
+        }
+        val poppedAuth =
+            navController.popBackStack(route = Screen.Login.route, inclusive = true) ||
+                navController.popBackStack(route = Screen.Register.route, inclusive = true)
+        when (redirect) {
+            Screen.REDIRECT_CART -> navController.navigateToCartSingleTop()
+            Screen.REDIRECT_ADDRESSES ->
+                navController.navigate(Screen.Addresses.route) { launchSingleTop = true }
+            Screen.REDIRECT_PROFILE ->
+                navController.navigate(Screen.Profile.route) { launchSingleTop = true }
+            else -> {
+                if (!poppedAuth) {
+                    navController.navigateClearingBackStack(Screen.Home.route)
+                }
+            }
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        when (val state = sessionState) {
+            UserSessionState.Initializing -> {
+                SessionLoadingScreen(messageResId = R.string.session_initializing)
+            }
+
+            is UserSessionState.VerifyingRole -> {
+                SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+            }
+
+            is UserSessionState.RoleVerificationFailed -> {
+                RoleVerificationErrorScreen(
+                    email = state.user.email,
+                    error = state.error,
+                    isBusy = isSessionActionBusy,
+                    onRetry = sessionViewModel::retryRoleVerification,
+                    onSignOut = sessionViewModel::signOut,
+                )
+            }
+
+            UserSessionState.Guest,
+            is UserSessionState.Customer,
+            is UserSessionState.Admin -> {
+                val startDestination =
+                    if (state is UserSessionState.Admin) {
+                        Screen.AdminDashboard.route
+                    } else {
+                        Screen.Home.route
+                    }
+
+                NavHost(
+                    navController = navController,
+                    startDestination = startDestination,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    composable(route = Screen.Home.route) {
+                        HomeRoute(
+                            onOpenItems = { id, title ->
+                                navController.navigate(Screen.Items.path(id, title))
+                            },
+                            onOpenDetail = { foodId ->
+                                navController.navigate(Screen.Detail.path(foodId))
+                            },
+                            onOpenCart = { navController.navigateToCartSingleTop() },
+                            onOpenFavorites = {
+                                if (sessionState is UserSessionState.Guest) {
+                                    navController.navigate(
+                                        Screen.Login.path(reason = Screen.REASON_FAVORITE)
+                                    )
+                                } else {
+                                    showTransientNotice(R.string.feature_favorite_coming_soon)
+                                }
+                            },
+                            onOpenOrders = {
+                                if (sessionState is UserSessionState.Guest) {
+                                    navController.navigate(
+                                        Screen.Login.path(reason = Screen.REASON_ORDER)
+                                    )
+                                } else {
+                                    showTransientNotice(R.string.feature_order_coming_soon)
+                                }
+                            },
+                            onOpenProfile = {
+                                navController.navigate(Screen.Profile.route) {
+                                    launchSingleTop = true
+                                }
+                            },
+                        )
+                    }
+
+                    composable(
+                        route = Screen.Items.route,
+                        arguments =
+                            listOf(
+                                navArgument(Screen.Items.ARG_ID) { type = NavType.StringType },
+                                navArgument(Screen.Items.ARG_TITLE) { type = NavType.StringType },
+                            ),
+                    ) { backStackEntry ->
+                        val fallbackTitle =
+                            backStackEntry.arguments?.getString(Screen.Items.ARG_TITLE).orEmpty()
+                        ItemListRoute(
+                            fallbackTitle = fallbackTitle,
+                            onBackClick = { navController.navigateUp() },
+                            onOpenDetail = { foodId ->
+                                navController.navigate(Screen.Detail.path(foodId))
+                            },
+                        )
+                    }
+
+                    composable(
+                        route = Screen.Detail.route,
+                        arguments =
+                            listOf(
+                                navArgument(Screen.Detail.ARG_FOOD_ID) { type = NavType.StringType }
+                            ),
+                    ) {
+                        FoodDetailRoute(
+                            onBackClick = { navController.navigateUp() },
+                            onOpenDetail = { nextFoodId ->
+                                navController.navigate(Screen.Detail.path(nextFoodId))
+                            },
+                            onOpenCart = { navController.navigateToCartSingleTop() },
+                            onFavoriteClick = {
+                                if (sessionState is UserSessionState.Guest) {
+                                    navController.navigate(
+                                        Screen.Login.path(reason = Screen.REASON_FAVORITE)
+                                    )
+                                } else {
+                                    showTransientNotice(R.string.feature_favorite_coming_soon)
+                                }
+                            },
+                        )
+                    }
+
+                    composable(route = Screen.Cart.route) {
+                        CartRoute(
+                            onBackClick = { navController.navigateUp() },
+                            onBackToMenu = {
+                                val poppedToHome =
+                                    navController.popBackStack(
+                                        route = Screen.Home.route,
+                                        inclusive = false,
+                                    )
+                                if (!poppedToHome) {
+                                    navController.navigateUp()
+                                }
+                            },
+                            onLoginForCheckout = {
+                                navController.navigate(
+                                    Screen.Login.path(redirect = Screen.REDIRECT_CART)
+                                )
+                            },
+                            onRetryGuestCartMerge = sessionViewModel::retryGuestCartMerge,
+                            onDiscardPendingGuestCart = sessionViewModel::discardPendingGuestCart,
+                            onDismissMergeNotice = sessionViewModel::dismissMergeNotice,
+                        )
+                    }
+
+                    composable(
+                        route = Screen.Login.route,
+                        arguments =
+                            listOf(
+                                navArgument(Screen.Login.ARG_REDIRECT) {
+                                    type = NavType.StringType
+                                    defaultValue = Screen.REDIRECT_NONE
+                                },
+                                navArgument(Screen.Login.ARG_REASON) {
+                                    type = NavType.StringType
+                                    defaultValue = Screen.REASON_NONE
+                                },
+                            ),
+                    ) { backStackEntry ->
+                        val redirect =
+                            backStackEntry.arguments?.getString(Screen.Login.ARG_REDIRECT).orEmpty()
+                        val reason =
+                            backStackEntry.arguments?.getString(Screen.Login.ARG_REASON).orEmpty()
+                        val noticeResId =
+                            when (reason) {
+                                Screen.REASON_FAVORITE -> R.string.auth_required_favorite
+                                Screen.REASON_ORDER -> R.string.auth_required_order
+                                Screen.REASON_ADDRESS -> R.string.auth_required_address
+                                else -> null
+                            }
+                        LoginRoute(
+                            noticeMessageResId = noticeResId,
+                            onBackClick = { navController.navigateUp() },
+                            onAuthenticated = { role -> handleAuthSuccess(role, redirect) },
+                            onOpenRegister = {
+                                navController.navigate(Screen.Register.path(redirect = redirect)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenForgotPassword = { email ->
+                                navController.navigate(Screen.ForgotPassword.path(email = email)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                        )
+                    }
+
+                    composable(
+                        route = Screen.Register.route,
+                        arguments =
+                            listOf(
+                                navArgument(Screen.Register.ARG_REDIRECT) {
+                                    type = NavType.StringType
+                                    defaultValue = Screen.REDIRECT_NONE
+                                }
+                            ),
+                    ) { backStackEntry ->
+                        val redirect =
+                            backStackEntry.arguments
+                                ?.getString(Screen.Register.ARG_REDIRECT)
+                                .orEmpty()
+                        RegisterRoute(
+                            onBackClick = { navController.navigateUp() },
+                            onAuthenticated = { role -> handleAuthSuccess(role, redirect) },
+                            onOpenLogin = {
+                                val poppedToLogin =
+                                    navController.popBackStack(
+                                        route = Screen.Login.route,
+                                        inclusive = false,
+                                    )
+                                if (!poppedToLogin) {
+                                    navController.navigate(Screen.Login.path(redirect = redirect)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    composable(
+                        route = Screen.ForgotPassword.route,
+                        arguments =
+                            listOf(
+                                navArgument(Screen.ForgotPassword.ARG_EMAIL) {
+                                    type = NavType.StringType
+                                    defaultValue = ""
+                                }
+                            ),
+                    ) { backStackEntry ->
+                        val initialEmail =
+                            backStackEntry.arguments
+                                ?.getString(Screen.ForgotPassword.ARG_EMAIL)
+                                .orEmpty()
+                        ForgotPasswordRoute(
+                            initialEmail = initialEmail,
+                            onBackClick = { navController.navigateUp() },
+                        )
+                    }
+
+                    composable(route = Screen.Profile.route) {
+                        ProfileRoute(
+                            onBackClick = { navController.navigateUp() },
+                            onOpenLogin = {
+                                navController.navigate(
+                                    Screen.Login.path(redirect = Screen.REDIRECT_PROFILE)
+                                )
+                            },
+                            onOpenRegister = {
+                                navController.navigate(
+                                    Screen.Register.path(redirect = Screen.REDIRECT_PROFILE)
+                                )
+                            },
+                            onOpenAddresses = {
+                                if (sessionState is UserSessionState.Customer) {
+                                    navController.navigate(Screen.Addresses.route) {
+                                        launchSingleTop = true
+                                    }
+                                } else {
+                                    navController.navigate(
+                                        Screen.Login.path(
+                                            redirect = Screen.REDIRECT_ADDRESSES,
+                                            reason = Screen.REASON_ADDRESS,
+                                        )
+                                    )
+                                }
+                            },
+                            onOpenChangePassword = {
+                                if (
+                                    sessionState is UserSessionState.Customer ||
+                                        sessionState is UserSessionState.Admin
+                                ) {
+                                    navController.navigate(Screen.ChangePassword.route) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    composable(route = Screen.Addresses.route) {
+                        if (sessionState is UserSessionState.Customer) {
+                            AddressBookRoute(onBackClick = { navController.navigateUp() })
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+
+                    composable(route = Screen.ChangePassword.route) {
+                        if (
+                            sessionState is UserSessionState.Customer ||
+                                sessionState is UserSessionState.Admin
+                        ) {
+                            ChangePasswordRoute(onBackClick = { navController.navigateUp() })
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+
+                    composable(route = Screen.AdminDashboard.route) {
+                        val adminState = sessionState as? UserSessionState.Admin
+                        if (adminState != null) {
+                            AdminDashboardScreen(
+                                adminSession = adminState,
+                                isActionInProgress = isSessionActionBusy,
+                                onOpenChangePassword = {
+                                    navController.navigate(Screen.ChangePassword.route) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onSignOut = {
+                                    sessionViewModel.signOut()
+                                    navController.navigateClearingBackStack(Screen.Home.route)
+                                },
+                            )
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+                }
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
+        )
     }
 }
 
 internal fun NavHostController.navigateToCartSingleTop() {
     if (currentDestination?.route == Screen.Cart.route) return
     navigate(Screen.Cart.route) { launchSingleTop = true }
+}
+
+internal fun NavHostController.navigateClearingBackStack(targetRoute: String) {
+    navigate(targetRoute) {
+        popUpTo(0) { inclusive = true }
+        launchSingleTop = true
+    }
 }

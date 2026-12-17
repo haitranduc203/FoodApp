@@ -72,6 +72,7 @@ fun FoodDetailRoute(
     onBackClick: () -> Unit,
     onOpenDetail: (foodId: String) -> Unit,
     onOpenCart: () -> Unit = {},
+    onFavoriteClick: () -> Unit = {},
     viewModel: FoodDetailViewModel = hiltViewModel(),
 ) {
     val foodDetailState by viewModel.foodDetailState.collectAsStateWithLifecycle()
@@ -125,6 +126,7 @@ fun FoodDetailRoute(
         recommendedFoodsState = recommendedFoodsState,
         onBackClick = onBackClick,
         onOpenCart = onOpenCart,
+        onFavoriteClick = onFavoriteClick,
         onIncrement = viewModel::incrementQuantity,
         onDecrement = viewModel::decrementQuantity,
         onNoteChange = viewModel::updateNote,
@@ -164,6 +166,7 @@ fun FoodDetailScreen(
     note: String = "",
     cartBadgeCount: Int = 0,
     onOpenCart: () -> Unit = {},
+    onFavoriteClick: () -> Unit = {},
     onNoteChange: (String) -> Unit = {},
     menuSyncState: MenuSyncState = MenuSyncState.Verified(0L),
     isVerifyingAddToCart: Boolean = false,
@@ -272,6 +275,7 @@ fun FoodDetailScreen(
                         onBackClick = onBackClick,
                         cartBadgeCount = cartBadgeCount,
                         onOpenCart = onOpenCart,
+                        onFavoriteClick = onFavoriteClick,
                     )
 
                     TitleNumberRow(

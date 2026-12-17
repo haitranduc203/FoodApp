@@ -21,6 +21,7 @@ import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.repository.CartRepository
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.usecase.ActiveGuestCartState
+import com.example.foodapp.domain.usecase.LiveCartOwnerResolution
 import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.atomic.AtomicBoolean
@@ -88,13 +89,13 @@ constructor(
 
         data object ReadError : DraftOwnerState
 
-        data class Confirmed(val owner: CartOwner.Guest?) : DraftOwnerState
+        data class Confirmed(val owner: CartOwner?) : DraftOwnerState
     }
 
     private sealed interface DraftOwnership {
         data object Unconfirmed : DraftOwnership
 
-        data class Confirmed(val owner: CartOwner.Guest?) : DraftOwnership
+        data class Confirmed(val owner: CartOwner?) : DraftOwnership
     }
 
     private data class ConfirmedCartLinePrice(
@@ -140,7 +141,7 @@ constructor(
     private val draftOwnerStateRef = AtomicReference<DraftOwnerState>(DraftOwnerState.Pending)
     private val draftOwnershipRef = AtomicReference<DraftOwnership>(DraftOwnership.Unconfirmed)
     private val hasEverConfirmedOwner = AtomicBoolean(false)
-    private val lastConfirmedOwnerRef = AtomicReference<CartOwner.Guest?>(null)
+    private val lastConfirmedOwnerRef = AtomicReference<CartOwner?>(null)
     private val isExecutingAtomicFirstAdd = AtomicBoolean(false)
     private val pendingCartStateDuringFirstAdd = AtomicReference<ActiveGuestCartState?>(null)
     @Volatile private var activeAddToCartJob: Job? = null
@@ -460,7 +461,7 @@ constructor(
         if (!_isVerifyingAddToCart.compareAndSet(false, true)) return
 
         val ownerStateAtTap = draftOwnerStateRef.get()
-        val expectedOwner: CartOwner.Guest? =
+        val expectedOwner: CartOwner? =
             when (ownerStateAtTap) {
                 DraftOwnerState.ReadError -> {
                     _addToCartNotice.value =
@@ -536,9 +537,11 @@ constructor(
         val job =
             viewModelScope.launch {
                 try {
-                    val ownerBeforeVerify =
+                    val ownerBeforeVerifyResolution =
                         try {
-                            cartRepository.getActiveGuestOwner()
+                            observeActiveGuestCartUseCase.resolveCurrentLiveCartOwner(
+                                cartRepository
+                            )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -546,9 +549,12 @@ constructor(
                                 AddToCartNotice.Resource(R.string.detail_cart_storage_error)
                             return@launch
                         }
+                    val ownerBeforeVerify = ownerBeforeVerifyResolution.toCartOwnerOrNull()
 
                     if (
-                        ownerBeforeVerify != expectedOwner ||
+                        ownerBeforeVerifyResolution is LiveCartOwnerResolution.Unavailable ||
+                            ownerBeforeVerify != expectedOwner ||
+                            !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
                             !isCurrentConfirmedOwner(expectedOwner) ||
                             draftOwnershipRef.get() != DraftOwnership.Confirmed(expectedOwner)
                     ) {
@@ -622,9 +628,11 @@ constructor(
                                 return@launch
                             }
 
-                            val ownerAfterVerify =
+                            val ownerAfterVerifyResolution =
                                 try {
-                                    cartRepository.getActiveGuestOwner()
+                                    observeActiveGuestCartUseCase.resolveCurrentLiveCartOwner(
+                                        cartRepository
+                                    )
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {
@@ -632,10 +640,15 @@ constructor(
                                         AddToCartNotice.Resource(R.string.detail_cart_storage_error)
                                     return@launch
                                 }
+                            val ownerAfterVerify = ownerAfterVerifyResolution.toCartOwnerOrNull()
 
                             if (_foodId.value != displayedFood.id) return@launch
                             if (
-                                ownerAfterVerify != expectedOwner ||
+                                ownerAfterVerifyResolution is LiveCartOwnerResolution.Unavailable ||
+                                    ownerAfterVerify != expectedOwner ||
+                                    !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(
+                                        expectedOwner
+                                    ) ||
                                     !isCurrentConfirmedOwner(expectedOwner) ||
                                     draftOwnershipRef.get() !=
                                         DraftOwnership.Confirmed(expectedOwner)
@@ -660,6 +673,9 @@ constructor(
 
                             val writeStillValid: () -> Boolean = {
                                 _foodId.value == displayedFood.id &&
+                                    observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(
+                                        expectedOwner
+                                    ) &&
                                     isCurrentConfirmedOwner(expectedOwner) &&
                                     draftOwnershipRef.get() ==
                                         DraftOwnership.Confirmed(expectedOwner) &&
@@ -959,7 +975,7 @@ constructor(
         }
     }
 
-    private fun onConfirmedOwnerObserved(incomingOwner: CartOwner.Guest?) {
+    private fun onConfirmedOwnerObserved(incomingOwner: CartOwner?) {
         val wasEverConfirmed = hasEverConfirmedOwner.getAndSet(true)
         val previousOwner = lastConfirmedOwnerRef.getAndSet(incomingOwner)
         val restored = pendingRestoredDraftRef.getAndSet(null)
@@ -999,7 +1015,7 @@ constructor(
         _isDraftSessionReady.value = true
     }
 
-    private fun isCurrentConfirmedOwner(expectedOwner: CartOwner.Guest?): Boolean {
+    private fun isCurrentConfirmedOwner(expectedOwner: CartOwner?): Boolean {
         val currentState = draftOwnerStateRef.get()
         return currentState is DraftOwnerState.Confirmed && currentState.owner == expectedOwner
     }
@@ -1043,7 +1059,7 @@ constructor(
         }
     }
 
-    private fun resetDraftStateForConfirmedOwner(owner: CartOwner.Guest?) {
+    private fun resetDraftStateForConfirmedOwner(owner: CartOwner?) {
         _quantity.value = MIN_QUANTITY
         _note.value = ""
         draftOwnershipRef.set(DraftOwnership.Confirmed(owner))
@@ -1055,15 +1071,14 @@ constructor(
      * `ownerMarker`) from current in-memory state so `SavedStateHandle` can never combine a new
      * owner marker with unconfirmed or stale fields from a previous guest session.
      */
-    private fun syncDraftToSavedState(owner: CartOwner.Guest?) {
+    private fun syncDraftToSavedState(owner: CartOwner?) {
         savedStateHandle[KEY_QUANTITY] = _quantity.value
         savedStateHandle[KEY_NOTE] = _note.value
         savedStateHandle[KEY_DRAFT_FOOD_ID] = _foodId.value
         savedStateHandle[KEY_DRAFT_OWNER_KEY] = ownerMarkerFor(owner)
     }
 
-    private fun ownerMarkerFor(owner: CartOwner.Guest?): String =
-        owner?.storageKey ?: OWNER_NONE_MARKER
+    private fun ownerMarkerFor(owner: CartOwner?): String = owner?.storageKey ?: OWNER_NONE_MARKER
 
     private fun ensureLiveFoodStillValidForDetailWrite(
         foodId: String,
@@ -1121,13 +1136,13 @@ constructor(
             }
         }
 
-    private fun setQuantity(value: Int, confirmedOwner: CartOwner.Guest?) {
+    private fun setQuantity(value: Int, confirmedOwner: CartOwner?) {
         val clamped = value.coerceIn(MIN_QUANTITY, MAX_QUANTITY)
         _quantity.value = clamped
         syncDraftToSavedState(confirmedOwner)
     }
 
-    private fun setNote(value: String, confirmedOwner: CartOwner.Guest?) {
+    private fun setNote(value: String, confirmedOwner: CartOwner?) {
         _note.value = value
         syncDraftToSavedState(confirmedOwner)
     }

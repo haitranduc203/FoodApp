@@ -75,8 +75,10 @@ import com.example.foodapp.core.ui.components.MenuSyncBanner
 import com.example.foodapp.core.ui.components.StoreSettingsErrorBanner
 import com.example.foodapp.core.ui.components.StoreSettingsLoadingBanner
 import com.example.foodapp.core.ui.theme.FoodAppTheme
+import com.example.foodapp.domain.model.CartMergeConflictReason
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.Food
+import com.example.foodapp.domain.model.GuestCartMergeStatus
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
 import com.example.foodapp.domain.usecase.CartEstimateSummary
@@ -86,6 +88,10 @@ import com.example.foodapp.domain.usecase.CartShippingEstimateStatus
 fun CartRoute(
     onBackClick: () -> Unit,
     onBackToMenu: () -> Unit,
+    onLoginForCheckout: (() -> Unit)? = null,
+    onRetryGuestCartMerge: (acceptPriceChanges: Boolean) -> Unit = {},
+    onDiscardPendingGuestCart: () -> Unit = {},
+    onDismissMergeNotice: () -> Unit = {},
     viewModel: CartViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -108,6 +114,10 @@ fun CartRoute(
         onRetryCartRead = viewModel::retryCartRead,
         onRetryMenuSync = viewModel::retryMenuSync,
         onRetryStoreSettings = viewModel::retryStoreSettings,
+        onLoginForCheckout = onLoginForCheckout,
+        onRetryGuestCartMerge = onRetryGuestCartMerge,
+        onDiscardPendingGuestCart = onDiscardPendingGuestCart,
+        onDismissMergeNotice = onDismissMergeNotice,
     )
 }
 
@@ -130,6 +140,10 @@ fun CartScreen(
     onRetryCartRead: () -> Unit,
     onRetryMenuSync: () -> Unit,
     onRetryStoreSettings: () -> Unit,
+    onLoginForCheckout: (() -> Unit)? = null,
+    onRetryGuestCartMerge: (acceptPriceChanges: Boolean) -> Unit = {},
+    onDiscardPendingGuestCart: () -> Unit = {},
+    onDismissMergeNotice: () -> Unit = {},
 ) {
     val contentState = uiState.contentState
     val canClearAll =
@@ -157,6 +171,8 @@ fun CartScreen(
                 if (contentState is CartContentState.Content && !useInlineSummary) {
                     CartSummaryBar(
                         estimate = contentState.estimate,
+                        isGuestSession = uiState.isGuestSession,
+                        onLoginForCheckout = onLoginForCheckout,
                         modifier =
                             Modifier.windowInsetsPadding(
                                 WindowInsets.safeDrawing.only(
@@ -181,13 +197,26 @@ fun CartScreen(
                 }
 
                 is CartContentState.Empty -> {
-                    CartEmptyContent(
-                        onBackToMenu = onBackToMenu,
+                    Column(
                         modifier =
                             Modifier.fillMaxSize()
                                 .padding(innerPadding)
-                                .verticalScroll(rememberScrollState()),
-                    )
+                                .navigationBarsPadding()
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        GuestCartMergeBanner(
+                            mergeStatus = uiState.guestCartMergeStatus,
+                            onRetryMerge = onRetryGuestCartMerge,
+                            onDiscardGuest = onDiscardPendingGuestCart,
+                            onDismiss = onDismissMergeNotice,
+                        )
+                        CartEmptyContent(
+                            onBackToMenu = onBackToMenu,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
 
                 is CartContentState.Content -> {
@@ -214,6 +243,17 @@ fun CartScreen(
                                     CartActionNoticeBanner(
                                         text = messageText,
                                         onDismiss = onDismissMessage,
+                                    )
+                                }
+                            }
+
+                            if (uiState.guestCartMergeStatus !is GuestCartMergeStatus.None) {
+                                item(key = "cart_guest_merge_banner", contentType = "banner") {
+                                    GuestCartMergeBanner(
+                                        mergeStatus = uiState.guestCartMergeStatus,
+                                        onRetryMerge = onRetryGuestCartMerge,
+                                        onDiscardGuest = onDiscardPendingGuestCart,
+                                        onDismiss = onDismissMergeNotice,
                                     )
                                 }
                             }
@@ -287,6 +327,8 @@ fun CartScreen(
                                 item(key = "cart_summary_inline", contentType = "summary") {
                                     CartSummaryBar(
                                         estimate = contentState.estimate,
+                                        isGuestSession = uiState.isGuestSession,
+                                        onLoginForCheckout = onLoginForCheckout,
                                         modifier =
                                             Modifier.clip(RoundedCornerShape(16.dp))
                                                 .navigationBarsPadding(),
@@ -732,7 +774,12 @@ private fun CartQuantityStepper(
 }
 
 @Composable
-private fun CartSummaryBar(estimate: CartEstimateSummary, modifier: Modifier = Modifier) {
+private fun CartSummaryBar(
+    estimate: CartEstimateSummary,
+    isGuestSession: Boolean = false,
+    onLoginForCheckout: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     Column(
         modifier =
             modifier
@@ -892,33 +939,62 @@ private fun CartSummaryBar(estimate: CartEstimateSummary, modifier: Modifier = M
 
         Spacer(modifier = Modifier.height(2.dp))
 
-        Button(
-            onClick = {},
-            enabled = false,
-            shape = RoundedCornerShape(24.dp),
-            colors =
-                ButtonDefaults.buttonColors(
-                    disabledContainerColor = Color(0xFF555555),
-                    disabledContentColor = Color.White.copy(alpha = 0.78f),
-                ),
-            modifier =
-                Modifier.fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("cart_checkout_disabled_button"),
-        ) {
+        if (isGuestSession && onLoginForCheckout != null) {
+            Button(
+                onClick = onLoginForCheckout,
+                shape = RoundedCornerShape(24.dp),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = colorResource(R.color.green),
+                        contentColor = Color.White,
+                    ),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("cart_login_to_checkout_button"),
+            ) {
+                Text(
+                    text = stringResource(R.string.cart_action_login_to_checkout),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             Text(
-                text = stringResource(R.string.cart_action_checkout_disabled),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = stringResource(R.string.cart_guest_checkout_note),
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Button(
+                onClick = {},
+                enabled = false,
+                shape = RoundedCornerShape(24.dp),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        disabledContainerColor = Color(0xFF555555),
+                        disabledContentColor = Color.White.copy(alpha = 0.78f),
+                    ),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("cart_checkout_disabled_button"),
+            ) {
+                Text(
+                    text = stringResource(R.string.cart_action_checkout_disabled),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                text = stringResource(R.string.cart_checkout_disabled_note),
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
-        Text(
-            text = stringResource(R.string.cart_checkout_disabled_note),
-            color = Color.White.copy(alpha = 0.65f),
-            fontSize = 11.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
@@ -948,6 +1024,180 @@ private fun SummaryRow(
             fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun GuestCartMergeBanner(
+    mergeStatus: GuestCartMergeStatus,
+    onRetryMerge: (acceptPriceChanges: Boolean) -> Unit,
+    onDiscardGuest: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    when (mergeStatus) {
+        GuestCartMergeStatus.None,
+        GuestCartMergeStatus.Merging -> Unit
+
+        is GuestCartMergeStatus.Merged -> {
+            Column(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .background(
+                            colorResource(R.color.green).copy(alpha = 0.2f),
+                            RoundedCornerShape(12.dp),
+                        )
+                        .padding(12.dp)
+                        .testTag("cart_merge_success_banner"),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text =
+                        stringResource(
+                            R.string.cart_merge_success,
+                            mergeStatus.mergedLineCount,
+                            mergeStatus.mergedTotalQuantity,
+                        ),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+                    Text(
+                        text = stringResource(R.string.cart_merge_action_dismiss),
+                        color = colorResource(R.color.green),
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        is GuestCartMergeStatus.Conflict -> {
+            val message =
+                when (mergeStatus.reason) {
+                    CartMergeConflictReason.PRICE_CONFLICT ->
+                        stringResource(R.string.cart_merge_conflict_price)
+                    CartMergeConflictReason.QUANTITY_LIMIT_EXCEEDED ->
+                        stringResource(R.string.cart_merge_conflict_quantity)
+                    CartMergeConflictReason.SESSION_CONFLICT,
+                    CartMergeConflictReason.INVALID_DATA ->
+                        stringResource(R.string.cart_merge_conflict_generic)
+                }
+            Column(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .background(colorResource(R.color.orange), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                        .testTag("cart_merge_conflict_banner"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = message,
+                    color = Color.Black,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (mergeStatus.reason == CartMergeConflictReason.PRICE_CONFLICT) {
+                        Button(
+                            onClick = { onRetryMerge(true) },
+                            colors =
+                                ButtonDefaults.buttonColors(
+                                    containerColor = colorResource(R.color.green),
+                                    contentColor = Color.White,
+                                ),
+                            modifier = Modifier.weight(1f).testTag("cart_merge_accept_price_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cart_merge_action_accept_price),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    } else if (
+                        mergeStatus.reason == CartMergeConflictReason.QUANTITY_LIMIT_EXCEEDED
+                    ) {
+                        Button(
+                            onClick = { onRetryMerge(false) },
+                            colors =
+                                ButtonDefaults.buttonColors(
+                                    containerColor = colorResource(R.color.green),
+                                    contentColor = Color.White,
+                                ),
+                            modifier = Modifier.weight(1f).testTag("cart_merge_retry_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cart_merge_action_retry),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onDiscardGuest,
+                        modifier = Modifier.weight(1f).testTag("cart_merge_discard_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.cart_merge_action_discard_guest),
+                            color = Color.Black,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        is GuestCartMergeStatus.Failed -> {
+            Column(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .background(colorResource(R.color.orange), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                        .testTag("cart_merge_failed_banner"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.cart_merge_failed),
+                    color = Color.Black,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { onRetryMerge(false) },
+                        colors =
+                            ButtonDefaults.buttonColors(
+                                containerColor = colorResource(R.color.green),
+                                contentColor = Color.White,
+                            ),
+                        modifier = Modifier.weight(1f).testTag("cart_merge_retry_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.cart_merge_action_retry),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onDiscardGuest,
+                        modifier = Modifier.weight(1f).testTag("cart_merge_discard_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.cart_merge_action_discard_guest),
+                            color = Color.Black,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

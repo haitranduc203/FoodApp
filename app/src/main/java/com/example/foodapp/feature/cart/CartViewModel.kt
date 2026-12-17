@@ -14,13 +14,16 @@ import com.example.foodapp.domain.model.Category
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.FoodVerificationResult
+import com.example.foodapp.domain.model.GuestCartMergeStatus
 import com.example.foodapp.domain.model.LiveFoodWriteValidity
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
+import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.repository.CartRepository
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.usecase.ActiveGuestCartState
 import com.example.foodapp.domain.usecase.CalculateCartEstimateUseCase
+import com.example.foodapp.domain.usecase.LiveCartOwnerResolution
 import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
 import com.example.foodapp.domain.usecase.StoreSettingsEstimateInput
 import com.example.foodapp.domain.usecase.stateInResettingOnStop
@@ -66,7 +69,7 @@ constructor(
 
     private val localState = MutableStateFlow(LocalInteractionState())
     private val activeJobs = ConcurrentHashMap<String, Job>()
-    private val observedOwnerRef = AtomicReference<CartOwner.Guest?>(null)
+    private val observedOwnerRef = AtomicReference<CartOwner?>(null)
     private val hasObservedAnyOwner = AtomicReference(false)
 
     private val storeSettingsUiFlow =
@@ -103,8 +106,18 @@ constructor(
         }
 
     val uiState: StateFlow<CartScreenUiState> =
-        combine(observedCartFlow, menuSnapshotFlow, localState) { cartState, menu, interaction ->
-                buildUiState(cartState = cartState, menu = menu, interaction = interaction)
+        combine(
+                observedCartFlow,
+                menuSnapshotFlow,
+                localState,
+                observeActiveGuestCartUseCase.sessionState,
+            ) { cartState, menu, interaction, session ->
+                buildUiState(
+                    cartState = cartState,
+                    menu = menu,
+                    interaction = interaction,
+                    session = session,
+                )
             }
             .stateInResettingOnStop(
                 scope = viewModelScope,
@@ -244,9 +257,9 @@ constructor(
                         return@launchItemMutation
                     }
 
-                    val currentOwner =
+                    val currentOwnerResolution =
                         try {
-                            cartRepository.getActiveGuestOwner()
+                            observeActiveGuestCartUseCase.resolveCurrentLiveCartOwner()
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -256,7 +269,13 @@ constructor(
                             )
                             return@launchItemMutation
                         }
-                    if (currentOwner != expectedOwner || observedOwnerRef.get() != expectedOwner) {
+                    val currentOwner = currentOwnerResolution.toCartOwnerOrNull()
+                    if (
+                        currentOwnerResolution is LiveCartOwnerResolution.Unavailable ||
+                            currentOwner != expectedOwner ||
+                            !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
+                            observedOwnerRef.get() != expectedOwner
+                    ) {
                         return@launchItemMutation
                     }
 
@@ -282,7 +301,10 @@ constructor(
                                 expectedFoodId = verifiedFood.id,
                                 expectedUnitPriceVnd = expectedStoredPrice,
                                 isWriteStillValid = {
-                                    observedOwnerRef.get() == expectedOwner &&
+                                    observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(
+                                        expectedOwner
+                                    ) &&
+                                        observedOwnerRef.get() == expectedOwner &&
                                         foodRepository.isVerificationContinuityIntact(
                                             foodId = verifiedFood.id,
                                             verifiedEpoch = requestEpoch,
@@ -363,6 +385,12 @@ constructor(
 
         val expectedOwner = content.activeOwner
         launchItemMutation(expectedOwner = expectedOwner, cartItemId = cartItemId) {
+            if (
+                !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
+                    observedOwnerRef.get() != expectedOwner
+            ) {
+                return@launchItemMutation
+            }
             when (
                 val result =
                     cartRepository.adjustItemQuantity(
@@ -370,6 +398,10 @@ constructor(
                         cartItemId = cartItemId,
                         delta = -1,
                         expectedFoodId = line.foodId,
+                        isWriteStillValid = {
+                            observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) &&
+                                observedOwnerRef.get() == expectedOwner
+                        },
                     )
             ) {
                 is CartOperationResult.Success -> clearMessageIfOwnerMatches(expectedOwner)
@@ -386,6 +418,12 @@ constructor(
 
         val expectedOwner = content.activeOwner
         launchItemMutation(expectedOwner = expectedOwner, cartItemId = cartItemId) {
+            if (
+                !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
+                    observedOwnerRef.get() != expectedOwner
+            ) {
+                return@launchItemMutation
+            }
             when (val result = cartRepository.removeItem(expectedOwner, cartItemId)) {
                 is CartOperationResult.Success -> clearMessageIfOwnerMatches(expectedOwner)
                 else -> handleCommonFailure(expectedOwner, result)
@@ -476,6 +514,12 @@ constructor(
         val expectedOwner = content.activeOwner
         localState.update { it.copy(dialogState = CartDialogState.None) }
         launchItemMutation(expectedOwner = expectedOwner, cartItemId = dialog.cartItemId) {
+            if (
+                !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
+                    observedOwnerRef.get() != expectedOwner
+            ) {
+                return@launchItemMutation
+            }
             when (
                 val result =
                     cartRepository.updateItemNote(
@@ -617,9 +661,9 @@ constructor(
                         return@launchItemMutation
                     }
 
-                    val currentOwner =
+                    val currentOwnerResolution =
                         try {
-                            cartRepository.getActiveGuestOwner()
+                            observeActiveGuestCartUseCase.resolveCurrentLiveCartOwner()
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -629,7 +673,13 @@ constructor(
                             )
                             return@launchItemMutation
                         }
-                    if (currentOwner != expectedOwner || observedOwnerRef.get() != expectedOwner) {
+                    val currentOwner = currentOwnerResolution.toCartOwnerOrNull()
+                    if (
+                        currentOwnerResolution is LiveCartOwnerResolution.Unavailable ||
+                            currentOwner != expectedOwner ||
+                            !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
+                            observedOwnerRef.get() != expectedOwner
+                    ) {
                         return@launchItemMutation
                     }
 
@@ -654,7 +704,10 @@ constructor(
                                 expectedCurrentUnitPriceVnd = expectedStoredPrice,
                                 verifiedFood = verifiedFood,
                                 isWriteStillValid = {
-                                    observedOwnerRef.get() == expectedOwner &&
+                                    observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(
+                                        expectedOwner
+                                    ) &&
+                                        observedOwnerRef.get() == expectedOwner &&
                                         foodRepository.isVerificationContinuityIntact(
                                             foodId = verifiedFood.id,
                                             verifiedEpoch = requestEpoch,
@@ -752,6 +805,12 @@ constructor(
         val job =
             viewModelScope.launch {
                 try {
+                    if (
+                        !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
+                            observedOwnerRef.get() != expectedOwner
+                    ) {
+                        return@launch
+                    }
                     // Uses clearCart(owner), preserving the active guest session (never calls
                     // startNewGuestSession).
                     when (val result = cartRepository.clearCart(expectedOwner)) {
@@ -767,7 +826,7 @@ constructor(
     }
 
     private fun launchItemMutation(
-        expectedOwner: CartOwner.Guest,
+        expectedOwner: CartOwner,
         cartItemId: Long,
         block: suspend () -> Unit,
     ) {
@@ -786,7 +845,7 @@ constructor(
     }
 
     private fun handleOwnerChangeIfNeeded(cartState: ActiveGuestCartState) {
-        val incomingOwner: CartOwner.Guest? =
+        val incomingOwner: CartOwner? =
             when (cartState) {
                 is ActiveGuestCartState.Ready -> cartState.activeOwner
                 is ActiveGuestCartState.Loading -> cartState.activeOwner ?: return
@@ -807,7 +866,7 @@ constructor(
     }
 
     private fun ensureLiveFoodStillValidForIncrement(
-        expectedOwner: CartOwner.Guest,
+        expectedOwner: CartOwner,
         foodId: String,
         expectedPriceVnd: Long,
         verifiedSyncGeneration: Long?,
@@ -861,7 +920,7 @@ constructor(
         }
 
     private fun ensureLiveFoodStillValidForPriceUpdate(
-        expectedOwner: CartOwner.Guest,
+        expectedOwner: CartOwner,
         foodId: String,
         expectedLivePriceVnd: Long,
         verifiedSyncGeneration: Long?,
@@ -914,10 +973,7 @@ constructor(
             }
         }
 
-    private fun handleCommonFailure(
-        expectedOwner: CartOwner.Guest,
-        result: CartOperationResult<*>,
-    ) {
+    private fun handleCommonFailure(expectedOwner: CartOwner, result: CartOperationResult<*>) {
         val message =
             when (result) {
                 is CartOperationResult.SessionInactive ->
@@ -945,10 +1001,7 @@ constructor(
         setMessageIfOwnerMatches(expectedOwner, message)
     }
 
-    private fun setMessageIfOwnerMatches(
-        expectedOwner: CartOwner.Guest,
-        message: CartActionMessage,
-    ) {
+    private fun setMessageIfOwnerMatches(expectedOwner: CartOwner, message: CartActionMessage) {
         if (observedOwnerRef.get() == expectedOwner) {
             localState.update {
                 it.copy(actionMessage = message, actionMessageOwnerKey = expectedOwner.storageKey)
@@ -956,7 +1009,7 @@ constructor(
         }
     }
 
-    private fun clearMessageIfOwnerMatches(expectedOwner: CartOwner.Guest) {
+    private fun clearMessageIfOwnerMatches(expectedOwner: CartOwner) {
         if (observedOwnerRef.get() == expectedOwner) {
             localState.update { it.copy(actionMessage = null, actionMessageOwnerKey = null) }
         }
@@ -966,6 +1019,7 @@ constructor(
         cartState: ActiveGuestCartState,
         menu: MenuSnapshot,
         interaction: LocalInteractionState,
+        session: UserSessionState,
     ): CartScreenUiState {
         val isStorePaused =
             when (val settings = menu.storeSettingsUiState) {
@@ -1036,6 +1090,10 @@ constructor(
                 null
             }
 
+        val isGuestSession = session is UserSessionState.Guest
+        val mergeStatus =
+            (session as? UserSessionState.Customer)?.mergeStatus ?: GuestCartMergeStatus.None
+
         return CartScreenUiState(
             contentState = contentState,
             totalBadgeQuantity = cartState.badgeQuantity,
@@ -1045,6 +1103,8 @@ constructor(
             isClearingAll = interaction.isClearingAll,
             dialogState = safeDialogState,
             actionMessage = safeActionMessage,
+            isGuestSession = isGuestSession,
+            guestCartMergeStatus = mergeStatus,
         )
     }
 

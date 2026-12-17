@@ -24,7 +24,13 @@ import com.example.foodapp.R
 import com.example.foodapp.core.ui.components.CartBadgeBox
 
 @Composable
-fun MyBottomBar(cartBadgeCount: Int = 0, onOpenCart: () -> Unit = {}) {
+fun MyBottomBar(
+    cartBadgeCount: Int = 0,
+    onOpenCart: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    onOpenOrders: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
+) {
     val bottomMenuItemsList = prepareBottomMenu()
     val cartDescription =
         if (cartBadgeCount > 0) {
@@ -42,28 +48,36 @@ fun MyBottomBar(cartBadgeCount: Int = 0, onOpenCart: () -> Unit = {}) {
             bottomMenuItemsList.forEach { bottomMenuItem ->
                 val isCart = bottomMenuItem.id == BOTTOM_NAV_CART
                 val isHome = bottomMenuItem.id == BOTTOM_NAV_HOME
-                val isEnabled = isHome || isCart
-                BottomNavigationItem(
-                    selected = isHome,
-                    enabled = isEnabled,
-                    onClick = {
-                        if (isCart) {
-                            onOpenCart()
-                        }
-                    },
-                    selectedContentColor = Color.White,
-                    unselectedContentColor =
-                        Color.White.copy(alpha = if (isEnabled) 0.85f else 0.35f),
-                    modifier =
-                        if (isCart) {
+                val isFavorite = bottomMenuItem.id == BOTTOM_NAV_FAVORITE
+                val isOrder = bottomMenuItem.id == BOTTOM_NAV_ORDER
+                val isProfile = bottomMenuItem.id == BOTTOM_NAV_PROFILE
+                val itemModifier =
+                    when {
+                        isCart ->
                             Modifier.testTag("home_bottom_cart_tab").semantics(
                                 mergeDescendants = true
                             ) {
                                 contentDescription = cartDescription
                             }
-                        } else {
-                            Modifier
-                        },
+                        isFavorite -> Modifier.testTag("home_bottom_favorite_tab")
+                        isOrder -> Modifier.testTag("home_bottom_order_tab")
+                        isProfile -> Modifier.testTag("home_bottom_profile_tab")
+                        else -> Modifier.testTag("home_bottom_home_tab")
+                    }
+                BottomNavigationItem(
+                    selected = isHome,
+                    enabled = true,
+                    onClick = {
+                        when {
+                            isCart -> onOpenCart()
+                            isFavorite -> onOpenFavorites()
+                            isOrder -> onOpenOrders()
+                            isProfile -> onOpenProfile()
+                        }
+                    },
+                    selectedContentColor = Color.White,
+                    unselectedContentColor = Color.White.copy(alpha = 0.85f),
+                    modifier = itemModifier,
                     icon = {
                         if (isCart) {
                             CartBadgeBox(totalQuantity = cartBadgeCount) {
@@ -105,17 +119,17 @@ fun prepareBottomMenu(): List<BottomMenuItem> {
             icon = painterResource(id = R.drawable.btn_2),
         ),
         BottomMenuItem(
-            id = "favorite",
+            id = BOTTOM_NAV_FAVORITE,
             label = stringResource(R.string.nav_favorite),
             icon = painterResource(id = R.drawable.btn_3),
         ),
         BottomMenuItem(
-            id = "order",
+            id = BOTTOM_NAV_ORDER,
             label = stringResource(R.string.nav_order),
             icon = painterResource(id = R.drawable.btn_4),
         ),
         BottomMenuItem(
-            id = "profile",
+            id = BOTTOM_NAV_PROFILE,
             label = stringResource(R.string.nav_profile),
             icon = painterResource(id = R.drawable.btn_5),
         ),
@@ -124,3 +138,6 @@ fun prepareBottomMenu(): List<BottomMenuItem> {
 
 private const val BOTTOM_NAV_HOME = "home"
 private const val BOTTOM_NAV_CART = "cart"
+private const val BOTTOM_NAV_FAVORITE = "favorite"
+private const val BOTTOM_NAV_ORDER = "order"
+private const val BOTTOM_NAV_PROFILE = "profile"

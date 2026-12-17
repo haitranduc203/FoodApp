@@ -35,9 +35,10 @@ fun HeaderSection(
     onBackClick: () -> Unit = {},
     cartBadgeCount: Int = 0,
     onOpenCart: () -> Unit = {},
+    onFavoriteClick: () -> Unit = {},
 ) {
     ConstraintLayout(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-        val (back, cartBtn, mainImage, arc) = createRefs()
+        val (back, favBtn, cartBtn, mainImage, arc) = createRefs()
         FoodAsyncImage(
             imagePath = item.imagePath,
             contentDescription = item.name,
@@ -59,6 +60,14 @@ fun HeaderSection(
                 Modifier.constrainAs(back) {
                     top.linkTo(parent.top)
                     start.linkTo(parent.start)
+                },
+        )
+        DetailFavoriteButton(
+            onClick = onFavoriteClick,
+            modifier =
+                Modifier.constrainAs(favBtn) {
+                    top.linkTo(parent.top)
+                    end.linkTo(cartBtn.start)
                 },
         )
         DetailCartButton(
@@ -91,6 +100,37 @@ private fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
         contentDescription = stringResource(R.string.cd_back),
         modifier = modifier.padding(start = 16.dp, top = 48.dp).clickable { onClick() },
     )
+}
+
+@Composable
+private fun DetailFavoriteButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val description = stringResource(R.string.cd_favorite)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .padding(end = 6.dp, top = 48.dp)
+                .size(48.dp)
+                .semantics(mergeDescendants = true) { contentDescription = description }
+                .testTag("detail_favorite_button")
+                .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.size(40.dp)
+                    .background(
+                        color = colorResource(R.color.black3).copy(alpha = 0.88f),
+                        shape = CircleShape,
+                    ),
+        ) {
+            Image(
+                painter = painterResource(R.drawable.btn_3),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
 }
 
 @Composable
