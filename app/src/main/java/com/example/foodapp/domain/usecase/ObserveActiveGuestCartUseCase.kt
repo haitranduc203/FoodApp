@@ -4,7 +4,11 @@ import com.example.foodapp.di.ApplicationScope
 import com.example.foodapp.domain.model.CartItem
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.CartTotalResult
+import com.example.foodapp.domain.model.GuestCartMergeStatus
+import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.repository.CartRepository
+import com.example.foodapp.domain.session.CartIsolationState
+import com.example.foodapp.domain.session.SessionStateProvider
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
@@ -24,6 +28,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -33,15 +39,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed interface ActiveGuestCartState {
-    val activeOwner: CartOwner.Guest?
+    val activeOwner: CartOwner?
     val badgeQuantity: Int
 
-    data class Loading(override val activeOwner: CartOwner.Guest? = null) : ActiveGuestCartState {
+    data class Loading(override val activeOwner: CartOwner? = null) : ActiveGuestCartState {
         override val badgeQuantity: Int = 0
     }
 
     data class Ready(
-        override val activeOwner: CartOwner.Guest?,
+        override val activeOwner: CartOwner?,
         val items: List<CartItem>,
         val totalQuantity: Int,
         val subtotalVnd: Long,
@@ -51,10 +57,25 @@ sealed interface ActiveGuestCartState {
             get() = totalQuantity.coerceAtLeast(0)
     }
 
-    data class ReadError(val cause: Throwable, override val activeOwner: CartOwner.Guest? = null) :
+    data class ReadError(val cause: Throwable, override val activeOwner: CartOwner? = null) :
         ActiveGuestCartState {
         override val badgeQuantity: Int = 0
     }
+}
+
+sealed interface LiveCartOwnerResolution {
+    data class Guest(val owner: CartOwner.Guest?) : LiveCartOwnerResolution
+
+    data class Account(val owner: CartOwner.Account) : LiveCartOwnerResolution
+
+    data object Unavailable : LiveCartOwnerResolution
+
+    fun toCartOwnerOrNull(): CartOwner? =
+        when (this) {
+            is Guest -> owner
+            is Account -> owner
+            Unavailable -> null
+        }
 }
 
 object CartBadgeFormatter {
@@ -69,12 +90,17 @@ object CartBadgeFormatter {
 }
 
 /**
- * Single shared reactive source for the active guest cart across Home, FoodDetail, and Cart.
+ * Single shared reactive source for the active Room cart across Home, FoodDetail, and Cart.
  *
- * Uses `observeActiveGuestOwner()` + `flatMapLatest { observeCart(owner) }` backed by a single
- * shared Room subscription. Whenever the active guest session changes, the old owner's stream is
- * cancelled immediately and a `Loading(newOwner)` state (with badge 0 and empty items) is emitted
- * before the new owner's rows arrive so stale data from a previous guest session never leaks.
+ * Driven by [SessionStateProvider]:
+ * - In [UserSessionState.Guest], observes Room's active guest session (`observeActiveGuestOwner()`
+ *     + `observeCart(guestOwner)`).
+ * - In verified [UserSessionState.Customer] (once any guest cart merge completes), observes the
+ *   customer's UID-scoped cart (`CartOwner.Account(uid)`).
+ * - During [UserSessionState.Initializing], [UserSessionState.VerifyingRole],
+ *   [UserSessionState.RoleVerificationFailed], [UserSessionState.Admin], or active
+ *   [GuestCartMergeStatus.Merging], emits [ActiveGuestCartState.Loading] (`activeOwner = null`,
+ *   badge `0`) so stale items/badges/drafts never leak across sessions.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
@@ -84,34 +110,97 @@ internal constructor(
     private val calculateCartTotalUseCase: CalculateCartTotalUseCase,
     @param:ApplicationScope private val applicationScope: CoroutineScope,
     stopTimeoutMillis: Long,
+    private val sessionStateProvider: SessionStateProvider = StaticGuestSessionStateProvider,
 ) {
     @Inject
     constructor(
         cartRepository: CartRepository,
         calculateCartTotalUseCase: CalculateCartTotalUseCase,
         @ApplicationScope applicationScope: CoroutineScope,
+        sessionStateProvider: SessionStateProvider,
     ) : this(
         cartRepository = cartRepository,
         calculateCartTotalUseCase = calculateCartTotalUseCase,
         applicationScope = applicationScope,
         stopTimeoutMillis = DEFAULT_STOP_TIMEOUT_MILLIS,
+        sessionStateProvider = sessionStateProvider,
     )
 
-    private data class TaggedCartState(val triggerSeq: Long, val state: ActiveGuestCartState)
+    internal constructor(
+        cartRepository: CartRepository,
+        calculateCartTotalUseCase: CalculateCartTotalUseCase,
+        applicationScope: CoroutineScope,
+    ) : this(
+        cartRepository = cartRepository,
+        calculateCartTotalUseCase = calculateCartTotalUseCase,
+        applicationScope = applicationScope,
+        stopTimeoutMillis = DEFAULT_STOP_TIMEOUT_MILLIS,
+        sessionStateProvider = StaticGuestSessionStateProvider,
+    )
+
+    private sealed interface SessionCartScope {
+        data object Guest : SessionCartScope
+
+        data class Account(val owner: CartOwner.Account) : SessionCartScope
+
+        data class RecoveryRequired(val cause: Throwable) : SessionCartScope
+
+        data object Unavailable : SessionCartScope
+    }
+
+    private data class SessionTrigger(val triggerSeq: Long, val scope: SessionCartScope)
+
+    private data class TaggedCartState(
+        val triggerSeq: Long,
+        val scope: SessionCartScope,
+        val state: ActiveGuestCartState,
+    )
 
     private class OwnerVerificationReadFailedException(val causeError: Throwable) :
         CancellationException()
 
-    private val retryTrigger = MutableStateFlow(0L)
+    val sessionState: StateFlow<UserSessionState>
+        get() = sessionStateProvider.sessionState
+
+    private val sessionTriggerFlow =
+        MutableStateFlow(
+            SessionTrigger(
+                triggerSeq = 0L,
+                scope =
+                    toCartScope(
+                        sessionStateProvider.sessionState.value,
+                        sessionStateProvider.cartIsolationState.value,
+                    ),
+            )
+        )
+
+    init {
+        if (sessionStateProvider !== StaticGuestSessionStateProvider) {
+            applicationScope.launch {
+                combine(
+                        sessionStateProvider.sessionState,
+                        sessionStateProvider.cartIsolationState,
+                        ::toCartScope,
+                    )
+                    .distinctUntilChanged()
+                    .collect { scope ->
+                        sessionTriggerFlow.update { current ->
+                            if (current.scope == scope) current else current.copy(scope = scope)
+                        }
+                    }
+            }
+        }
+    }
 
     private val taggedCartState: StateFlow<TaggedCartState> =
-        createTaggedCartStateFlow(retryTrigger)
+        createTaggedCartStateFlow(sessionTriggerFlow)
             .stateInResettingOnStop(
                 scope = applicationScope,
                 stopTimeoutMillis = stopTimeoutMillis,
                 initialValue =
                     TaggedCartState(
                         triggerSeq = INITIAL_UNSTARTED_SEQ,
+                        scope = SessionCartScope.Unavailable,
                         state = ActiveGuestCartState.Loading(activeOwner = null),
                     ),
             )
@@ -119,18 +208,69 @@ internal constructor(
     val cartState: StateFlow<ActiveGuestCartState> = MappedStateFlow(taggedCartState) { it.state }
 
     fun retry() {
-        retryTrigger.update { it + 1L }
+        if (sessionStateProvider.cartIsolationState.value is CartIsolationState.RecoveryRequired) {
+            applicationScope.launch {
+                sessionStateProvider.attemptCartIsolationRecovery()
+                sessionTriggerFlow.update { current ->
+                    current.copy(
+                        triggerSeq = current.triggerSeq + 1L,
+                        scope =
+                            toCartScope(
+                                sessionStateProvider.sessionState.value,
+                                sessionStateProvider.cartIsolationState.value,
+                            ),
+                    )
+                }
+            }
+            return
+        }
+        sessionTriggerFlow.update { current ->
+            current.copy(
+                triggerSeq = current.triggerSeq + 1L,
+                scope =
+                    toCartScope(
+                        sessionStateProvider.sessionState.value,
+                        sessionStateProvider.cartIsolationState.value,
+                    ),
+            )
+        }
+    }
+
+    fun isOwnerCurrentlyAllowed(expectedOwner: CartOwner?): Boolean {
+        val currentScope =
+            toCartScope(
+                sessionStateProvider.sessionState.value,
+                sessionStateProvider.cartIsolationState.value,
+            )
+        return when (currentScope) {
+            SessionCartScope.Guest -> expectedOwner == null || expectedOwner is CartOwner.Guest
+            is SessionCartScope.Account -> expectedOwner == currentScope.owner
+            is SessionCartScope.RecoveryRequired,
+            SessionCartScope.Unavailable -> false
+        }
+    }
+
+    suspend fun resolveCurrentLiveCartOwner(
+        guestOwnerReader: CartRepository = cartRepository
+    ): LiveCartOwnerResolution {
+        return when (
+            val currentScope =
+                toCartScope(
+                    sessionStateProvider.sessionState.value,
+                    sessionStateProvider.cartIsolationState.value,
+                )
+        ) {
+            SessionCartScope.Guest ->
+                LiveCartOwnerResolution.Guest(guestOwnerReader.getActiveGuestOwner())
+            is SessionCartScope.Account -> LiveCartOwnerResolution.Account(currentScope.owner)
+            is SessionCartScope.RecoveryRequired,
+            SessionCartScope.Unavailable -> LiveCartOwnerResolution.Unavailable
+        }
     }
 
     /**
-     * Subscribes to the shared [cartState] while verifying the live active guest owner from
-     * [CartRepository.getActiveGuestOwner] on collection start and on every explicit [retry]
-     * trigger. Wrapping the verification pass in [retryTrigger] ensures that even when an initial
-     * owner read fails with [ActiveGuestCartState.ReadError], clicking Retry restarts both owner
-     * verification and the shared Room cart stream cleanly without duplicating Room listeners. Any
-     * stale cached emission from an earlier retry generation or previous guest owner is suppressed
-     * so returning collectors only observe safe [ActiveGuestCartState.Loading] followed by the
-     * current owner's state.
+     * Subscribes to the shared [cartState] while verifying the live active cart owner on collection
+     * start, on every session scope transition, and on every explicit [retry] trigger.
      */
     fun observeCartStateVerifiedOnStart(): Flow<ActiveGuestCartState> = channelFlow {
         send(ActiveGuestCartState.Loading(activeOwner = null))
@@ -138,32 +278,48 @@ internal constructor(
         val bridgeJob = launch {
             taggedCartState.collect { tagged -> taggedUpdates.value = tagged }
         }
-        var isFirstTrigger = true
+        var isFirstEmission = true
         try {
-            retryTrigger.collectLatest { triggerSeq ->
-                if (isFirstTrigger) {
-                    isFirstTrigger = false
+            sessionTriggerFlow.collectLatest { (triggerSeq, scope) ->
+                if (isFirstEmission) {
+                    isFirstEmission = false
                 } else {
                     send(ActiveGuestCartState.Loading(activeOwner = null))
                 }
-                val ownerAtStart =
-                    try {
-                        cartRepository.getActiveGuestOwner()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        LOGGER.log(
-                            Level.WARNING,
-                            "Failed to verify active guest owner on cart resubscription",
-                            e,
-                        )
-                        send(ActiveGuestCartState.ReadError(cause = e))
-                        return@collectLatest
+
+                if (scope is SessionCartScope.Unavailable) {
+                    return@collectLatest
+                }
+                if (scope is SessionCartScope.RecoveryRequired) {
+                    send(ActiveGuestCartState.ReadError(cause = scope.cause))
+                    return@collectLatest
+                }
+
+                val ownerAtStart: CartOwner? =
+                    when (scope) {
+                        SessionCartScope.Guest ->
+                            try {
+                                cartRepository.getActiveGuestOwner()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                LOGGER.log(
+                                    Level.WARNING,
+                                    "Failed to verify active guest owner on cart resubscription",
+                                    e,
+                                )
+                                send(ActiveGuestCartState.ReadError(cause = e))
+                                return@collectLatest
+                            }
+                        is SessionCartScope.Account -> scope.owner
+                        is SessionCartScope.RecoveryRequired,
+                        SessionCartScope.Unavailable -> return@collectLatest
                     }
+
                 var syncedWithLiveOwner = false
                 try {
                     taggedUpdates.filterNotNull().collect { tagged ->
-                        if (tagged.triggerSeq < triggerSeq) {
+                        if (tagged.triggerSeq < triggerSeq || tagged.scope != scope) {
                             return@collect
                         }
                         val state = tagged.state
@@ -177,18 +333,24 @@ internal constructor(
                                     is ActiveGuestCartState.ReadError -> true
                                 }
                             if (!matchesStartOwner) {
-                                val latestOwner =
-                                    try {
-                                        cartRepository.getActiveGuestOwner()
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        LOGGER.log(
-                                            Level.WARNING,
-                                            "Failed to re-verify active guest owner during cart sync",
-                                            e,
-                                        )
-                                        throw OwnerVerificationReadFailedException(e)
+                                val latestOwner: CartOwner? =
+                                    when (scope) {
+                                        SessionCartScope.Guest ->
+                                            try {
+                                                cartRepository.getActiveGuestOwner()
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                LOGGER.log(
+                                                    Level.WARNING,
+                                                    "Failed to re-verify active guest owner during cart sync",
+                                                    e,
+                                                )
+                                                throw OwnerVerificationReadFailedException(e)
+                                            }
+                                        is SessionCartScope.Account -> scope.owner
+                                        is SessionCartScope.RecoveryRequired,
+                                        SessionCartScope.Unavailable -> null
                                     }
                                 if (stateOwner != latestOwner) {
                                     return@collect
@@ -216,47 +378,88 @@ internal constructor(
     }
 
     internal fun createCartStateFlow(trigger: Flow<Long>): Flow<ActiveGuestCartState> =
-        createTaggedCartStateFlow(trigger).map { it.state }
-
-    private fun createTaggedCartStateFlow(trigger: Flow<Long>): Flow<TaggedCartState> =
-        trigger.flatMapLatest { triggerSeq ->
-            cartRepository
-                .observeActiveGuestOwner()
-                .flatMapLatest { owner ->
-                    if (owner == null) {
-                        flowOf(
-                            ActiveGuestCartState.Ready(
-                                activeOwner = null,
-                                items = emptyList(),
-                                totalQuantity = 0,
-                                subtotalVnd = 0L,
-                                hasCalculationError = false,
-                            )
-                        )
-                    } else {
-                        cartRepository
-                            .observeCart(owner)
-                            .map { items -> buildReadyState(owner, items) }
-                            .onStart { emit(ActiveGuestCartState.Loading(activeOwner = owner)) }
-                    }
-                }
-                .onStart { emit(ActiveGuestCartState.Loading(activeOwner = null)) }
-                .catch { error ->
-                    if (error is CancellationException) throw error
-                    LOGGER.log(
-                        Level.WARNING,
-                        "Failed to observe active guest cart from Room",
-                        error,
+        createTaggedCartStateFlow(
+                trigger.map { seq ->
+                    SessionTrigger(
+                        seq,
+                        toCartScope(
+                            sessionStateProvider.sessionState.value,
+                            sessionStateProvider.cartIsolationState.value,
+                        ),
                     )
-                    emit(ActiveGuestCartState.ReadError(cause = error))
                 }
-                .map { state -> TaggedCartState(triggerSeq = triggerSeq, state = state) }
+            )
+            .map { it.state }
+
+    private fun createTaggedCartStateFlow(trigger: Flow<SessionTrigger>): Flow<TaggedCartState> =
+        trigger.flatMapLatest { (triggerSeq, scope) ->
+            val stateFlow: Flow<ActiveGuestCartState> =
+                when (scope) {
+                    SessionCartScope.Unavailable ->
+                        flowOf(ActiveGuestCartState.Loading(activeOwner = null))
+                    is SessionCartScope.RecoveryRequired ->
+                        flowOf(ActiveGuestCartState.ReadError(cause = scope.cause))
+                    SessionCartScope.Guest ->
+                        cartRepository
+                            .observeActiveGuestOwner()
+                            .flatMapLatest { owner ->
+                                if (owner == null) {
+                                    flowOf(
+                                        ActiveGuestCartState.Ready(
+                                            activeOwner = null,
+                                            items = emptyList(),
+                                            totalQuantity = 0,
+                                            subtotalVnd = 0L,
+                                            hasCalculationError = false,
+                                        )
+                                    )
+                                } else {
+                                    cartRepository
+                                        .observeCart(owner)
+                                        .map { items -> buildReadyState(owner, items) }
+                                        .onStart {
+                                            emit(ActiveGuestCartState.Loading(activeOwner = owner))
+                                        }
+                                }
+                            }
+                            .onStart { emit(ActiveGuestCartState.Loading(activeOwner = null)) }
+                            .catch { error ->
+                                if (error is CancellationException) throw error
+                                LOGGER.log(
+                                    Level.WARNING,
+                                    "Failed to observe active guest cart from Room",
+                                    error,
+                                )
+                                emit(ActiveGuestCartState.ReadError(cause = error))
+                            }
+                    is SessionCartScope.Account ->
+                        cartRepository
+                            .observeCart(scope.owner)
+                            .map { items -> buildReadyState(scope.owner, items) }
+                            .onStart {
+                                emit(ActiveGuestCartState.Loading(activeOwner = scope.owner))
+                            }
+                            .catch { error ->
+                                if (error is CancellationException) throw error
+                                LOGGER.log(
+                                    Level.WARNING,
+                                    "Failed to observe account cart from Room",
+                                    error,
+                                )
+                                emit(
+                                    ActiveGuestCartState.ReadError(
+                                        cause = error,
+                                        activeOwner = scope.owner,
+                                    )
+                                )
+                            }
+                }
+            stateFlow.map { state ->
+                TaggedCartState(triggerSeq = triggerSeq, scope = scope, state = state)
+            }
         }
 
-    private fun buildReadyState(
-        owner: CartOwner.Guest,
-        items: List<CartItem>,
-    ): ActiveGuestCartState {
+    private fun buildReadyState(owner: CartOwner, items: List<CartItem>): ActiveGuestCartState {
         return when (val totalResult = calculateCartTotalUseCase(items)) {
             is CartTotalResult.Success ->
                 ActiveGuestCartState.Ready(
@@ -288,11 +491,43 @@ internal constructor(
         }
     }
 
+    private fun toCartScope(
+        session: UserSessionState,
+        isolationState: CartIsolationState,
+    ): SessionCartScope =
+        when (session) {
+            UserSessionState.Guest ->
+                if (isolationState is CartIsolationState.RecoveryRequired) {
+                    SessionCartScope.RecoveryRequired(
+                        cause =
+                            isolationState.cause
+                                ?: IllegalStateException("Cart isolation recovery required")
+                    )
+                } else {
+                    SessionCartScope.Guest
+                }
+            is UserSessionState.Customer ->
+                if (session.mergeStatus is GuestCartMergeStatus.Merging) {
+                    SessionCartScope.Unavailable
+                } else {
+                    SessionCartScope.Account(session.cartOwner)
+                }
+            UserSessionState.Initializing,
+            is UserSessionState.VerifyingRole,
+            is UserSessionState.RoleVerificationFailed,
+            is UserSessionState.Admin -> SessionCartScope.Unavailable
+        }
+
     internal companion object {
         const val DEFAULT_STOP_TIMEOUT_MILLIS = 5_000L
         private const val INITIAL_UNSTARTED_SEQ = -1L
         val LOGGER: Logger = Logger.getLogger(ObserveActiveGuestCartUseCase::class.java.simpleName)
     }
+}
+
+private object StaticGuestSessionStateProvider : SessionStateProvider {
+    override val sessionState: StateFlow<UserSessionState> =
+        MutableStateFlow<UserSessionState>(UserSessionState.Guest)
 }
 
 @OptIn(ExperimentalForInheritanceCoroutinesApi::class)

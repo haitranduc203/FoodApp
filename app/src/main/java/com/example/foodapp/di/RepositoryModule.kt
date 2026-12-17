@@ -1,9 +1,15 @@
 package com.example.foodapp.di
 
 import com.example.foodapp.data.repository.CartRepositoryImpl
+import com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl
+import com.example.foodapp.data.repository.FirebaseUserRepositoryImpl
 import com.example.foodapp.data.repository.FoodRepositoryImpl
+import com.example.foodapp.domain.repository.AuthRepository
 import com.example.foodapp.domain.repository.CartRepository
 import com.example.foodapp.domain.repository.FoodRepository
+import com.example.foodapp.domain.repository.UserRepository
+import com.example.foodapp.domain.session.SessionStateProvider
+import com.example.foodapp.domain.session.UserSessionManager
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -13,6 +19,20 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindAuthRepository(authRepositoryImpl: FirebaseAuthRepositoryImpl): AuthRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindUserRepository(userRepositoryImpl: FirebaseUserRepositoryImpl): UserRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindSessionStateProvider(
+        userSessionManager: UserSessionManager
+    ): SessionStateProvider
 
     @Binds
     @Singleton

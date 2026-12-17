@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import com.example.foodapp.domain.repository.FoodRepository
+import com.example.foodapp.domain.session.UserSessionManager
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -11,6 +12,7 @@ import javax.inject.Inject
 class FoodApplication : Application() {
 
     @Inject lateinit var foodRepository: FoodRepository
+    @Inject lateinit var userSessionManager: UserSessionManager
 
     private var startedActivityCount: Int = 0
     private var hasEnteredBackground: Boolean = false
@@ -28,6 +30,7 @@ class FoodApplication : Application() {
                     if (wasZero && hasEnteredBackground) {
                         hasEnteredBackground = false
                         foodRepository.onAppForegrounded()
+                        userSessionManager.onAppForegrounded()
                     }
                 }
 
