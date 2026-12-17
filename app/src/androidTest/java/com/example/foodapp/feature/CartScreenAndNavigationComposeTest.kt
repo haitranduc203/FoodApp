@@ -285,41 +285,40 @@ class CartScreenAndNavigationComposeTest {
         composeTestRule.waitForIdle()
         assertEquals(Screen.Home.route, navController.currentDestination?.route)
 
-        // Open Detail from Home
+        // Open Detail from Home and wait until draft session + Add button are genuinely ready
         composeTestRule.onNodeWithText("Pizza phô mai Margherita").performClick()
         composeTestRule.waitForIdle()
         assertEquals(Screen.Detail.route, navController.currentDestination?.route)
+        composeTestRule.waitUntil(5_000L) {
+            detailVm.isDraftSessionReady.value && detailVm.canAddCurrentFoodToCart()
+        }
 
         // TC03-04: Add "  Ít cay  ", then "Ít cay", then "Không hành" -> 2 Room lines, badge 3
         val addBtn = context.getString(R.string.action_add_to_cart)
-        composeTestRule.onNodeWithTag("detail_note_input").performTextInput("  Ít cay  ")
-        composeTestRule.onNodeWithText(addBtn).performClick()
-        composeTestRule.waitUntil(5_000L) {
-            runBlocking {
-                val g = cartRepo.getActiveGuestOwner()
-                g != null && cartRepo.getCartSnapshot(g).sumOf { it.quantity } == 1
+        fun addWithNoteAndAwaitTotal(noteInput: String, clearFirst: Boolean, expectedQty: Int) {
+            val noteField = composeTestRule.onNodeWithTag("detail_note_input")
+            noteField.performScrollTo().assertIsEnabled()
+            if (clearFirst) {
+                noteField.performTextClearance()
+                composeTestRule.waitUntil(5_000L) { detailVm.note.value.isEmpty() }
             }
+            noteField.performTextInput(noteInput)
+            composeTestRule.waitUntil(5_000L) { detailVm.note.value == noteInput }
+            composeTestRule.waitForIdle()
+            dismissImeAndWaitHidden()
+            composeTestRule.onNodeWithText(addBtn).assertIsEnabled().performClick()
+            composeTestRule.waitUntil(5_000L) {
+                runBlocking {
+                    val g = cartRepo.getActiveGuestOwner()
+                    g != null && cartRepo.getCartSnapshot(g).sumOf { it.quantity } == expectedQty
+                }
+            }
+            composeTestRule.waitForIdle()
         }
 
-        composeTestRule.onNodeWithTag("detail_note_input").performTextClearance()
-        composeTestRule.onNodeWithTag("detail_note_input").performTextInput("Ít cay")
-        composeTestRule.onNodeWithText(addBtn).performClick()
-        composeTestRule.waitUntil(5_000L) {
-            runBlocking {
-                val g = cartRepo.getActiveGuestOwner()
-                g != null && cartRepo.getCartSnapshot(g).sumOf { it.quantity } == 2
-            }
-        }
-
-        composeTestRule.onNodeWithTag("detail_note_input").performTextClearance()
-        composeTestRule.onNodeWithTag("detail_note_input").performTextInput("Không hành")
-        composeTestRule.onNodeWithText(addBtn).performClick()
-        composeTestRule.waitUntil(5_000L) {
-            runBlocking {
-                val g = cartRepo.getActiveGuestOwner()
-                g != null && cartRepo.getCartSnapshot(g).sumOf { it.quantity } == 3
-            }
-        }
+        addWithNoteAndAwaitTotal(noteInput = "  Ít cay  ", clearFirst = false, expectedQty = 1)
+        addWithNoteAndAwaitTotal(noteInput = "Ít cay", clearFirst = true, expectedQty = 2)
+        addWithNoteAndAwaitTotal(noteInput = "Không hành", clearFirst = true, expectedQty = 3)
 
         // Badge on Detail top-right cart button shows exact count 3
         val badge3Cd = context.getString(R.string.cd_cart_with_count, 3)
@@ -355,6 +354,7 @@ class CartScreenAndNavigationComposeTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("cart_edit_note_input").performTextClearance()
         composeTestRule.onNodeWithTag("cart_edit_note_input").performTextInput("Ít cay")
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("cart_save_note_button").performClick()
         composeTestRule.waitUntil(5_000L) {
             runBlocking { cartRepo.getCartSnapshot(cartRepo.getActiveGuestOwner()!!).size == 1 }

@@ -265,6 +265,10 @@ class FirebaseSdkEmulatorIntegrationTest {
                         }
                     withTimeout(15_000L) {
                         detailVm.menuSyncState.filterIsInstance<MenuSyncState.Verified>().first()
+                        detailVm.storeSettingsState
+                            .filterIsInstance<StoreSettingsUiState.Success>()
+                            .first()
+                        detailVm.isDraftSessionReady.first { it }
                     }
                     assertEquals(89_000L, initialDetail.food.priceVnd)
                     assertTrue(detailVm.canAddCurrentFoodToCart())
@@ -570,6 +574,12 @@ class FirebaseSdkEmulatorIntegrationTest {
                                 .filterIsInstance<FoodDetailUiState.Success>()
                                 .first()
                         }
+                    withTimeout(15_000L) {
+                        detailVm.storeSettingsState
+                            .filterIsInstance<StoreSettingsUiState.Success>()
+                            .first()
+                        detailVm.isDraftSessionReady.first { it }
+                    }
                     assertEquals(89_000L, initialDetail.food.priceVnd)
                     assertTrue(detailVm.canAddCurrentFoodToCart())
 
@@ -729,6 +739,12 @@ class FirebaseSdkEmulatorIntegrationTest {
                                 .filterIsInstance<MenuSyncState.Verified>()
                                 .first()
                         }
+                    withTimeout(15_000L) {
+                        detailVm.storeSettingsState
+                            .filterIsInstance<StoreSettingsUiState.Success>()
+                            .first()
+                        detailVm.isDraftSessionReady.first { it }
+                    }
                     assertEquals("food_001", initialDetail.food.id)
                     detailVm.incrementQuantity() // qty = 2
                     assertEquals(2, detailVm.quantity.value)
@@ -1076,6 +1092,7 @@ class FirebaseSdkEmulatorIntegrationTest {
                     withTimeout(15_000L) {
                         detailVm.foodDetailState.first { it is FoodDetailUiState.Success }
                         detailVm.menuSyncState.first { it is MenuSyncState.Verified }
+                        detailVm.isDraftSessionReady.first { it }
                     }
                     val epochBeforeTap = repository.verificationEpoch
                     gateEnabled = true

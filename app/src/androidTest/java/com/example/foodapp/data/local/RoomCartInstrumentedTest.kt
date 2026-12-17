@@ -353,7 +353,7 @@ class RoomCartInstrumentedTest {
                 // Part A: Scenario 2.1 with full file DB close & reopen BEFORE stale retry
                 val db1 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
                         .build()
                 try {
                     val repo1 =
@@ -385,7 +385,7 @@ class RoomCartInstrumentedTest {
                 // Reopen brand-new AppDatabase & CartRepositoryImpl on the SAME SQLite file
                 val db2 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
                         .build()
                 try {
                     val repo2 =
@@ -466,7 +466,7 @@ class RoomCartInstrumentedTest {
                 // rejected
                 val db3 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
                         .build()
                 try {
                     val repo3 = CartRepositoryImpl(db3, db3.cartDao())
@@ -1066,7 +1066,7 @@ class RoomCartInstrumentedTest {
                 // Open real Room v2 AppDatabase & CartRepositoryImpl on the migrated DB
                 val v2Db =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbNameWithLegacy)
-                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
                         .build()
                 try {
                     val repo =
@@ -1638,7 +1638,7 @@ class RoomCartInstrumentedTest {
                 // session 2, close DB completely
                 val db1 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
                         .build()
                 try {
                     val repo1 =
@@ -1677,7 +1677,7 @@ class RoomCartInstrumentedTest {
                 // Phase 2: reopen brand-new AppDatabase & CartRepositoryImpl on the SAME file DB
                 val db2 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
                         .build()
                 try {
                     val repo2 = CartRepositoryImpl(db2, db2.cartDao())
@@ -1755,6 +1755,21 @@ class RoomCartInstrumentedTest {
                     .toSet()
             assertEquals(setOf("cart_items", "guest_cart_merges", "guest_sessions"), v2Tables)
 
+            val schemaV3 =
+                JSONObject(
+                    testContext.assets
+                        .open("com.example.foodapp.data.local.AppDatabase/3.json")
+                        .bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+                )
+            val dbV3 = schemaV3.getJSONObject("database")
+            assertEquals(3, dbV3.getInt("version"))
+            val v3Tables =
+                (0 until dbV3.getJSONArray("entities").length())
+                    .map { dbV3.getJSONArray("entities").getJSONObject(it).getString("tableName") }
+                    .toSet()
+            assertEquals(setOf("cart_items", "guest_cart_merges", "guest_sessions"), v3Tables)
+
             // 2. Verify real Hilt SingletonComponent provides AppDatabase, CartDao, CartRepository,
             // UseCase
             val ep1 =
@@ -1793,12 +1808,17 @@ class RoomCartInstrumentedTest {
             )
 
             // 4. TC27 legacy SharedPreferences boundary: populate BOTH legacy CartList &
-            // CartList_v2 plus an unrelated preference -> verify fresh Room cart starts EMPTY
-            // (neither key is imported), existing Room cart is preserved, and SharedPreferences
-            // keys are never wiped or written back.
+            // CartList_v2 plus an unrelated preference -> open an isolated file-backed Room DB
+            // fixture (independent of any prior app/E2E data on the device) and verify fresh Room
+            // cart starts EMPTY (neither key is imported) while SharedPreferences keys are never
+            // wiped or written back.
             val legacyPrefsName = "test_tc27_legacy_${UUID.randomUUID().toString().take(8)}"
             val legacyPrefs =
                 targetContext.getSharedPreferences(legacyPrefsName, Context.MODE_PRIVATE)
+            val isolatedDbName = "test_tc27_boundary_${UUID.randomUUID().toString().take(8)}.db"
+            val isolatedDb =
+                Room.databaseBuilder(targetContext, AppDatabase::class.java, isolatedDbName).build()
+            val isolatedCartRepo = CartRepositoryImpl(isolatedDb, isolatedDb.cartDao())
             try {
                 val legacyCartListJson =
                     """[{"Title":"Legacy Pizza","Price":9.99,"numberInCart":2}]"""
@@ -1812,16 +1832,18 @@ class RoomCartInstrumentedTest {
                     .commit()
 
                 // Calling suspend CartRepository from Dispatchers.Main succeeds off-main-thread
-                // and confirms zero legacy SharedPreferences data was imported into Room
-                val activeGuestOnFreshApp =
-                    withContext(Dispatchers.Main) { cartRepo.getActiveGuestOwner() }
+                // and confirms zero legacy SharedPreferences data was imported into a fresh Room DB
+                val activeGuestOnFreshDb =
+                    withContext(Dispatchers.Main) { isolatedCartRepo.getActiveGuestOwner() }
                 assertTrue(
                     "New Room cart must start empty regardless of legacy SharedPreferences data",
-                    activeGuestOnFreshApp == null ||
+                    activeGuestOnFreshDb == null ||
                         withContext(Dispatchers.Main) {
-                            cartRepo.getCartSnapshot(activeGuestOnFreshApp).isEmpty()
+                            isolatedCartRepo.getCartSnapshot(activeGuestOnFreshDb).isEmpty()
                         },
                 )
+                // Also verify Hilt-provided CartRepository remains responsive off main thread
+                withContext(Dispatchers.Main) { cartRepo.getActiveGuestOwner() }
                 assertEquals(legacyCartListJson, legacyPrefs.getString("CartList", null))
                 assertEquals(legacyCartV2Json, legacyPrefs.getString("CartList_v2", null))
                 assertEquals(
@@ -1829,6 +1851,8 @@ class RoomCartInstrumentedTest {
                     legacyPrefs.getString("unrelated_user_setting", null),
                 )
             } finally {
+                isolatedDb.close()
+                targetContext.deleteDatabase(isolatedDbName)
                 legacyPrefs.edit().clear().commit()
             }
         }
@@ -1917,7 +1941,7 @@ class RoomCartInstrumentedTest {
                 //    the other receives SessionInactive(ALREADY_ACTIVE), single active guest row!
                 val db1 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
                         .build()
                 val winnerOwner: CartOwner.Guest
                 try {
@@ -1983,7 +2007,7 @@ class RoomCartInstrumentedTest {
                 //    first-add on fresh empty DB creates zero orphan sessions
                 val db2 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2)
+                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
                         .build()
                 try {
                     val repo2 = CartRepositoryImpl(db2, db2.cartDao())
@@ -2045,4 +2069,119 @@ class RoomCartInstrumentedTest {
                 targetContext.deleteDatabase(dbName)
             }
         }
+
+    @Test
+    fun migration2To3And1To3_preservesExistingData_andEnforcesPersistentPendingMergeOwnership():
+        Unit = runBlocking {
+        val helper =
+            MigrationTestHelper(
+                InstrumentationRegistry.getInstrumentation(),
+                AppDatabase::class.java,
+            )
+        val dbName = "migration_2_3_${UUID.randomUUID()}.db"
+        try {
+            // 1. Seed schema v2 with an active guest session, account cart, and prior merge receipt
+            helper.createDatabase(dbName, 2).apply {
+                execSQL(
+                    """
+                    INSERT INTO guest_sessions (session_id, state, active_slot, created_at, ended_at)
+                    VALUES ('sess_v2_active', 'ACTIVE', 1, 1000, NULL)
+                    """
+                        .trimIndent()
+                )
+                execSQL(
+                    """
+                    INSERT INTO guest_sessions (session_id, state, active_slot, created_at, ended_at)
+                    VALUES ('sess_v2_merged', 'MERGED', NULL, 500, 600)
+                    """
+                        .trimIndent()
+                )
+                execSQL(
+                    """
+                    INSERT INTO guest_cart_merges (guest_session_id, target_owner_key, merged_line_count, merged_total_quantity, merged_at)
+                    VALUES ('sess_v2_merged', 'user:uid_a', 1, 2, 600)
+                    """
+                        .trimIndent()
+                )
+                execSQL(
+                    """
+                    INSERT INTO cart_items (owner_key, food_id, food_name, image_path, unit_price_vnd, quantity, normalized_note, created_at, updated_at)
+                    VALUES ('guest:sess_v2_active', 'food_001', 'Pizza', 'file:///android_asset/food/margherita.jpg', 95000, 2, 'PRIVATE_V2', 1000, 1000)
+                    """
+                        .trimIndent()
+                )
+                execSQL(
+                    """
+                    INSERT INTO cart_items (owner_key, food_id, food_name, image_path, unit_price_vnd, quantity, normalized_note, created_at, updated_at)
+                    VALUES ('user:uid_a', 'food_002', 'Burger', 'file:///android_asset/food/burger.jpg', 59000, 1, '', 900, 900)
+                    """
+                        .trimIndent()
+                )
+                close()
+            }
+
+            // 2. Run explicit non-destructive MIGRATION_2_3 and validate schema v3
+            helper.runMigrationsAndValidate(dbName, 3, true, AppDatabase.MIGRATION_2_3).close()
+
+            // 3. Reopen with Room v3 and verify all v2 data preserved + PENDING_MERGE isolation
+            // works
+            val migratedDb =
+                Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
+                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .build()
+            try {
+                val repo = CartRepositoryImpl(migratedDb, migratedDb.cartDao())
+                val activeV2 = repo.getActiveGuestOwner()
+                assertEquals(CartOwner.Guest("sess_v2_active"), activeV2)
+                assertEquals(1, repo.getCartSnapshot(CartOwner.Account("uid_a")).size)
+                assertNotNull(migratedDb.cartDao().findGuestMergeReceipt("sess_v2_merged"))
+
+                // Park active v2 guest under uid_a & start fresh Guest -> verify durable isolation
+                val parked =
+                    (repo.parkActiveGuestSessionForAccount(
+                            CartOwner.Account("uid_a"),
+                            startFreshGuest = true,
+                        ) as CartOperationResult.Success)
+                        .value
+                assertEquals(CartOwner.Guest("sess_v2_active"), parked)
+                val newActive = repo.getActiveGuestOwner()!!
+                assertFalse(newActive == parked)
+                assertTrue(repo.getCartSnapshot(newActive).isEmpty())
+
+                // Only uid_a sees/owns the parked session; uid_b is strictly blocked
+                assertEquals(
+                    listOf(CartOwner.Guest("sess_v2_active")),
+                    (repo.getPendingGuestOwnersForAccount(CartOwner.Account("uid_a"))
+                            as CartOperationResult.Success)
+                        .value,
+                )
+                assertTrue(
+                    (repo.getPendingGuestOwnersForAccount(CartOwner.Account("uid_b"))
+                            as CartOperationResult.Success)
+                        .value
+                        .isEmpty()
+                )
+                assertTrue(
+                    repo.mergeGuestCartToAccount("sess_v2_active", CartOwner.Account("uid_b"))
+                        is CartMergeResult.SessionConflict
+                )
+                assertTrue(
+                    repo.discardPendingGuestSessionForAccount(
+                        "sess_v2_active",
+                        CartOwner.Account("uid_b"),
+                    ) is CartOperationResult.SessionInactive
+                )
+                // uid_a merges cleanly ONCE
+                assertTrue(
+                    repo.mergeGuestCartToAccount("sess_v2_active", CartOwner.Account("uid_a"))
+                        is CartMergeResult.Merged
+                )
+                assertEquals(2, repo.getCartSnapshot(CartOwner.Account("uid_a")).size)
+            } finally {
+                migratedDb.close()
+            }
+        } finally {
+            targetContext.deleteDatabase(dbName)
+        }
+    }
 }
