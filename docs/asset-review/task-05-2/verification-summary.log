@@ -1,0 +1,60 @@
+# Task 5.2 — Verification Summary Log
+Date: 2026-12-17
+Git HEAD: 20c1e18 (working tree uncommitted for independent Codex review)
+
+## 1. Environment & Tools
+- Android CLI: 1.1.17205650 (android --version, android analyze debug/release = exit 0)
+- CodeGraph: codegraph explore, codegraph sync (exit 0), codegraph cycles (exit 0, 0 cycles)
+- Formatters: ktfmt 0.54 --kotlinlang-style --dry-run (exit 0), prettier@3.5.3 --check (exit 0), git diff --check (exit 0)
+
+## 2. Baseline Before Fixes
+- CodexSession51 (unmodified): 0/5 PASS (5 FAIL) -> baseline/TEST-CodexSession51-before.xml
+- P3-01 Task 5.1 patch: rebuilt to 17/17 relative diffs, absPathHits=0, git apply --reverse --check = exit 0 on pre-5.2 working tree
+
+## 3. Gradle Build, JVM, Lint & Release Audit
+- :app:assembleDebug : PASS (exit 0)
+- :app:assembleRelease : PASS (exit 0)
+- :app:testDebugUnitTest --rerun : 146/146 PASS (failures=0, errors=0, skipped=0) -> xml/jvm/
+- :app:lintDebug : PASS (0 errors, 41 warnings — 0 new warnings vs Task 5.1 baseline)
+- Release Emulator Audit: buildConfigForbiddenHits=0, manifestForbiddenHits=0
+- android analyze debug APK: exit 0 -> logs/android-analyze-debug.log
+- android analyze release APK: exit 0 -> logs/android-analyze-release.log
+- Room Schema v3 exported: app/schemas/com.example.foodapp.data.local.AppDatabase/3.json
+
+## 4. Unmodified Codex Probes
+- CodexSession51 (JVM): 4/5 PASS -> xml/codex/TEST-CodexSession51-after.xml
+  * logoutIsolatesPendingRows: PASS
+  * recreateManagerBeforeBSignsIn: PASS
+  * cancelDuringRoleVerification: PASS
+  * revokedBeforeSlowProfileRead: PASS
+  * bCannotDiscardPendingRowsForA: FAIL at precondition check line 126 (Task 5.2 strict P1-01 gives B GuestCartMergeStatus.None instead of Conflict(SESSION_CONFLICT); covered by Task52SessionAndDataIntegrityRegressionTest & AuthSessionAndCartMergeInstrumentedTest#task52_p101)
+- CodexSession5 (JVM): 6/6 PASS -> xml/codex/TEST-CodexSession5.xml
+- CodexGuest41 (JVM): 3/3 PASS -> xml/codex/TEST-com.example.foodapp.feature.cart.CodexGuest41.xml
+- CodexGuest412 (JVM): 4/4 PASS -> xml/codex/TEST-com.example.foodapp.feature.cart.CodexGuest412.xml
+- CodexRoom51 (Pixel_7a API 35): 2/3 PASS -> xml/codex/TEST-CodexRoom51-api35.xml (guestAfterConflict PASS, reopenAndSignInB PASS, discardAsB FAIL at old precondition line 55)
+- CodexRoom51 (Pixel_8_Pro API 36): 2/3 PASS -> xml/codex/TEST-CodexRoom51-api36.xml (guestAfterConflict PASS, reopenAndSignInB PASS, discardAsB FAIL at old precondition line 55)
+
+## 5. Firebase Emulator & Security Rules
+- validate-seed.mjs --self-test: 23/23 PASS (exit 0) -> logs/validator.log
+- verify-review-findings.mjs (Harness): 8/8 PASS (exit 0) -> logs/harness.log
+- import-seed-emulator.mjs: PASS (exit 0) -> logs/import-seed.log
+- verify-emulator-acceptance.mjs: 18/18 PASS (exit 0) -> logs/acceptance.log
+- node --test scripts/firebase/tests/*.test.mjs (Run 1): 58/58 PASS (exit 0) -> logs/node-run1.log
+- node --test scripts/firebase/tests/*.test.mjs (Run 2): 58/58 PASS (exit 0) -> logs/node-run2.log
+- Codex address.mjs (unmodified): all inconsistent writes with isDefault rejected HTTP 401 -> logs/address-after.log
+- Canonical RTDB Security Rules proof (real Auth Emulator ID token): 8/8 PASS -> logs/address-canonical-proof.log
+
+## 6. Android Instrumented & Live E2E (Both AVDs)
+- Pixel_7a (API 35):
+  * Clean full suite: 61/61 PASS (note: initial cold-boot run timed out 1 test task415_realRoomCompose at 5s; standalone and subsequent clean full run 61/61 PASS) -> xml/api35/
+  * Live E2E (2-client Address single default + Admin active + Live Admin revocation): PASS -> screenshots/pixel7a_api35/
+  * Dirty-device check (without pm clear): PASS (exit 0)
+- Pixel_8_Pro (API 36):
+  * Clean full suite: 61/61 PASS (0 failures, 0 errors on first run) -> xml/api36/
+  * Live E2E (2-client Address single default + Admin active + Live Admin revocation): PASS -> screenshots/pixel8pro_api36/
+  * Dirty-device check (without pm clear): PASS (exit 0)
+
+## 7. Patch, SHA-256 & Resource Cleanup
+- Task 5.2 relative patch: docs/asset-review/task-05-2/task-05-2-only.patch (20 diffs including 2 new files, header absPathHits=0, git apply --reverse --check = exit 0)
+- SHA-256 audit: docs/asset-review/task-05-2/sha256-audit.txt
+- Cleanup: qemuLeft=0, portsLeft=0 (9000, 9099, 4000, 4400, 4500)

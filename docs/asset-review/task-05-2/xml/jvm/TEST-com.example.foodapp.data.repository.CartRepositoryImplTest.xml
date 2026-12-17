@@ -1,0 +1,18 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.data.repository.CartRepositoryImplTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-17T05:05:37.121Z" hostname="redacted" time="2.742">
+  <properties/>
+  <testcase name="mergeGuestCartToAccount_rejectsBlankAndUntrimmedSessionIdsWithoutDaoCalls" classname="com.example.foodapp.data.repository.CartRepositoryImplTest" time="2.403"/>
+  <testcase name="guestSessionCreation_rejectsReusingEndedOrMergedOrInvalidSessionIds" classname="com.example.foodapp.data.repository.CartRepositoryImplTest" time="0.088"/>
+  <testcase name="inactiveGuestSession_isRejectedAcrossAllMutationsAndMergeWithoutTouchingCartDao" classname="com.example.foodapp.data.repository.CartRepositoryImplTest" time="0.081"/>
+  <testcase name="adjustItemQuantity_enforcesRelativeDeltaGuardsAndPreCommitAbort" classname="com.example.foodapp.data.repository.CartRepositoryImplTest" time="0.08"/>
+  <testcase name="repository_mapsUnexpectedExceptionsToStorageError_andNeverSwallowsCancellation" classname="com.example.foodapp.data.repository.CartRepositoryImplTest" time="0.049"/>
+  <testcase name="addItem_updateQuantity_updateNote_rejectsExceeding99WithoutMutatingDao" classname="com.example.foodapp.data.repository.CartRepositoryImplTest" time="0.011"/>
+  <testcase name="updateItemPriceSnapshot_andPriceConflictGuards_enforceConditionalInPlaceUpdate" classname="com.example.foodapp.data.repository.CartRepositoryImplTest" time="0.018"/>
+  <testcase name="addItem_rejectsInvalidFoodsAndOutOfRangeQuantitiesWithoutTouchingDao" classname="com.example.foodapp.data.repository.CartRepositoryImplTest" time="0.01"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[WARNING: A Java agent has been loaded dynamically (<USER_HOME>\\.gradle\caches\modules-2\files-2.1\net.bytebuddy\byte-buddy-agent\1.18.2\62f38a6faf7f069d661b79a07d566f504b0b20c4\byte-buddy-agent-1.18.2.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+]]></system-err>
+</testsuite>

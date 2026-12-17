@@ -1,0 +1,3945 @@
+diff --git a/app/src/main/java/com/example/foodapp/domain/model/UserSessionState.kt b/app/src/main/java/com/example/foodapp/domain/model/UserSessionState.kt
+index cbc7092..bddf43a 100644
+--- a/app/src/main/java/com/example/foodapp/domain/model/UserSessionState.kt
++++ b/app/src/main/java/com/example/foodapp/domain/model/UserSessionState.kt
+@@ -66,4 +66,6 @@ sealed interface SessionEvent {
+         SessionEvent
+ 
+     data object SignedOut : SessionEvent
++
++    data object AdminRoleRevoked : SessionEvent
+ }
+diff --git a/app/src/main/java/com/example/foodapp/domain/repository/UserRepository.kt b/app/src/main/java/com/example/foodapp/domain/repository/UserRepository.kt
+index def2934..e8092e5 100644
+--- a/app/src/main/java/com/example/foodapp/domain/repository/UserRepository.kt
++++ b/app/src/main/java/com/example/foodapp/domain/repository/UserRepository.kt
+@@ -10,10 +10,14 @@ import kotlinx.coroutines.flow.Flow
+ interface UserRepository {
+     suspend fun getUserRole(uid: String): AuthResult<UserRole>
+ 
++    fun observeUserRole(uid: String): Flow<AuthResult<UserRole>>
++
+     fun observeUserProfile(uid: String): Flow<DataStreamState<UserProfile?>>
+ 
+     suspend fun getUserProfile(uid: String): AuthResult<UserProfile?>
+ 
++    suspend fun createUserProfileIfAbsent(profile: UserProfile): AuthResult<UserProfile>
++
+     suspend fun upsertUserProfile(profile: UserProfile): AuthResult<UserProfile>
+ 
+     suspend fun updateUserProfile(
+diff --git a/app/src/main/java/com/example/foodapp/data/repository/FirebaseUserRepositoryImpl.kt b/app/src/main/java/com/example/foodapp/data/repository/FirebaseUserRepositoryImpl.kt
+index 700e4cf..762c20f 100644
+--- a/app/src/main/java/com/example/foodapp/data/repository/FirebaseUserRepositoryImpl.kt
++++ b/app/src/main/java/com/example/foodapp/data/repository/FirebaseUserRepositoryImpl.kt
+@@ -13,6 +13,8 @@ import com.google.firebase.database.DatabaseError
+ import com.google.firebase.database.DatabaseException
+ import com.google.firebase.database.DatabaseReference
+ import com.google.firebase.database.FirebaseDatabase
++import com.google.firebase.database.MutableData
++import com.google.firebase.database.Transaction
+ import com.google.firebase.database.ValueEventListener
+ import java.util.UUID
+ import java.util.logging.Level
+@@ -57,6 +59,32 @@ internal constructor(
+         }
+     }
+ 
++    override fun observeUserRole(uid: String): Flow<AuthResult<UserRole>> = callbackFlow {
++        val cleanUid = uid.trim()
++        if (cleanUid.isEmpty()) {
++            trySend(AuthResult.Error(AuthError.PermissionDenied))
++            close()
++            return@callbackFlow
++        }
++        val ref = firebaseDatabase.getReference(NODE_ROLES).child(cleanUid)
++        val listener =
++            object : ValueEventListener {
++                override fun onDataChange(snapshot: DataSnapshot) {
++                    trySend(parseRoleSnapshot(snapshot))
++                }
++
++                override fun onCancelled(error: DatabaseError) {
++                    LOGGER.log(
++                        Level.WARNING,
++                        "observeUserRole cancelled (code=${error.code}): ${error.message}",
++                    )
++                    trySend(AuthResult.Error(mapDatabaseError(error)))
++                }
++            }
++        ref.addValueEventListener(listener)
++        awaitClose { ref.removeEventListener(listener) }
++    }
++
+     override fun observeUserProfile(uid: String): Flow<DataStreamState<UserProfile?>> =
+         callbackFlow {
+             val cleanUid = uid.trim()
+@@ -96,6 +124,65 @@ internal constructor(
+         }
+     }
+ 
++    override suspend fun createUserProfileIfAbsent(profile: UserProfile): AuthResult<UserProfile> {
++        val cleanUid = profile.uid.trim()
++        val cleanName = profile.fullName.trim()
++        val cleanEmail = AuthValidators.normalizeEmail(profile.email)
++        val cleanPhone = profile.phone.trim()
++        if (
++            cleanUid.isEmpty() ||
++                !AuthValidators.isValidName(cleanName) ||
++                !AuthValidators.isValidEmail(cleanEmail) ||
++                !AuthValidators.isValidPhone(cleanPhone, required = false)
++        ) {
++            return AuthResult.Error(AuthError.Unknown)
++        }
++
++        val ref = firebaseDatabase.getReference(NODE_USERS).child(cleanUid)
++        val now = clockMillis()
++        val createdAt = profile.createdAt.takeIf { it > 0L } ?: now
++        val payload =
++            mapOf<String, Any>(
++                FIELD_UID to cleanUid,
++                FIELD_FULL_NAME to cleanName,
++                FIELD_EMAIL to cleanEmail,
++                FIELD_PHONE to cleanPhone,
++                FIELD_CREATED_AT to createdAt,
++                FIELD_UPDATED_AT to now,
++            )
++
++        return runTransactionWithAuthRetry(
++            ref = ref,
++            doTransaction = { currentData ->
++                if (currentData.value != null) {
++                    // Existing profile found on server: abort without modifying any existing field.
++                    Transaction.abort()
++                } else {
++                    currentData.value = payload
++                    Transaction.success(currentData)
++                }
++            },
++            onCommittedOrAborted = { committed, snapshot ->
++                val resolved = snapshot?.let { parseUserProfile(cleanUid, it) }
++                when {
++                    resolved != null -> AuthResult.Success(resolved)
++                    committed ->
++                        AuthResult.Success(
++                            UserProfile(
++                                uid = cleanUid,
++                                fullName = cleanName,
++                                email = cleanEmail,
++                                phone = cleanPhone,
++                                createdAt = createdAt,
++                                updatedAt = now,
++                            )
++                        )
++                    else -> AuthResult.Error(AuthError.ProfileSyncFailed(cleanUid))
++                }
++            },
++        )
++    }
++
+     override suspend fun upsertUserProfile(profile: UserProfile): AuthResult<UserProfile> {
+         val cleanUid = profile.uid.trim()
+         val cleanName = profile.fullName.trim()
+@@ -114,10 +201,7 @@ internal constructor(
+         val existing =
+             when (val res = readSnapshotOnceWithAuthRetry(ref)) {
+                 is AuthResult.Success -> parseUserProfile(cleanUid, res.data)
+-                is AuthResult.Error -> {
+-                    if (res.error == AuthError.NetworkError) return res
+-                    null
+-                }
++                is AuthResult.Error -> return res
+             }
+         val now = clockMillis()
+         val preservedCreatedAt =
+@@ -221,131 +305,230 @@ internal constructor(
+             return AuthResult.Error(AuthError.Unknown)
+         }
+ 
++        val targetId = address.id.trim().ifEmpty { addressIdGenerator() }
++        if (targetId == FIELD_DEFAULT_ADDRESS_ID) {
++            return AuthResult.Error(AuthError.Unknown)
++        }
+         val userAddressesRef = firebaseDatabase.getReference(NODE_ADDRESSES).child(cleanUid)
+-        val existingList =
+-            when (val snapRes = readSnapshotOnceWithAuthRetry(userAddressesRef)) {
+-                is AuthResult.Error -> return snapRes
+-                is AuthResult.Success -> parseAddresses(snapRes.data)
+-            }
+-
+         val now = clockMillis()
+-        val targetId = address.id.trim().ifEmpty { addressIdGenerator() }
+-        val existingTarget = existingList.firstOrNull { it.id == targetId }
+-        val otherAddresses = existingList.filterNot { it.id == targetId }
+-        val shouldBeDefault =
+-            when {
+-                otherAddresses.isEmpty() -> true
+-                address.isDefault -> true
+-                existingTarget?.isDefault == true && !address.isDefault -> false
+-                else -> false
+-            }
+-
+-        val createdAt =
+-            existingTarget?.createdAt?.takeIf { it > 0L }
+-                ?: address.createdAt.takeIf { it > 0L }
+-                ?: now
+ 
+-        val finalAddress =
+-            UserAddress(
+-                id = targetId,
+-                recipientName = cleanRecipient,
+-                phone = cleanPhone,
+-                addressLine = cleanAddressLine,
+-                note = cleanNote,
+-                isDefault = shouldBeDefault,
+-                createdAt = createdAt,
+-                updatedAt = now,
+-            )
++        return runTransactionWithAuthRetry(
++            ref = userAddressesRef,
++            doTransaction = { currentData ->
++                val (existingDefaultId, existingList) = parseAddressesFromMutableData(currentData)
++                val existingTarget = existingList.firstOrNull { it.id == targetId }
++                val otherAddresses = existingList.filterNot { it.id == targetId }
++                val createdAt =
++                    existingTarget?.createdAt?.takeIf { it > 0L }
++                        ?: address.createdAt.takeIf { it > 0L }
++                        ?: now
++
++                val nextDefaultId =
++                    when {
++                        otherAddresses.isEmpty() -> targetId
++                        address.isDefault -> targetId
++                        existingDefaultId != null &&
++                            existingDefaultId != targetId &&
++                            otherAddresses.any { it.id == existingDefaultId } -> existingDefaultId
++                        else -> pickDeterministicDefaultId(otherAddresses)!!
++                    }
+ 
+-        val updates = LinkedHashMap<String, Any?>()
+-        updates[targetId] = finalAddress.toMap()
++                val updatedTarget =
++                    UserAddress(
++                        id = targetId,
++                        recipientName = cleanRecipient,
++                        phone = cleanPhone,
++                        addressLine = cleanAddressLine,
++                        note = cleanNote,
++                        isDefault = targetId == nextDefaultId,
++                        createdAt = createdAt,
++                        updatedAt = now,
++                    )
+ 
+-        if (shouldBeDefault) {
+-            otherAddresses
+-                .filter { it.isDefault }
+-                .forEach { other ->
+-                    updates["${other.id}/$FIELD_IS_DEFAULT"] = false
+-                    updates["${other.id}/$FIELD_UPDATED_AT"] = now
++                val allAddresses =
++                    otherAddresses.map { item ->
++                        val desiredDefault = item.id == nextDefaultId
++                        if (item.isDefault != desiredDefault) {
++                            item.copy(isDefault = desiredDefault, updatedAt = now)
++                        } else {
++                            item
++                        }
++                    } + updatedTarget
++
++                currentData.value = buildNormalizedAddressNodeMap(allAddresses, nextDefaultId)
++                Transaction.success(currentData)
++            },
++            onCommittedOrAborted = { committed, snapshot ->
++                val saved =
++                    snapshot?.let { parseAddresses(it).firstOrNull { a -> a.id == targetId } }
++                if (committed && saved != null) {
++                    AuthResult.Success(saved)
++                } else {
++                    AuthResult.Error(AuthError.Unknown)
+                 }
+-        } else if (otherAddresses.none { it.isDefault }) {
+-            // Ensure at least one default address remains when unchecking the current default.
+-            val promoted = otherAddresses.first()
+-            updates["${promoted.id}/$FIELD_IS_DEFAULT"] = true
+-            updates["${promoted.id}/$FIELD_UPDATED_AT"] = now
+-        }
+-
+-        return writeWithAuthRetry {
+-            withTimeout(RTDB_TIMEOUT_MILLIS) {
+-                userAddressesRef.updateChildren(updates).awaitResult()
+-            }
+-            finalAddress
+-        }
++            },
++        )
+     }
+ 
+     override suspend fun setDefaultAddress(uid: String, addressId: String): AuthResult<Unit> {
+         val cleanUid = uid.trim()
+         val cleanId = addressId.trim()
+-        if (cleanUid.isEmpty() || cleanId.isEmpty()) {
++        if (cleanUid.isEmpty() || cleanId.isEmpty() || cleanId == FIELD_DEFAULT_ADDRESS_ID) {
+             return AuthResult.Error(AuthError.Unknown)
+         }
+         val userAddressesRef = firebaseDatabase.getReference(NODE_ADDRESSES).child(cleanUid)
+-        val existingList =
+-            when (val snapRes = readSnapshotOnceWithAuthRetry(userAddressesRef)) {
+-                is AuthResult.Error -> return snapRes
+-                is AuthResult.Success -> parseAddresses(snapRes.data)
+-            }
+-        if (existingList.none { it.id == cleanId }) {
+-            return AuthResult.Error(AuthError.Unknown)
+-        }
+         val now = clockMillis()
+-        val updates = LinkedHashMap<String, Any?>()
+-        existingList.forEach { item ->
+-            val targetDefault = item.id == cleanId
+-            if (item.isDefault != targetDefault) {
+-                updates["${item.id}/$FIELD_IS_DEFAULT"] = targetDefault
+-                updates["${item.id}/$FIELD_UPDATED_AT"] = now
+-            }
+-        }
+-        if (updates.isEmpty()) return AuthResult.Success(Unit)
+ 
+-        return writeWithAuthRetry {
+-            withTimeout(RTDB_TIMEOUT_MILLIS) {
+-                userAddressesRef.updateChildren(updates).awaitResult()
+-            }
+-            Unit
+-        }
++        return runTransactionWithAuthRetry(
++            ref = userAddressesRef,
++            doTransaction = { currentData ->
++                if (currentData.value == null) {
++                    // Let RTDB verify against server if cache is cold; no-op if truly absent.
++                    return@runTransactionWithAuthRetry Transaction.success(currentData)
++                }
++                val (_, existingList) = parseAddressesFromMutableData(currentData)
++                if (existingList.none { it.id == cleanId }) {
++                    return@runTransactionWithAuthRetry Transaction.abort()
++                }
++                val updated =
++                    existingList.map { item ->
++                        val targetDefault = item.id == cleanId
++                        if (item.isDefault != targetDefault) {
++                            item.copy(isDefault = targetDefault, updatedAt = now)
++                        } else {
++                            item
++                        }
++                    }
++                currentData.value = buildNormalizedAddressNodeMap(updated, cleanId)
++                Transaction.success(currentData)
++            },
++            onCommittedOrAborted = { committed, snapshot ->
++                val verified =
++                    snapshot != null &&
++                        snapshot.child(FIELD_DEFAULT_ADDRESS_ID).value == cleanId &&
++                        snapshot.child(cleanId).exists()
++                if (committed && verified) {
++                    AuthResult.Success(Unit)
++                } else {
++                    AuthResult.Error(AuthError.Unknown)
++                }
++            },
++        )
+     }
+ 
+     override suspend fun deleteAddress(uid: String, addressId: String): AuthResult<Unit> {
+         val cleanUid = uid.trim()
+         val cleanId = addressId.trim()
+-        if (cleanUid.isEmpty() || cleanId.isEmpty()) {
++        if (cleanUid.isEmpty() || cleanId.isEmpty() || cleanId == FIELD_DEFAULT_ADDRESS_ID) {
+             return AuthResult.Error(AuthError.Unknown)
+         }
+         val userAddressesRef = firebaseDatabase.getReference(NODE_ADDRESSES).child(cleanUid)
+-        val existingList =
+-            when (val snapRes = readSnapshotOnceWithAuthRetry(userAddressesRef)) {
+-                is AuthResult.Error -> return snapRes
+-                is AuthResult.Success -> parseAddresses(snapRes.data)
+-            }
+-        val target =
+-            existingList.firstOrNull { it.id == cleanId } ?: return AuthResult.Success(Unit)
+-        val remaining = existingList.filterNot { it.id == cleanId }
+         val now = clockMillis()
+-        val updates = LinkedHashMap<String, Any?>()
+-        updates[cleanId] = null
+-        if (target.isDefault && remaining.isNotEmpty() && remaining.none { it.isDefault }) {
+-            val promoted = remaining.first()
+-            updates["${promoted.id}/$FIELD_IS_DEFAULT"] = true
+-            updates["${promoted.id}/$FIELD_UPDATED_AT"] = now
+-        }
+ 
+-        return writeWithAuthRetry {
+-            withTimeout(RTDB_TIMEOUT_MILLIS) {
+-                userAddressesRef.updateChildren(updates).awaitResult()
++        return runTransactionWithAuthRetry(
++            ref = userAddressesRef,
++            doTransaction = { currentData ->
++                if (currentData.value == null) {
++                    return@runTransactionWithAuthRetry Transaction.success(currentData)
++                }
++                val (existingDefaultId, existingList) = parseAddressesFromMutableData(currentData)
++                val remaining = existingList.filterNot { it.id == cleanId }
++                if (remaining.isEmpty()) {
++                    currentData.value = null
++                    return@runTransactionWithAuthRetry Transaction.success(currentData)
++                }
++                val nextDefaultId =
++                    if (
++                        existingDefaultId != null &&
++                            existingDefaultId != cleanId &&
++                            remaining.any { it.id == existingDefaultId }
++                    ) {
++                        existingDefaultId
++                    } else {
++                        pickDeterministicDefaultId(remaining)!!
++                    }
++                val normalized =
++                    remaining.map { item ->
++                        val targetDefault = item.id == nextDefaultId
++                        if (item.isDefault != targetDefault) {
++                            item.copy(isDefault = targetDefault, updatedAt = now)
++                        } else {
++                            item
++                        }
++                    }
++                currentData.value = buildNormalizedAddressNodeMap(normalized, nextDefaultId)
++                Transaction.success(currentData)
++            },
++            onCommittedOrAborted = { committed, snapshot ->
++                val removed = snapshot == null || !snapshot.child(cleanId).exists()
++                if (committed && removed) {
++                    AuthResult.Success(Unit)
++                } else {
++                    AuthResult.Error(AuthError.Unknown)
++                }
++            },
++        )
++    }
++
++    private suspend fun <T> runTransactionWithAuthRetry(
++        ref: DatabaseReference,
++        doTransaction: (MutableData) -> Transaction.Result,
++        onCommittedOrAborted: (committed: Boolean, snapshot: DataSnapshot?) -> AuthResult<T>,
++    ): AuthResult<T> {
++        var lastError: AuthError = AuthError.Unknown
++        for (attempt in 0..1) {
++            try {
++                val (committed, snapshot) =
++                    withTimeout(RTDB_TIMEOUT_MILLIS) {
++                        suspendCancellableCoroutine<Pair<Boolean, DataSnapshot?>> { cont ->
++                            ref.runTransaction(
++                                object : Transaction.Handler {
++                                    override fun doTransaction(
++                                        currentData: MutableData
++                                    ): Transaction.Result = doTransaction(currentData)
++
++                                    override fun onComplete(
++                                        error: DatabaseError?,
++                                        committed: Boolean,
++                                        currentData: DataSnapshot?,
++                                    ) {
++                                        if (!cont.isActive) return
++                                        if (error != null) {
++                                            cont.resumeWithException(
++                                                RtdbDatabaseErrorException(error)
++                                            )
++                                        } else {
++                                            cont.resume(committed to currentData)
++                                        }
++                                    }
++                                },
++                                /* fireLocalEvents = */ false,
++                            )
++                        }
++                    }
++                return onCommittedOrAborted(committed, snapshot)
++            } catch (e: CancellationException) {
++                if (e is TimeoutCancellationException) {
++                    return AuthResult.Error(AuthError.NetworkError)
++                }
++                throw e
++            } catch (e: RtdbDatabaseErrorException) {
++                lastError = mapDatabaseError(e.error)
++                if (lastError == AuthError.PermissionDenied && attempt == 0) {
++                    delay(AUTH_PROPAGATION_RETRY_DELAY_MILLIS)
++                    continue
++                }
++                LOGGER.log(
++                    Level.WARNING,
++                    "RTDB transaction failed (code=${e.error.code}): ${e.error.message}",
++                )
++                return AuthResult.Error(lastError)
++            } catch (e: Exception) {
++                LOGGER.log(Level.WARNING, "RTDB transaction failed with unexpected exception", e)
++                return AuthResult.Error(mapRtdbException(e))
+             }
+-            Unit
+         }
++        return AuthResult.Error(lastError)
+     }
+ 
+     private suspend fun readSnapshotOnceWithAuthRetry(
+@@ -460,6 +643,7 @@ internal constructor(
+         private const val FIELD_ADDRESS_LINE = "addressLine"
+         private const val FIELD_NOTE = "note"
+         private const val FIELD_IS_DEFAULT = "isDefault"
++        internal const val FIELD_DEFAULT_ADDRESS_ID = "defaultAddressId"
+ 
+         private const val RTDB_TIMEOUT_MILLIS = 10_000L
+         private const val AUTH_PROPAGATION_RETRY_DELAY_MILLIS = 250L
+@@ -495,9 +679,12 @@ internal constructor(
+ 
+         internal fun parseAddresses(snapshot: DataSnapshot): List<UserAddress> {
+             if (!snapshot.exists()) return emptyList()
+-            val result = mutableListOf<UserAddress>()
++            val rawDefaultId =
++                (snapshot.child(FIELD_DEFAULT_ADDRESS_ID).value as? String)?.trim().orEmpty()
++            val rawList = mutableListOf<UserAddress>()
+             for (child in snapshot.children) {
+                 val key = child.key?.trim().orEmpty()
++                if (key.isEmpty() || key == FIELD_DEFAULT_ADDRESS_ID) continue
+                 val id = (child.child(FIELD_ID).value as? String)?.trim().orEmpty().ifEmpty { key }
+                 val recipientName =
+                     (child.child(FIELD_RECIPIENT_NAME).value as? String)?.trim().orEmpty()
+@@ -509,6 +696,76 @@ internal constructor(
+                 val createdAt = (child.child(FIELD_CREATED_AT).value as? Number)?.toLong() ?: 0L
+                 val updatedAt =
+                     (child.child(FIELD_UPDATED_AT).value as? Number)?.toLong() ?: createdAt
++                if (
++                    id.isNotEmpty() &&
++                        recipientName.isNotEmpty() &&
++                        phone.isNotEmpty() &&
++                        addressLine.isNotEmpty()
++                ) {
++                    rawList.add(
++                        UserAddress(
++                            id = id,
++                            recipientName = recipientName,
++                            phone = phone,
++                            addressLine = addressLine,
++                            note = note,
++                            isDefault = isDefault,
++                            createdAt = createdAt,
++                            updatedAt = updatedAt,
++                        )
++                    )
++                }
++            }
++            return normalizeSingleDefault(rawList, rawDefaultId.ifEmpty { null })
++        }
++
++        internal fun normalizeSingleDefault(
++            rawAddresses: List<UserAddress>,
++            authoritativeDefaultId: String?,
++        ): List<UserAddress> {
++            if (rawAddresses.isEmpty()) return emptyList()
++            val effectiveDefaultId =
++                authoritativeDefaultId?.takeIf { id -> rawAddresses.any { it.id == id } }
++                    ?: pickDeterministicDefaultId(rawAddresses)
++            return rawAddresses
++                .map { item -> item.copy(isDefault = item.id == effectiveDefaultId) }
++                .sortedWith(
++                    compareByDescending<UserAddress> { it.isDefault }
++                        .thenByDescending { it.updatedAt }
++                        .thenBy { it.id }
++                )
++        }
++
++        internal fun pickDeterministicDefaultId(addresses: List<UserAddress>): String? {
++            if (addresses.isEmpty()) return null
++            val existingDefaults = addresses.filter { it.isDefault }
++            val candidates = if (existingDefaults.isNotEmpty()) existingDefaults else addresses
++            return candidates
++                .sortedWith(compareByDescending<UserAddress> { it.updatedAt }.thenBy { it.id })
++                .first()
++                .id
++        }
++
++        private fun parseAddressesFromMutableData(
++            currentData: MutableData
++        ): Pair<String?, List<UserAddress>> {
++            val rawDefaultId =
++                (currentData.child(FIELD_DEFAULT_ADDRESS_ID).value as? String)?.trim()?.ifEmpty {
++                    null
++                }
++            val result = mutableListOf<UserAddress>()
++            for (child in currentData.children) {
++                val key = child.key?.trim().orEmpty()
++                if (key.isEmpty() || key == FIELD_DEFAULT_ADDRESS_ID) continue
++                val map = child.value as? Map<*, *> ?: continue
++                val id = (map[FIELD_ID] as? String)?.trim().orEmpty().ifEmpty { key }
++                val recipientName = (map[FIELD_RECIPIENT_NAME] as? String)?.trim().orEmpty()
++                val phone = (map[FIELD_PHONE] as? String)?.trim().orEmpty()
++                val addressLine = (map[FIELD_ADDRESS_LINE] as? String)?.trim().orEmpty()
++                val note = (map[FIELD_NOTE] as? String)?.trim().orEmpty()
++                val isDefault = map[FIELD_IS_DEFAULT] as? Boolean ?: false
++                val createdAt = (map[FIELD_CREATED_AT] as? Number)?.toLong() ?: 0L
++                val updatedAt = (map[FIELD_UPDATED_AT] as? Number)?.toLong() ?: createdAt
+                 if (
+                     id.isNotEmpty() &&
+                         recipientName.isNotEmpty() &&
+@@ -529,11 +786,33 @@ internal constructor(
+                     )
+                 }
+             }
+-            return result.sortedWith(
+-                compareByDescending<UserAddress> { it.isDefault }
+-                    .thenByDescending { it.updatedAt }
+-                    .thenBy { it.id }
+-            )
++            val effectiveDefault =
++                rawDefaultId?.takeIf { id -> result.any { it.id == id } }
++                    ?: pickDeterministicDefaultId(result)
++            return effectiveDefault to result
++        }
++
++        private fun buildNormalizedAddressNodeMap(
++            addresses: List<UserAddress>,
++            defaultAddressId: String,
++        ): Map<String, Any> {
++            val map = LinkedHashMap<String, Any>(addresses.size + 1)
++            map[FIELD_DEFAULT_ADDRESS_ID] = defaultAddressId
++            addresses.forEach { item ->
++                val normalized = item.copy(isDefault = item.id == defaultAddressId)
++                map[normalized.id] =
++                    mapOf(
++                        FIELD_ID to normalized.id,
++                        FIELD_RECIPIENT_NAME to normalized.recipientName,
++                        FIELD_PHONE to normalized.phone,
++                        FIELD_ADDRESS_LINE to normalized.addressLine,
++                        FIELD_NOTE to normalized.note,
++                        FIELD_IS_DEFAULT to normalized.isDefault,
++                        FIELD_CREATED_AT to normalized.createdAt,
++                        FIELD_UPDATED_AT to normalized.updatedAt,
++                    )
++            }
++            return map
+         }
+ 
+         internal fun mapDatabaseError(error: DatabaseError): AuthError =
+diff --git a/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt b/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+index f839d0f..cc0c953 100644
+--- a/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
++++ b/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+@@ -26,6 +26,8 @@ import javax.inject.Inject
+ import javax.inject.Singleton
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.NonCancellable
+ import kotlinx.coroutines.flow.MutableSharedFlow
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.SharedFlow
+@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.collectLatest
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
++import kotlinx.coroutines.withContext
+ 
+ interface SessionStateProvider {
+     val sessionState: StateFlow<UserSessionState>
+@@ -45,17 +48,19 @@ interface SessionStateProvider {
+  * Single unified source of truth for Guest / Customer / Admin session state across the app.
+  *
+  * Guarantees:
+- * - Serializes authentication, role verification, profile consistency sync, guest-to-customer Room
+- *   cart merge, and sign-out transitions behind a single [Mutex] + generation counter so stale
+- *   async work can never overwrite a newer sign-out or account switch.
+- * - Never grants [UserSessionState.Admin] when `Roles/{uid}` is unverified or fails to load.
+- * - Never merges a Guest cart into an [UserSessionState.Admin] account.
+- * - Merges an active Guest cart into a verified [UserSessionState.Customer] account at most once
+- *   inside Room's atomic transaction with `guest_cart_merges` receipt; preserves guest items and
+- *   surfaces explicit conflict/retry state on price conflict, quantity limit > 99, or storage
+- *   error.
+- * - Sign-out always rotates to a brand-new clean Guest session while preserving every account's
+- *   UID-scoped cart in Room.
++ * - Assigns a monotonic session generation BEFORE any async auth call and serializes all session
++ *   transitions behind [transitionMutex] so late sign-in/register callbacks can never reverse a
++ *   newer sign-out or account switch, and FirebaseAuth SDK state stays strictly synchronized with
++ *   [sessionState].
++ * - Observes `Roles/{uid}` live and re-verifies role on app foreground; revoking ADMIN immediately
++ *   drops administrative access and clears admin navigation back stack. Never grants or retains
++ *   [UserSessionState.Admin] when role is unverified or fails to load.
++ * - Distinguishes `Success(null)` vs `Success(profile)` vs `Error` on profile read and uses atomic
++ *   `createUserProfileIfAbsent` so transient read failures never overwrite an existing user
++ *   profile.
++ * - Surfaces guest cart lookup errors as retryable [GuestCartMergeStatus.Failed], never silently
++ *   wipes unmerged guest cart rows on sign-out, and blocks cross-UID auto-merge of pending guest
++ *   carts.
+  */
+ @Singleton
+ class UserSessionManager
+@@ -82,11 +87,26 @@ internal constructor(
+     )
+ 
+     private data class PendingRegistrationData(
++        val generation: Long,
+         val email: String,
+         val fullName: String,
+         val phone: String,
+     )
+ 
++    private data class PendingUnmergedGuest(val boundUid: String, val guestSessionId: String?)
++
++    private data class ProfileSyncOutcome(
++        val profile: UserProfile?,
++        val isPending: Boolean,
++        val error: AuthError? = null,
++    )
++
++    private sealed interface ActiveGuestLookup {
++        data class Found(val guest: CartOwner.Guest?) : ActiveGuestLookup
++
++        data class Failed(val cause: Throwable) : ActiveGuestLookup
++    }
++
+     private val _sessionState = MutableStateFlow<UserSessionState>(UserSessionState.Initializing)
+     override val sessionState: StateFlow<UserSessionState> = _sessionState.asStateFlow()
+ 
+@@ -98,6 +118,11 @@ internal constructor(
+     private val explicitAuthCallDepth = AtomicInteger(0)
+     private val pendingRegistrationRef = AtomicReference<PendingRegistrationData?>(null)
+     private val recentlyAuthenticatedUidRef = AtomicReference<String?>(null)
++    private val pendingUnmergedGuestRef = AtomicReference<PendingUnmergedGuest?>(null)
++    @Volatile private var roleObserverJob: Job? = null
++
++    val currentSessionGeneration: Long
++        get() = transitionGeneration.get()
+ 
+     init {
+         applicationScope.launch {
+@@ -108,23 +133,38 @@ internal constructor(
+     }
+ 
+     suspend fun signIn(email: String, password: String): AuthResult<UserRole> {
++        val requestGen = transitionGeneration.incrementAndGet()
+         explicitAuthCallDepth.incrementAndGet()
+         try {
+             val result = authRepository.signInWithEmail(email, password)
+             return when (result) {
+                 is AuthResult.Error -> result
+                 is AuthResult.Success -> {
+-                    recentlyAuthenticatedUidRef.set(result.data.uid)
+-                    val gen = transitionGeneration.incrementAndGet()
+                     transitionMutex.withLock {
++                        if (transitionGeneration.get() != requestGen) {
++                            reconcileStaleAuthCompletionLocked(staleUser = result.data)
++                            return@withLock AuthResult.Error(AuthError.SessionExpired)
++                        }
++                        recentlyAuthenticatedUidRef.set(result.data.uid)
+                         verifyAndActivateUserLocked(
+                             user = result.data,
+-                            generation = gen,
++                            generation = requestGen,
+                             skipReload = true,
+                         )
+                     }
+                 }
+             }
++        } catch (e: CancellationException) {
++            withContext(NonCancellable) {
++                transitionMutex.withLock {
++                    if (transitionGeneration.get() != requestGen) {
++                        authRepository.currentUser()?.let { sdkUser ->
++                            reconcileStaleAuthCompletionLocked(staleUser = sdkUser)
++                        }
++                    }
++                }
++            }
++            throw e
+         } finally {
+             explicitAuthCallDepth.decrementAndGet()
+         }
+@@ -139,29 +179,51 @@ internal constructor(
+         val cleanName = fullName.trim()
+         val cleanEmail = email.trim().lowercase()
+         val cleanPhone = phone.trim()
+-        pendingRegistrationRef.set(
+-            PendingRegistrationData(email = cleanEmail, fullName = cleanName, phone = cleanPhone)
+-        )
++        val requestGen = transitionGeneration.incrementAndGet()
++        val pendingData =
++            PendingRegistrationData(
++                generation = requestGen,
++                email = cleanEmail,
++                fullName = cleanName,
++                phone = cleanPhone,
++            )
++        pendingRegistrationRef.set(pendingData)
+         explicitAuthCallDepth.incrementAndGet()
+         try {
+             val authRes = authRepository.registerWithEmail(cleanName, cleanEmail, password)
+             return when (authRes) {
+                 is AuthResult.Error -> {
+-                    pendingRegistrationRef.set(null)
++                    pendingRegistrationRef.compareAndSet(pendingData, null)
+                     authRes
+                 }
+                 is AuthResult.Success -> {
+-                    recentlyAuthenticatedUidRef.set(authRes.data.uid)
+-                    val gen = transitionGeneration.incrementAndGet()
+                     transitionMutex.withLock {
++                        if (transitionGeneration.get() != requestGen) {
++                            pendingRegistrationRef.compareAndSet(pendingData, null)
++                            reconcileStaleAuthCompletionLocked(staleUser = authRes.data)
++                            return@withLock AuthResult.Error(AuthError.SessionExpired)
++                        }
++                        recentlyAuthenticatedUidRef.set(authRes.data.uid)
+                         verifyAndActivateUserLocked(
+                             user = authRes.data,
+-                            generation = gen,
++                            generation = requestGen,
+                             skipReload = true,
+                         )
+                     }
+                 }
+             }
++        } catch (e: CancellationException) {
++            pendingRegistrationRef.compareAndSet(pendingData, null)
++            withContext(NonCancellable) {
++                transitionMutex.withLock {
++                    if (transitionGeneration.get() != requestGen) {
++                        authRepository.currentUser()?.let { sdkUser ->
++                            reconcileStaleAuthCompletionLocked(staleUser = sdkUser)
++                        }
++                    }
++                }
++            }
++            throw e
+         } finally {
+             explicitAuthCallDepth.decrementAndGet()
+         }
+@@ -171,11 +233,20 @@ internal constructor(
+         val currentUser =
+             authRepository.currentUser()
+                 ?: run {
+-                    _sessionState.value = UserSessionState.Guest
++                    val gen = transitionGeneration.incrementAndGet()
++                    transitionMutex.withLock {
++                        if (transitionGeneration.get() == gen) {
++                            stopRoleObserverLocked()
++                            _sessionState.value = UserSessionState.Guest
++                        }
++                    }
+                     return AuthResult.Error(AuthError.SessionExpired)
+                 }
+         val gen = transitionGeneration.incrementAndGet()
+         return transitionMutex.withLock {
++            if (transitionGeneration.get() != gen) {
++                return@withLock AuthResult.Error(AuthError.SessionExpired)
++            }
+             verifyAndActivateUserLocked(user = currentUser, generation = gen, skipReload = false)
+         }
+     }
+@@ -185,20 +256,27 @@ internal constructor(
+             val current =
+                 _sessionState.value as? UserSessionState.Customer
+                     ?: return@withLock AuthResult.Error(AuthError.SessionExpired)
+-            val profile = buildFallbackProfile(current.user, current.profile)
+-            when (val res = userRepository.upsertUserProfile(profile)) {
+-                is AuthResult.Success -> {
+-                    pendingRegistrationRef.set(null)
+-                    val latest = _sessionState.value
+-                    if (
+-                        latest is UserSessionState.Customer && latest.user.uid == current.user.uid
+-                    ) {
+-                        _sessionState.value =
+-                            latest.copy(profile = res.data, isProfileSyncPending = false)
+-                    }
+-                    res
+-                }
+-                is AuthResult.Error -> res
++            val gen = transitionGeneration.get()
++            val outcome = syncCustomerProfileLocked(current.user)
++            val latest = _sessionState.value
++            if (
++                transitionGeneration.get() != gen ||
++                    latest !is UserSessionState.Customer ||
++                    latest.user.uid != current.user.uid
++            ) {
++                return@withLock AuthResult.Error(AuthError.SessionExpired)
++            }
++            if (!outcome.isPending && outcome.profile != null) {
++                _sessionState.value =
++                    latest.copy(profile = outcome.profile, isProfileSyncPending = false)
++                AuthResult.Success(outcome.profile)
++            } else {
++                _sessionState.value =
++                    latest.copy(
++                        profile = outcome.profile ?: latest.profile,
++                        isProfileSyncPending = true,
++                    )
++                AuthResult.Error(outcome.error ?: AuthError.ProfileSyncFailed(current.user.uid))
+             }
+         }
+     }
+@@ -206,19 +284,36 @@ internal constructor(
+     suspend fun retryGuestCartMerge(acceptPriceChanges: Boolean = false): CartMergeResult? {
+         return transitionMutex.withLock {
+             val current = _sessionState.value as? UserSessionState.Customer ?: return@withLock null
++            val gen = transitionGeneration.get()
+             val activeGuest =
+-                try {
+-                    cartRepository.getActiveGuestOwner()
+-                } catch (e: CancellationException) {
+-                    throw e
+-                } catch (e: Exception) {
+-                    LOGGER.log(Level.WARNING, "Failed reading active guest owner on merge retry", e)
+-                    return@withLock CartMergeResult.StorageError(e)
++                when (val lookup = lookupActiveGuestOwnerSafely()) {
++                    is ActiveGuestLookup.Failed -> {
++                        pendingUnmergedGuestRef.set(
++                            PendingUnmergedGuest(boundUid = current.user.uid, guestSessionId = null)
++                        )
++                        _sessionState.value =
++                            current.copy(mergeStatus = GuestCartMergeStatus.Failed(""))
++                        return@withLock CartMergeResult.StorageError(lookup.cause)
++                    }
++                    is ActiveGuestLookup.Found -> lookup.guest
+                 }
+             if (activeGuest == null) {
++                clearPendingUnmergedGuestIfOwned(current.user.uid)
+                 _sessionState.value = current.copy(mergeStatus = GuestCartMergeStatus.None)
+                 return@withLock null
+             }
++            if (isGuestQuarantinedForDifferentUid(activeGuest, current.user.uid)) {
++                val conflictStatus =
++                    GuestCartMergeStatus.Conflict(
++                        reason = CartMergeConflictReason.SESSION_CONFLICT,
++                        guestSessionId = activeGuest.sessionId,
++                    )
++                _sessionState.value = current.copy(mergeStatus = conflictStatus)
++                return@withLock CartMergeResult.SessionConflict(
++                    guestSessionId = activeGuest.sessionId,
++                    mergedIntoOwner = CartOwner.Account(pendingUnmergedGuestRef.get()!!.boundUid),
++                )
++            }
+             val (result, newStatus) =
+                 performGuestCartMergeLocked(
+                     activeGuest = activeGuest,
+@@ -226,7 +321,16 @@ internal constructor(
+                     rejectOnPriceConflict = !acceptPriceChanges,
+                 )
+             val latest = _sessionState.value
+-            if (latest is UserSessionState.Customer && latest.user.uid == current.user.uid) {
++            if (
++                transitionGeneration.get() == gen &&
++                    latest is UserSessionState.Customer &&
++                    latest.user.uid == current.user.uid
++            ) {
++                updatePendingUnmergedGuestTracking(
++                    current.user.uid,
++                    activeGuest.sessionId,
++                    newStatus,
++                )
+                 _sessionState.value = latest.copy(mergeStatus = newStatus)
+             }
+             result
+@@ -237,14 +341,13 @@ internal constructor(
+         return transitionMutex.withLock {
+             val current = _sessionState.value as? UserSessionState.Customer ?: return@withLock null
+             val activeGuest =
+-                try {
+-                    cartRepository.getActiveGuestOwner()
+-                } catch (e: CancellationException) {
+-                    throw e
+-                } catch (e: Exception) {
+-                    return@withLock CartOperationResult.StorageError(e)
++                when (val lookup = lookupActiveGuestOwnerSafely()) {
++                    is ActiveGuestLookup.Failed ->
++                        return@withLock CartOperationResult.StorageError(lookup.cause)
++                    is ActiveGuestLookup.Found -> lookup.guest
+                 }
+             if (activeGuest == null) {
++                pendingUnmergedGuestRef.set(null)
+                 _sessionState.value = current.copy(mergeStatus = GuestCartMergeStatus.None)
+                 return@withLock CartOperationResult.Success(Unit)
+             }
+@@ -253,6 +356,7 @@ internal constructor(
+                 endRes is CartOperationResult.Success ||
+                     endRes is CartOperationResult.SessionInactive
+             ) {
++                pendingUnmergedGuestRef.set(null)
+                 val latest = _sessionState.value
+                 if (latest is UserSessionState.Customer && latest.user.uid == current.user.uid) {
+                     _sessionState.value = latest.copy(mergeStatus = GuestCartMergeStatus.None)
+@@ -290,23 +394,16 @@ internal constructor(
+     }
+ 
+     suspend fun signOut(): AuthResult<Unit> {
+-        explicitAuthCallDepth.incrementAndGet()
+         val gen = transitionGeneration.incrementAndGet()
++        explicitAuthCallDepth.incrementAndGet()
+         return try {
+             transitionMutex.withLock {
++                val previousState = _sessionState.value
++                stopRoleObserverLocked()
+                 pendingRegistrationRef.set(null)
+                 recentlyAuthenticatedUidRef.set(null)
+                 val signOutResult = authRepository.signOut()
+-                // Always rotate to a brand-new clean guest session on sign-out while preserving
+-                // every account's UID-scoped Room cart untouched.
+-                val rotateRes = cartRepository.startNewGuestSession(clearPreviousItems = true)
+-                if (rotateRes is CartOperationResult.StorageError) {
+-                    LOGGER.log(
+-                        Level.WARNING,
+-                        "Failed to start new guest session on sign-out",
+-                        rotateRes.cause,
+-                    )
+-                }
++                rotateGuestOnLeavingSessionLocked(previousState)
+                 if (transitionGeneration.get() == gen) {
+                     _sessionState.value = UserSessionState.Guest
+                     _sessionEvents.tryEmit(SessionEvent.SignedOut)
+@@ -319,33 +416,64 @@ internal constructor(
+     }
+ 
+     fun onAppForegrounded() {
+-        val state = _sessionState.value
+-        if (
+-            state !is UserSessionState.Customer &&
+-                state !is UserSessionState.Admin &&
+-                state !is UserSessionState.RoleVerificationFailed
+-        ) {
+-            return
+-        }
++        val snapshotState = _sessionState.value
++        val expectedUid =
++            when (snapshotState) {
++                is UserSessionState.Customer -> snapshotState.user.uid
++                is UserSessionState.Admin -> snapshotState.user.uid
++                is UserSessionState.RoleVerificationFailed -> snapshotState.user.uid
++                else -> return
++            }
++        val expectedGen = transitionGeneration.get()
+         applicationScope.launch {
+-            val expectedUid =
+-                when (state) {
+-                    is UserSessionState.Customer -> state.user.uid
+-                    is UserSessionState.Admin -> state.user.uid
+-                    is UserSessionState.RoleVerificationFailed -> state.user.uid
+-                    else -> return@launch
+-                }
+-            when (authRepository.reloadCurrentUser()) {
++            val reloadRes = authRepository.reloadCurrentUser()
++            when (reloadRes) {
+                 is AuthResult.Error -> {
+-                    // Reload returns SessionExpired ONLY when FirebaseAuth confirms user
+-                    // disabled/deleted/revoked.
+-                    if (authRepository.currentUser() == null) {
+-                        handleSessionExpiredInternal(expectedUid)
++                    if (
++                        reloadRes.error == AuthError.SessionExpired ||
++                            authRepository.currentUser() == null
++                    ) {
++                        handleSessionExpiredInternal(expectedUid, expectedGen)
++                        return@launch
++                    }
++                    // Fail-closed for ADMIN: never retain admin privileges if reload/verification
++                    // fails while returning to foreground.
++                    if (snapshotState is UserSessionState.Admin) {
++                        transitionMutex.withLock {
++                            val current = _sessionState.value
++                            if (
++                                transitionGeneration.get() == expectedGen &&
++                                    current is UserSessionState.Admin &&
++                                    current.user.uid == expectedUid
++                            ) {
++                                stopRoleObserverLocked()
++                                _sessionState.value =
++                                    UserSessionState.RoleVerificationFailed(
++                                        current.user,
++                                        reloadRes.error,
++                                    )
++                            }
++                        }
+                     }
++                    return@launch
+                 }
+                 is AuthResult.Success -> {
+-                    if (state is UserSessionState.RoleVerificationFailed) {
++                    if (reloadRes.data == null) {
++                        handleSessionExpiredInternal(expectedUid, expectedGen)
++                        return@launch
++                    }
++                    if (snapshotState is UserSessionState.RoleVerificationFailed) {
+                         retryRoleVerification()
++                        return@launch
++                    }
++                    val roleRes = userRepository.getUserRole(expectedUid)
++                    transitionMutex.withLock {
++                        if (transitionGeneration.get() != expectedGen) return@withLock
++                        applyLiveRoleUpdateLocked(
++                            expectedUid = expectedUid,
++                            generation = expectedGen,
++                            roleRes = roleRes,
++                        )
+                     }
+                 }
+             }
+@@ -372,18 +500,11 @@ internal constructor(
+                     ) {
+                         return@withLock
+                     }
+-                    val wasAuthenticated =
+-                        _sessionState.value is UserSessionState.Customer ||
+-                            _sessionState.value is UserSessionState.Admin ||
+-                            _sessionState.value is UserSessionState.VerifyingRole ||
+-                            _sessionState.value is UserSessionState.RoleVerificationFailed
++                    val previousState = _sessionState.value
++                    stopRoleObserverLocked()
+                     pendingRegistrationRef.set(null)
+                     recentlyAuthenticatedUidRef.set(null)
+-                    if (wasAuthenticated) {
+-                        // Ensure no residual guest cart from prior session is active if auth was
+-                        // revoked externally.
+-                        cartRepository.startNewGuestSession(clearPreviousItems = true)
+-                    }
++                    rotateGuestOnLeavingSessionLocked(previousState)
+                     _sessionState.value = UserSessionState.Guest
+                 }
+             }
+@@ -400,8 +521,6 @@ internal constructor(
+                 val skipReload = recentlyAuthenticatedUidRef.getAndSet(null) == user.uid
+                 val gen = transitionGeneration.incrementAndGet()
+                 transitionMutex.withLock {
+-                    // Re-check inside lock in case explicit signIn/register already activated this
+-                    // user.
+                     val lockedState = _sessionState.value
+                     val lockedActive =
+                         (lockedState is UserSessionState.Customer &&
+@@ -421,22 +540,47 @@ internal constructor(
+         }
+     }
+ 
+-    private suspend fun handleSessionExpiredInternal(expectedUid: String) {
++    private suspend fun handleSessionExpiredInternal(expectedUid: String, expectedGen: Long) {
+         val gen = transitionGeneration.incrementAndGet()
+-        transitionMutex.withLock {
+-            if (transitionGeneration.get() != gen) return@withLock
+-            val currentUid =
+-                when (val s = _sessionState.value) {
+-                    is UserSessionState.Customer -> s.user.uid
+-                    is UserSessionState.Admin -> s.user.uid
+-                    is UserSessionState.RoleVerificationFailed -> s.user.uid
+-                    else -> null
+-                }
+-            if (currentUid != expectedUid) return@withLock
++        explicitAuthCallDepth.incrementAndGet()
++        try {
++            transitionMutex.withLock {
++                if (transitionGeneration.get() != gen) return@withLock
++                val current = _sessionState.value
++                val currentUid = activeAuthenticatedOrFailedUid(current)
++                if (currentUid != expectedUid) return@withLock
++                stopRoleObserverLocked()
++                pendingRegistrationRef.set(null)
++                recentlyAuthenticatedUidRef.set(null)
++                authRepository.signOut()
++                rotateGuestOnLeavingSessionLocked(current)
++                _sessionState.value = UserSessionState.Guest
++                _sessionEvents.tryEmit(SessionEvent.SessionExpired)
++            }
++        } finally {
++            explicitAuthCallDepth.decrementAndGet()
++        }
++    }
++
++    private suspend fun reconcileStaleAuthCompletionLocked(staleUser: AuthUser) {
++        val sdkUid = authRepository.currentUser()?.uid
++        val activeUid = activeAuthenticatedOrFailedUid(_sessionState.value)
++        if (sdkUid == null || sdkUid == activeUid) return
++
++        // FirebaseAuth SDK now holds staleUser even though a newer sign-out or different account
++        // won. Reconcile SDK immediately so SDK and UserSessionManager never disagree on UID.
++        if (_sessionState.value == UserSessionState.Guest) {
++            authRepository.signOut()
++            return
++        }
++        if (sdkUid == staleUser.uid) {
++            val previousState = _sessionState.value
++            transitionGeneration.incrementAndGet()
++            stopRoleObserverLocked()
+             pendingRegistrationRef.set(null)
+             recentlyAuthenticatedUidRef.set(null)
+             authRepository.signOut()
+-            cartRepository.startNewGuestSession(clearPreviousItems = true)
++            rotateGuestOnLeavingSessionLocked(previousState)
+             _sessionState.value = UserSessionState.Guest
+             _sessionEvents.tryEmit(SessionEvent.SessionExpired)
+         }
+@@ -448,8 +592,10 @@ internal constructor(
+         skipReload: Boolean,
+     ): AuthResult<UserRole> {
+         if (transitionGeneration.get() != generation) {
++            reconcileStaleAuthCompletionLocked(user)
+             return AuthResult.Error(AuthError.SessionExpired)
+         }
++        stopRoleObserverLocked()
+         _sessionState.value = UserSessionState.VerifyingRole(user)
+ 
+         var effectiveUser = user
+@@ -458,7 +604,7 @@ internal constructor(
+                 is AuthResult.Success -> {
+                     val reloaded = reloadRes.data
+                     if (reloaded == null) {
+-                        cartRepository.startNewGuestSession(clearPreviousItems = true)
++                        rotateGuestOnLeavingSessionLocked(_sessionState.value)
+                         _sessionState.value = UserSessionState.Guest
+                         _sessionEvents.tryEmit(SessionEvent.SessionExpired)
+                         return AuthResult.Error(AuthError.SessionExpired)
+@@ -468,13 +614,15 @@ internal constructor(
+                 is AuthResult.Error -> {
+                     if (reloadRes.error == AuthError.SessionExpired) {
+                         authRepository.signOut()
+-                        cartRepository.startNewGuestSession(clearPreviousItems = true)
++                        rotateGuestOnLeavingSessionLocked(_sessionState.value)
+                         _sessionState.value = UserSessionState.Guest
+                         _sessionEvents.tryEmit(SessionEvent.SessionExpired)
+                         return reloadRes
+                     }
+-                    _sessionState.value =
+-                        UserSessionState.RoleVerificationFailed(effectiveUser, reloadRes.error)
++                    if (transitionGeneration.get() == generation) {
++                        _sessionState.value =
++                            UserSessionState.RoleVerificationFailed(effectiveUser, reloadRes.error)
++                    }
+                     return reloadRes
+                 }
+             }
+@@ -484,6 +632,7 @@ internal constructor(
+             transitionGeneration.get() != generation ||
+                 authRepository.currentUser()?.uid != effectiveUser.uid
+         ) {
++            reconcileStaleAuthCompletionLocked(effectiveUser)
+             return AuthResult.Error(AuthError.SessionExpired)
+         }
+ 
+@@ -503,6 +652,7 @@ internal constructor(
+             transitionGeneration.get() != generation ||
+                 authRepository.currentUser()?.uid != effectiveUser.uid
+         ) {
++            reconcileStaleAuthCompletionLocked(effectiveUser)
+             return AuthResult.Error(AuthError.SessionExpired)
+         }
+ 
+@@ -511,41 +661,76 @@ internal constructor(
+             pendingRegistrationRef.set(null)
+             val adminProfile =
+                 (userRepository.getUserProfile(effectiveUser.uid) as? AuthResult.Success)?.data
+-            if (transitionGeneration.get() == generation) {
+-                _sessionState.value = UserSessionState.Admin(effectiveUser, adminProfile)
++            if (
++                transitionGeneration.get() != generation ||
++                    authRepository.currentUser()?.uid != effectiveUser.uid
++            ) {
++                reconcileStaleAuthCompletionLocked(effectiveUser)
++                return AuthResult.Error(AuthError.SessionExpired)
+             }
++            _sessionState.value = UserSessionState.Admin(effectiveUser, adminProfile)
++            startRoleObserverLocked(effectiveUser, generation)
+             return AuthResult.Success(UserRole.ADMIN)
+         }
+ 
+         // CUSTOMER path: ensure profile consistency & perform atomic one-time guest cart merge.
+-        val (profile, isProfileSyncPending) = syncCustomerProfileLocked(effectiveUser)
++        val profileOutcome = syncCustomerProfileLocked(effectiveUser)
+ 
+         if (
+             transitionGeneration.get() != generation ||
+                 authRepository.currentUser()?.uid != effectiveUser.uid
+         ) {
++            reconcileStaleAuthCompletionLocked(effectiveUser)
+             return AuthResult.Error(AuthError.SessionExpired)
+         }
+ 
+         val activeGuest =
+-            try {
+-                cartRepository.getActiveGuestOwner()
+-            } catch (e: CancellationException) {
+-                throw e
+-            } catch (e: Exception) {
+-                LOGGER.log(Level.WARNING, "Failed to inspect active guest session on login", e)
+-                null
++            when (val lookup = lookupActiveGuestOwnerSafely()) {
++                is ActiveGuestLookup.Failed -> {
++                    // NEVER swallow lookup failure as GuestCartMergeStatus.None!
++                    pendingUnmergedGuestRef.set(
++                        PendingUnmergedGuest(boundUid = effectiveUser.uid, guestSessionId = null)
++                    )
++                    _sessionState.value =
++                        UserSessionState.Customer(
++                            user = effectiveUser,
++                            profile = profileOutcome.profile,
++                            isProfileSyncPending = profileOutcome.isPending,
++                            mergeStatus = GuestCartMergeStatus.Failed(guestSessionId = ""),
++                        )
++                    startRoleObserverLocked(effectiveUser, generation)
++                    return AuthResult.Success(UserRole.CUSTOMER)
++                }
++                is ActiveGuestLookup.Found -> lookup.guest
+             }
+ 
+         val targetAccount = CartOwner.Account(effectiveUser.uid)
+         if (activeGuest == null) {
++            clearPendingUnmergedGuestIfOwned(effectiveUser.uid)
+             _sessionState.value =
+                 UserSessionState.Customer(
+                     user = effectiveUser,
+-                    profile = profile,
+-                    isProfileSyncPending = isProfileSyncPending,
++                    profile = profileOutcome.profile,
++                    isProfileSyncPending = profileOutcome.isPending,
+                     mergeStatus = GuestCartMergeStatus.None,
+                 )
++            startRoleObserverLocked(effectiveUser, generation)
++            return AuthResult.Success(UserRole.CUSTOMER)
++        }
++
++        if (isGuestQuarantinedForDifferentUid(activeGuest, effectiveUser.uid)) {
++            _sessionState.value =
++                UserSessionState.Customer(
++                    user = effectiveUser,
++                    profile = profileOutcome.profile,
++                    isProfileSyncPending = profileOutcome.isPending,
++                    mergeStatus =
++                        GuestCartMergeStatus.Conflict(
++                            reason = CartMergeConflictReason.SESSION_CONFLICT,
++                            guestSessionId = activeGuest.sessionId,
++                        ),
++                )
++            startRoleObserverLocked(effectiveUser, generation)
+             return AuthResult.Success(UserRole.CUSTOMER)
+         }
+ 
+@@ -553,8 +738,8 @@ internal constructor(
+         _sessionState.value =
+             UserSessionState.Customer(
+                 user = effectiveUser,
+-                profile = profile,
+-                isProfileSyncPending = isProfileSyncPending,
++                profile = profileOutcome.profile,
++                isProfileSyncPending = profileOutcome.isPending,
+                 mergeStatus = GuestCartMergeStatus.Merging,
+             )
+ 
+@@ -569,37 +754,137 @@ internal constructor(
+             transitionGeneration.get() != generation ||
+                 authRepository.currentUser()?.uid != effectiveUser.uid
+         ) {
++            reconcileStaleAuthCompletionLocked(effectiveUser)
+             return AuthResult.Error(AuthError.SessionExpired)
+         }
+ 
++        updatePendingUnmergedGuestTracking(effectiveUser.uid, activeGuest.sessionId, mergeStatus)
+         _sessionState.value =
+             UserSessionState.Customer(
+                 user = effectiveUser,
+-                profile = profile,
+-                isProfileSyncPending = isProfileSyncPending,
++                profile = profileOutcome.profile,
++                isProfileSyncPending = profileOutcome.isPending,
+                 mergeStatus = mergeStatus,
+             )
++        startRoleObserverLocked(effectiveUser, generation)
+         return AuthResult.Success(UserRole.CUSTOMER)
+     }
+ 
+-    private suspend fun syncCustomerProfileLocked(user: AuthUser): Pair<UserProfile?, Boolean> {
+-        val pendingReg = pendingRegistrationRef.get()?.takeIf { it.email == user.email.lowercase() }
+-        val existingRes = userRepository.getUserProfile(user.uid)
+-        val existing = (existingRes as? AuthResult.Success)?.data
+-        if (existing != null && pendingReg == null) {
+-            return existing to false
+-        }
++    private fun startRoleObserverLocked(user: AuthUser, generation: Long) {
++        stopRoleObserverLocked()
++        roleObserverJob =
++            applicationScope.launch {
++                userRepository.observeUserRole(user.uid).collect { roleRes ->
++                    transitionMutex.withLock {
++                        if (transitionGeneration.get() != generation) return@withLock
++                        applyLiveRoleUpdateLocked(
++                            expectedUid = user.uid,
++                            generation = generation,
++                            roleRes = roleRes,
++                        )
++                    }
++                }
++            }
++    }
+ 
+-        val candidate = buildFallbackProfile(user, existing)
+-        return when (val upsertRes = userRepository.upsertUserProfile(candidate)) {
+-            is AuthResult.Success -> {
+-                pendingRegistrationRef.set(null)
+-                upsertRes.data to false
++    private fun stopRoleObserverLocked() {
++        roleObserverJob?.cancel()
++        roleObserverJob = null
++    }
++
++    private suspend fun applyLiveRoleUpdateLocked(
++        expectedUid: String,
++        generation: Long,
++        roleRes: AuthResult<UserRole>,
++    ) {
++        if (transitionGeneration.get() != generation) return
++        when (val current = _sessionState.value) {
++            is UserSessionState.Admin -> {
++                if (current.user.uid != expectedUid) return
++                when (roleRes) {
++                    is AuthResult.Success -> {
++                        if (roleRes.data == UserRole.CUSTOMER) {
++                            // ADMIN role revoked -> immediately demote to Customer, clear admin
++                            // back stack, and sync customer profile without merging guest cart.
++                            val profileOutcome = syncCustomerProfileLocked(current.user)
++                            if (transitionGeneration.get() != generation) return
++                            _sessionState.value =
++                                UserSessionState.Customer(
++                                    user = current.user,
++                                    profile = profileOutcome.profile ?: current.profile,
++                                    isProfileSyncPending = profileOutcome.isPending,
++                                    mergeStatus = GuestCartMergeStatus.None,
++                                )
++                            _sessionEvents.tryEmit(SessionEvent.AdminRoleRevoked)
++                        }
++                    }
++                    is AuthResult.Error -> {
++                        // Fail-closed: never retain ADMIN access when role verification fails.
++                        stopRoleObserverLocked()
++                        _sessionState.value =
++                            UserSessionState.RoleVerificationFailed(current.user, roleRes.error)
++                    }
++                }
++            }
++            is UserSessionState.Customer -> {
++                if (current.user.uid != expectedUid) return
++                when (roleRes) {
++                    is AuthResult.Success -> {
++                        if (roleRes.data == UserRole.ADMIN) {
++                            _sessionState.value =
++                                UserSessionState.Admin(current.user, current.profile)
++                        }
++                    }
++                    is AuthResult.Error -> {
++                        if (roleRes.error != AuthError.NetworkError) {
++                            stopRoleObserverLocked()
++                            _sessionState.value =
++                                UserSessionState.RoleVerificationFailed(current.user, roleRes.error)
++                        }
++                    }
++                }
+             }
++            else -> Unit
++        }
++    }
++
++    private suspend fun syncCustomerProfileLocked(user: AuthUser): ProfileSyncOutcome {
++        val pendingReg = pendingRegistrationRef.get()?.takeIf { it.email == user.email.lowercase() }
++        return when (val existingRes = userRepository.getUserProfile(user.uid)) {
+             is AuthResult.Error -> {
+-                // Auth succeeded, RTDB profile write failed — surface recoverable pending state
+-                // without losing user input or blocking login.
+-                (existing ?: candidate) to true
++                // CRITICAL (P2-02): Read failed -> NEVER write fallback over an unknown server
++                // profile! Surface pending sync so the user can retry reading safely.
++                val preview =
++                    if (pendingReg != null) buildFallbackProfile(user, existing = null) else null
++                ProfileSyncOutcome(profile = preview, isPending = true, error = existingRes.error)
++            }
++            is AuthResult.Success -> {
++                val existing = existingRes.data
++                if (existing != null) {
++                    if (pendingReg != null) {
++                        pendingRegistrationRef.compareAndSet(pendingReg, null)
++                    }
++                    ProfileSyncOutcome(profile = existing, isPending = false)
++                } else {
++                    // Confirmed absent on server: create atomically without overwriting concurrent
++                    // writes.
++                    val candidate = buildFallbackProfile(user, existing = null)
++                    when (val createRes = userRepository.createUserProfileIfAbsent(candidate)) {
++                        is AuthResult.Success -> {
++                            if (pendingReg != null) {
++                                pendingRegistrationRef.compareAndSet(pendingReg, null)
++                            }
++                            ProfileSyncOutcome(profile = createRes.data, isPending = false)
++                        }
++                        is AuthResult.Error -> {
++                            ProfileSyncOutcome(
++                                profile = candidate,
++                                isPending = true,
++                                error = createRes.error,
++                            )
++                        }
++                    }
++                }
+             }
+         }
+     }
+@@ -627,6 +912,110 @@ internal constructor(
+         )
+     }
+ 
++    private suspend fun lookupActiveGuestOwnerSafely(): ActiveGuestLookup =
++        try {
++            ActiveGuestLookup.Found(cartRepository.getActiveGuestOwner())
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            LOGGER.log(Level.WARNING, "Failed to inspect active guest session", e)
++            ActiveGuestLookup.Failed(e)
++        }
++
++    private suspend fun rotateGuestOnLeavingSessionLocked(previousState: UserSessionState) {
++        val wasAuthenticated =
++            previousState is UserSessionState.Customer ||
++                previousState is UserSessionState.Admin ||
++                previousState is UserSessionState.VerifyingRole ||
++                previousState is UserSessionState.RoleVerificationFailed
++        if (!wasAuthenticated) return
++
++        val hasUnmergedPendingGuest =
++            when {
++                pendingUnmergedGuestRef.get() != null -> true
++                previousState is UserSessionState.Customer &&
++                    (previousState.mergeStatus is GuestCartMergeStatus.Failed ||
++                        previousState.mergeStatus is GuestCartMergeStatus.Conflict) -> true
++                previousState is UserSessionState.Admin -> true
++                previousState is UserSessionState.RoleVerificationFailed -> true
++                else -> false
++            }
++        if (hasUnmergedPendingGuest) {
++            // CRITICAL (P2-03): Preserve unmerged guest cart items intact instead of wiping them
++            // silently on sign-out.
++            return
++        }
++
++        val rotateRes = cartRepository.startNewGuestSession(clearPreviousItems = false)
++        if (rotateRes is CartOperationResult.StorageError) {
++            LOGGER.log(
++                Level.WARNING,
++                "Failed to start new guest session on sign-out",
++                rotateRes.cause,
++            )
++        }
++    }
++
++    private suspend fun isGuestQuarantinedForDifferentUid(
++        activeGuest: CartOwner.Guest,
++        currentUid: String,
++    ): Boolean {
++        val pending = pendingUnmergedGuestRef.get() ?: return false
++        if (pending.boundUid == currentUid) return false
++        val matchesSession =
++            pending.guestSessionId == null || pending.guestSessionId == activeGuest.sessionId
++        if (!matchesSession) return false
++        val hasRows =
++            try {
++                cartRepository.getCartSnapshot(activeGuest).isNotEmpty()
++            } catch (e: CancellationException) {
++                throw e
++            } catch (_: Exception) {
++                true
++            }
++        if (!hasRows) {
++            pendingUnmergedGuestRef.compareAndSet(pending, null)
++            return false
++        }
++        return true
++    }
++
++    private fun updatePendingUnmergedGuestTracking(
++        uid: String,
++        guestSessionId: String,
++        status: GuestCartMergeStatus,
++    ) {
++        when (status) {
++            is GuestCartMergeStatus.Failed,
++            is GuestCartMergeStatus.Conflict -> {
++                pendingUnmergedGuestRef.set(
++                    PendingUnmergedGuest(boundUid = uid, guestSessionId = guestSessionId)
++                )
++            }
++            GuestCartMergeStatus.None,
++            is GuestCartMergeStatus.Merged -> {
++                clearPendingUnmergedGuestIfOwned(uid)
++            }
++            GuestCartMergeStatus.Merging -> Unit
++        }
++    }
++
++    private fun clearPendingUnmergedGuestIfOwned(uid: String) {
++        val current = pendingUnmergedGuestRef.get()
++        if (current != null && current.boundUid == uid) {
++            pendingUnmergedGuestRef.compareAndSet(current, null)
++        }
++    }
++
++    private fun activeAuthenticatedOrFailedUid(state: UserSessionState): String? =
++        when (state) {
++            is UserSessionState.Customer -> state.user.uid
++            is UserSessionState.Admin -> state.user.uid
++            is UserSessionState.VerifyingRole -> state.user.uid
++            is UserSessionState.RoleVerificationFailed -> state.user.uid
++            else -> null
++        }
++
+     private suspend fun performGuestCartMergeLocked(
+         activeGuest: CartOwner.Guest,
+         targetAccount: CartOwner.Account,
+diff --git a/app/src/main/java/com/example/foodapp/feature/address/AddressViewModel.kt b/app/src/main/java/com/example/foodapp/feature/address/AddressViewModel.kt
+index 882444f..8965cdf 100644
+--- a/app/src/main/java/com/example/foodapp/feature/address/AddressViewModel.kt
++++ b/app/src/main/java/com/example/foodapp/feature/address/AddressViewModel.kt
+@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
+ import java.util.concurrent.atomic.AtomicReference
+ import javax.inject.Inject
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.StateFlow
+@@ -70,8 +71,10 @@ constructor(
+     private val userRepository: UserRepository,
+ ) : ViewModel() {
+ 
++    private data class SessionStamp(val uid: String, val generation: Long)
++
+     private data class LocalAddressState(
+-        val ownerUid: String? = null,
++        val ownerStamp: SessionStamp? = null,
+         val editorDialog: AddressEditorDialogState? = null,
+         val pendingDeleteAddress: UserAddress? = null,
+         val isSubmitting: Boolean = false,
+@@ -80,33 +83,52 @@ constructor(
+     )
+ 
+     private val retryTrigger = MutableStateFlow(0L)
+-    private val localState = MutableStateFlow(LocalAddressState())
+-    private val activeUidRef = AtomicReference<String?>(null)
++    private val localState =
++        MutableStateFlow(LocalAddressState(ownerStamp = currentCustomerStamp()))
++    private val activeStampRef = AtomicReference<SessionStamp?>(currentCustomerStamp())
++    private val loadedAddressesRef = AtomicReference<Pair<SessionStamp, List<UserAddress>>?>(null)
+     private val isBusy = AtomicBoolean(false)
++    @Volatile private var activeOperationJob: Job? = null
+ 
+-    private val customerUidFlow =
++    init {
++        // Eagerly clear drafts, dialogs, and cancel in-flight operations on EVERY session change
++        // even when no UI is collecting uiState (prevents stale callback cross-account writes).
++        viewModelScope.launch {
++            userSessionManager.sessionState.collect { session ->
++                val nextStamp = extractCustomerStamp(session)
++                if (activeStampRef.getAndSet(nextStamp) != nextStamp) {
++                    resetForSessionChange(nextStamp)
++                }
++            }
++        }
++    }
++
++    private val customerStampFlow =
+         userSessionManager.sessionState
+-            .map { session -> (session as? UserSessionState.Customer)?.user?.uid }
++            .map { session -> extractCustomerStamp(session) }
+             .distinctUntilChanged()
+ 
+     private val addressesStreamFlow =
+-        combine(customerUidFlow, retryTrigger) { uid, _ -> uid }
+-            .flatMapLatest { uid ->
+-                if (uid == null) {
++        combine(customerStampFlow, retryTrigger) { stamp, _ -> stamp }
++            .flatMapLatest { stamp ->
++                if (stamp == null) {
++                    loadedAddressesRef.set(null)
+                     flowOf(DataStreamState.Loading)
+                 } else {
+-                    userRepository.observeAddresses(uid)
++                    userRepository.observeAddresses(stamp.uid).map { stream ->
++                        if (stream is DataStreamState.Success && isStampStillCurrent(stamp)) {
++                            loadedAddressesRef.set(stamp to stream.data)
++                        }
++                        stream
++                    }
+                 }
+             }
+ 
+     val uiState: StateFlow<AddressBookUiState> =
+-        combine(customerUidFlow, addressesStreamFlow, localState) { uid, stream, local ->
+-                if (activeUidRef.getAndSet(uid) != uid) {
+-                    localState.value = LocalAddressState(ownerUid = uid)
+-                }
++        combine(customerStampFlow, addressesStreamFlow, localState) { stamp, stream, local ->
+                 val safeLocal =
+-                    if (uid != null && local.ownerUid == uid) local
+-                    else LocalAddressState(ownerUid = uid)
++                    if (stamp != null && local.ownerStamp == stamp) local
++                    else LocalAddressState(ownerStamp = stamp)
+                 val content =
+                     when (stream) {
+                         is DataStreamState.Loading -> AddressContentState.Loading
+@@ -136,19 +158,21 @@ constructor(
+     }
+ 
+     fun openAddDialog() {
+-        val uid = currentCustomerUid() ?: return
+-        val session = userSessionManager.sessionState.value as? UserSessionState.Customer
+-        val existingCount =
+-            (uiState.value.contentState as? AddressContentState.Content)?.addresses?.size ?: 0
+-        localState.update {
+-            it.copy(
+-                ownerUid = uid,
++        val stamp = currentCustomerStamp() ?: return
++        val session = userSessionManager.sessionState.value as? UserSessionState.Customer ?: return
++        val loadedForStamp = loadedAddressesRef.get()?.takeIf { it.first == stamp }?.second
++        val existingCount = loadedForStamp?.size ?: 0
++        localState.update { state ->
++            val base =
++                if (state.ownerStamp == stamp) state else LocalAddressState(ownerStamp = stamp)
++            base.copy(
++                ownerStamp = stamp,
+                 messageResId = null,
+                 editorDialog =
+                     AddressEditorDialogState(
+                         editingAddressId = null,
+-                        recipientName = session?.profile?.fullName.orEmpty(),
+-                        phone = session?.profile?.phone.orEmpty(),
++                        recipientName = session.profile?.fullName.orEmpty(),
++                        phone = session.profile?.phone.orEmpty(),
+                         isDefault = existingCount == 0,
+                     ),
+             )
+@@ -156,10 +180,12 @@ constructor(
+     }
+ 
+     fun openEditDialog(address: UserAddress) {
+-        val uid = currentCustomerUid() ?: return
+-        localState.update {
+-            it.copy(
+-                ownerUid = uid,
++        val stamp = currentCustomerStamp() ?: return
++        localState.update { state ->
++            val base =
++                if (state.ownerStamp == stamp) state else LocalAddressState(ownerStamp = stamp)
++            base.copy(
++                ownerStamp = stamp,
+                 messageResId = null,
+                 editorDialog =
+                     AddressEditorDialogState(
+@@ -212,12 +238,22 @@ constructor(
+     }
+ 
+     fun dismissEditorDialog() {
+-        localState.update { it.copy(editorDialog = null) }
++        val stamp = currentCustomerStamp()
++        localState.update { state ->
++            if (state.ownerStamp != stamp) LocalAddressState(ownerStamp = stamp)
++            else state.copy(editorDialog = null)
++        }
+     }
+ 
+     fun saveAddress() {
+-        val uid = currentCustomerUid() ?: return
+-        val dialog = localState.value.editorDialog ?: return
++        val stamp = currentCustomerStamp() ?: return
++        val localSnapshot = localState.value
++        if (localSnapshot.ownerStamp != stamp) {
++            // Stale form belongs to a previous user/session generation — discard, never relabel!
++            resetForSessionChange(stamp)
++            return
++        }
++        val dialog = localSnapshot.editorDialog ?: return
+ 
+         val nameErr =
+             if (!AuthValidators.isValidName(dialog.recipientName)) {
+@@ -244,7 +280,7 @@ constructor(
+                 null
+             }
+         if (nameErr != null || phoneErr != null || lineErr != null || noteErr != null) {
+-            updateEditor {
++            updateEditorForStamp(stamp) {
+                 it.copy(
+                     recipientNameErrorResId = nameErr,
+                     phoneErrorResId = phoneErr,
+@@ -256,153 +292,247 @@ constructor(
+         }
+ 
+         if (!isBusy.compareAndSet(false, true)) return
+-        localState.update { it.copy(ownerUid = uid, isSubmitting = true, messageResId = null) }
+-        viewModelScope.launch {
+-            try {
+-                if (currentCustomerUid() != uid) return@launch
+-                val address =
+-                    UserAddress(
+-                        id = dialog.editingAddressId.orEmpty(),
+-                        recipientName = dialog.recipientName.trim(),
+-                        phone = dialog.phone.trim(),
+-                        addressLine = dialog.addressLine.trim(),
+-                        note = dialog.note.trim(),
+-                        isDefault = dialog.isDefault,
+-                    )
+-                when (val res = userRepository.saveAddress(uid, address)) {
+-                    is AuthResult.Success -> {
+-                        if (currentCustomerUid() == uid) {
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = uid,
+-                                    editorDialog = null,
+-                                    messageResId = R.string.address_saved_message,
+-                                    isErrorMessage = false,
+-                                )
++        if (!isStampStillCurrent(stamp) || localState.value.ownerStamp != stamp) {
++            isBusy.set(false)
++            return
++        }
++        localState.update { state ->
++            if (state.ownerStamp != stamp) state
++            else state.copy(isSubmitting = true, messageResId = null)
++        }
++        activeOperationJob =
++            viewModelScope.launch {
++                try {
++                    if (!isStampStillCurrent(stamp)) return@launch
++                    val address =
++                        UserAddress(
++                            id = dialog.editingAddressId.orEmpty(),
++                            recipientName = dialog.recipientName.trim(),
++                            phone = dialog.phone.trim(),
++                            addressLine = dialog.addressLine.trim(),
++                            note = dialog.note.trim(),
++                            isDefault = dialog.isDefault,
++                        )
++                    when (val res = userRepository.saveAddress(stamp.uid, address)) {
++                        is AuthResult.Success -> {
++                            if (isStampStillCurrent(stamp)) {
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            editorDialog = null,
++                                            messageResId = R.string.address_saved_message,
++                                            isErrorMessage = false,
++                                        )
++                                }
+                             }
+                         }
+-                    }
+-                    is AuthResult.Error -> {
+-                        if (currentCustomerUid() == uid) {
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = uid,
+-                                    messageResId = res.error.toMessageResId(),
+-                                    isErrorMessage = true,
+-                                )
++                        is AuthResult.Error -> {
++                            if (isStampStillCurrent(stamp)) {
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            messageResId = res.error.toMessageResId(),
++                                            isErrorMessage = true,
++                                        )
++                                }
+                             }
+                         }
+                     }
++                } finally {
++                    if (isStampStillCurrent(stamp)) {
++                        isBusy.set(false)
++                        localState.update { state ->
++                            if (state.ownerStamp != stamp) state
++                            else state.copy(isSubmitting = false)
++                        }
++                    }
+                 }
+-            } finally {
+-                isBusy.set(false)
+-                localState.update { it.copy(isSubmitting = false) }
+             }
+-        }
+     }
+ 
+     fun setDefaultAddress(addressId: String) {
+-        val uid = currentCustomerUid() ?: return
++        val stamp = currentCustomerStamp() ?: return
++        val loadedForStamp = loadedAddressesRef.get()
++        if (
++            loadedForStamp != null &&
++                loadedForStamp.first == stamp &&
++                loadedForStamp.second.none { it.id == addressId }
++        ) {
++            return
++        }
+         if (!isBusy.compareAndSet(false, true)) return
+-        localState.update { it.copy(ownerUid = uid, isSubmitting = true, messageResId = null) }
+-        viewModelScope.launch {
+-            try {
+-                if (currentCustomerUid() != uid) return@launch
+-                when (val res = userRepository.setDefaultAddress(uid, addressId)) {
+-                    is AuthResult.Success -> {
+-                        if (currentCustomerUid() == uid) {
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = uid,
+-                                    messageResId = R.string.address_default_updated_message,
+-                                    isErrorMessage = false,
+-                                )
++        if (!isStampStillCurrent(stamp)) {
++            isBusy.set(false)
++            return
++        }
++        localState.update { state ->
++            val base =
++                if (state.ownerStamp == stamp) state else LocalAddressState(ownerStamp = stamp)
++            base.copy(isSubmitting = true, messageResId = null)
++        }
++        activeOperationJob =
++            viewModelScope.launch {
++                try {
++                    if (!isStampStillCurrent(stamp)) return@launch
++                    when (val res = userRepository.setDefaultAddress(stamp.uid, addressId)) {
++                        is AuthResult.Success -> {
++                            if (isStampStillCurrent(stamp)) {
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            messageResId = R.string.address_default_updated_message,
++                                            isErrorMessage = false,
++                                        )
++                                }
+                             }
+                         }
+-                    }
+-                    is AuthResult.Error -> {
+-                        if (currentCustomerUid() == uid) {
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = uid,
+-                                    messageResId = res.error.toMessageResId(),
+-                                    isErrorMessage = true,
+-                                )
++                        is AuthResult.Error -> {
++                            if (isStampStillCurrent(stamp)) {
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            messageResId = res.error.toMessageResId(),
++                                            isErrorMessage = true,
++                                        )
++                                }
+                             }
+                         }
+                     }
++                } finally {
++                    if (isStampStillCurrent(stamp)) {
++                        isBusy.set(false)
++                        localState.update { state ->
++                            if (state.ownerStamp != stamp) state
++                            else state.copy(isSubmitting = false)
++                        }
++                    }
+                 }
+-            } finally {
+-                isBusy.set(false)
+-                localState.update { it.copy(isSubmitting = false) }
+             }
+-        }
+     }
+ 
+     fun requestDeleteAddress(address: UserAddress) {
+-        val uid = currentCustomerUid() ?: return
+-        localState.update { it.copy(ownerUid = uid, pendingDeleteAddress = address) }
++        val stamp = currentCustomerStamp() ?: return
++        localState.update { state ->
++            val base =
++                if (state.ownerStamp == stamp) state else LocalAddressState(ownerStamp = stamp)
++            base.copy(ownerStamp = stamp, pendingDeleteAddress = address)
++        }
+     }
+ 
+     fun dismissDeleteDialog() {
+-        localState.update { it.copy(pendingDeleteAddress = null) }
++        val stamp = currentCustomerStamp()
++        localState.update { state ->
++            if (state.ownerStamp != stamp) LocalAddressState(ownerStamp = stamp)
++            else state.copy(pendingDeleteAddress = null)
++        }
+     }
+ 
+     fun confirmDeleteAddress() {
+-        val uid = currentCustomerUid() ?: return
+-        val target = localState.value.pendingDeleteAddress ?: return
++        val stamp = currentCustomerStamp() ?: return
++        val localSnapshot = localState.value
++        if (localSnapshot.ownerStamp != stamp) {
++            resetForSessionChange(stamp)
++            return
++        }
++        val target = localSnapshot.pendingDeleteAddress ?: return
+         if (!isBusy.compareAndSet(false, true)) return
+-        localState.update {
+-            it.copy(
+-                ownerUid = uid,
+-                pendingDeleteAddress = null,
+-                isSubmitting = true,
+-                messageResId = null,
+-            )
++        if (!isStampStillCurrent(stamp) || localState.value.ownerStamp != stamp) {
++            isBusy.set(false)
++            return
+         }
+-        viewModelScope.launch {
+-            try {
+-                if (currentCustomerUid() != uid) return@launch
+-                when (val res = userRepository.deleteAddress(uid, target.id)) {
+-                    is AuthResult.Success -> {
+-                        if (currentCustomerUid() == uid) {
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = uid,
+-                                    messageResId = R.string.address_deleted_message,
+-                                    isErrorMessage = false,
+-                                )
++        localState.update { state ->
++            if (state.ownerStamp != stamp) state
++            else state.copy(pendingDeleteAddress = null, isSubmitting = true, messageResId = null)
++        }
++        activeOperationJob =
++            viewModelScope.launch {
++                try {
++                    if (!isStampStillCurrent(stamp)) return@launch
++                    when (val res = userRepository.deleteAddress(stamp.uid, target.id)) {
++                        is AuthResult.Success -> {
++                            if (isStampStillCurrent(stamp)) {
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            messageResId = R.string.address_deleted_message,
++                                            isErrorMessage = false,
++                                        )
++                                }
+                             }
+                         }
+-                    }
+-                    is AuthResult.Error -> {
+-                        if (currentCustomerUid() == uid) {
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = uid,
+-                                    messageResId = res.error.toMessageResId(),
+-                                    isErrorMessage = true,
+-                                )
++                        is AuthResult.Error -> {
++                            if (isStampStillCurrent(stamp)) {
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            messageResId = res.error.toMessageResId(),
++                                            isErrorMessage = true,
++                                        )
++                                }
+                             }
+                         }
+                     }
++                } finally {
++                    if (isStampStillCurrent(stamp)) {
++                        isBusy.set(false)
++                        localState.update { state ->
++                            if (state.ownerStamp != stamp) state
++                            else state.copy(isSubmitting = false)
++                        }
++                    }
+                 }
+-            } finally {
+-                isBusy.set(false)
+-                localState.update { it.copy(isSubmitting = false) }
+             }
+-        }
+     }
+ 
+     fun dismissMessage() {
+-        localState.update { it.copy(messageResId = null, isErrorMessage = false) }
++        val stamp = currentCustomerStamp()
++        localState.update { state ->
++            if (state.ownerStamp != stamp) LocalAddressState(ownerStamp = stamp)
++            else state.copy(messageResId = null, isErrorMessage = false)
++        }
+     }
+ 
+-    private fun currentCustomerUid(): String? =
+-        (userSessionManager.sessionState.value as? UserSessionState.Customer)?.user?.uid
++    private fun extractCustomerStamp(session: UserSessionState): SessionStamp? =
++        (session as? UserSessionState.Customer)?.let {
++            SessionStamp(
++                uid = it.user.uid,
++                generation = userSessionManager.currentSessionGeneration,
++            )
++        }
++
++    private fun currentCustomerStamp(): SessionStamp? =
++        extractCustomerStamp(userSessionManager.sessionState.value)
++
++    private fun isStampStillCurrent(expected: SessionStamp): Boolean =
++        currentCustomerStamp() == expected
++
++    private fun resetForSessionChange(nextStamp: SessionStamp?) {
++        activeOperationJob?.cancel()
++        activeOperationJob = null
++        isBusy.set(false)
++        loadedAddressesRef.set(null)
++        localState.value = LocalAddressState(ownerStamp = nextStamp)
++    }
+ 
+     private fun updateEditor(transform: (AddressEditorDialogState) -> AddressEditorDialogState) {
++        val stamp = currentCustomerStamp() ?: return
++        updateEditorForStamp(stamp, transform)
++    }
++
++    private fun updateEditorForStamp(
++        stamp: SessionStamp,
++        transform: (AddressEditorDialogState) -> AddressEditorDialogState,
++    ) {
+         localState.update { state ->
++            if (state.ownerStamp != stamp) {
++                return@update LocalAddressState(ownerStamp = stamp)
++            }
+             val current = state.editorDialog ?: return@update state
+             state.copy(editorDialog = transform(current))
+         }
+diff --git a/app/src/main/java/com/example/foodapp/feature/profile/ProfileViewModel.kt b/app/src/main/java/com/example/foodapp/feature/profile/ProfileViewModel.kt
+index 2701cef..823f377 100644
+--- a/app/src/main/java/com/example/foodapp/feature/profile/ProfileViewModel.kt
++++ b/app/src/main/java/com/example/foodapp/feature/profile/ProfileViewModel.kt
+@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
+ import java.util.concurrent.atomic.AtomicReference
+ import javax.inject.Inject
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.StateFlow
+@@ -58,8 +59,10 @@ constructor(
+     private val userRepository: UserRepository,
+ ) : ViewModel() {
+ 
++    private data class SessionStamp(val uid: String, val role: UserRole, val generation: Long)
++
+     private data class LocalFormState(
+-        val ownerUid: String? = null,
++        val ownerStamp: SessionStamp? = null,
+         val fullNameInput: String = "",
+         val phoneInput: String = "",
+         val isDirty: Boolean = false,
+@@ -73,28 +76,44 @@ constructor(
+     )
+ 
+     private val retryProfileTrigger = MutableStateFlow(0L)
+-    private val localState = MutableStateFlow(LocalFormState())
+-    private val activeUidRef = AtomicReference<String?>(null)
++    private val localState =
++        MutableStateFlow(LocalFormState(ownerStamp = currentAuthenticatedStamp()))
++    private val activeStampRef = AtomicReference<SessionStamp?>(currentAuthenticatedStamp())
++    private val latestRemoteProfileRef = AtomicReference<Pair<SessionStamp, UserProfile?>?>(null)
+     private val isBusy = AtomicBoolean(false)
++    @Volatile private var activeOperationJob: Job? = null
+ 
+-    private val authenticatedUidFlow =
+-        userSessionManager.sessionState
+-            .map { session ->
+-                when (session) {
+-                    is UserSessionState.Customer -> session.user.uid
+-                    is UserSessionState.Admin -> session.user.uid
+-                    else -> null
++    init {
++        // Eagerly scrub form drafts, dialogs, and cancel in-flight mutations on EVERY session
++        // change — even when UI stops collecting uiState beyond WhileSubscribed timeout.
++        viewModelScope.launch {
++            userSessionManager.sessionState.collect { session ->
++                val nextStamp = extractAuthenticatedStamp(session)
++                if (activeStampRef.getAndSet(nextStamp) != nextStamp) {
++                    resetForSessionChange(nextStamp)
+                 }
+             }
++        }
++    }
++
++    private val authenticatedStampFlow =
++        userSessionManager.sessionState
++            .map { session -> extractAuthenticatedStamp(session) }
+             .distinctUntilChanged()
+ 
+     private val remoteProfileFlow =
+-        combine(authenticatedUidFlow, retryProfileTrigger) { uid, _ -> uid }
+-            .flatMapLatest { uid ->
+-                if (uid == null) {
++        combine(authenticatedStampFlow, retryProfileTrigger) { stamp, _ -> stamp }
++            .flatMapLatest { stamp ->
++                if (stamp == null) {
++                    latestRemoteProfileRef.set(null)
+                     flowOf(DataStreamState.Success(null))
+                 } else {
+-                    userRepository.observeUserProfile(uid)
++                    userRepository.observeUserProfile(stamp.uid).map { stream ->
++                        if (stream is DataStreamState.Success && isStampStillCurrent(stamp)) {
++                            latestRemoteProfileRef.set(stamp to stream.data)
++                        }
++                        stream
++                    }
+                 }
+             }
+ 
+@@ -103,30 +122,17 @@ constructor(
+                 session,
+                 profileStream,
+                 local ->
+-                val activeUid =
+-                    when (session) {
+-                        is UserSessionState.Customer -> session.user.uid
+-                        is UserSessionState.Admin -> session.user.uid
+-                        else -> null
+-                    }
+-                if (activeUidRef.getAndSet(activeUid) != activeUid) {
+-                    // Immediately clear form inputs & dialogs whenever the signed-in account
+-                    // changes.
+-                    localState.value = LocalFormState(ownerUid = activeUid)
+-                }
+-
++                val activeStamp = extractAuthenticatedStamp(session)
+                 when (session) {
+                     is UserSessionState.Customer,
+                     is UserSessionState.Admin -> {
++                        val stamp = activeStamp ?: return@combine ProfileUiState(isGuest = true)
+                         val user =
+                             when (session) {
+                                 is UserSessionState.Customer -> session.user
+                                 is UserSessionState.Admin -> session.user
+                                 else -> error("Unreachable")
+                             }
+-                        val role =
+-                            if (session is UserSessionState.Admin) UserRole.ADMIN
+-                            else UserRole.CUSTOMER
+                         val cachedProfile =
+                             when (session) {
+                                 is UserSessionState.Customer -> session.profile
+@@ -138,8 +144,8 @@ constructor(
+                         val remoteProfile =
+                             (profileStream as? DataStreamState.Success)?.data ?: cachedProfile
+                         val safeLocal =
+-                            if (local.ownerUid == user.uid) local
+-                            else LocalFormState(ownerUid = user.uid)
++                            if (local.ownerStamp == stamp) local
++                            else LocalFormState(ownerStamp = stamp)
+                         val resolvedName =
+                             if (safeLocal.isDirty) safeLocal.fullNameInput
+                             else remoteProfile?.fullName ?: user.displayName.orEmpty()
+@@ -151,7 +157,7 @@ constructor(
+                             isGuest = false,
+                             uid = user.uid,
+                             email = remoteProfile?.email ?: user.email,
+-                            role = role,
++                            role = stamp.role,
+                             isProfileLoading =
+                                 profileStream is DataStreamState.Loading && remoteProfile == null,
+                             isProfileLoadError =
+@@ -178,16 +184,16 @@ constructor(
+             )
+ 
+     fun updateFullName(value: String) {
+-        val current = uiState.value
+-        if (current.isGuest) return
++        val stamp = currentAuthenticatedStamp() ?: return
+         val bounded = value.take(AuthValidators.MAX_NAME_LENGTH)
+-        localState.update {
+-            it.copy(
+-                ownerUid = current.uid,
++        val fallbackPhone = currentResolvedProfile(stamp)?.phone.orEmpty()
++        localState.update { state ->
++            val sameOwner = state.ownerStamp == stamp
++            val base = if (sameOwner) state else LocalFormState(ownerStamp = stamp)
++            base.copy(
++                ownerStamp = stamp,
+                 fullNameInput = bounded,
+-                phoneInput =
+-                    if (it.isDirty && it.ownerUid == current.uid) it.phoneInput
+-                    else current.phoneInput,
++                phoneInput = if (base.isDirty) base.phoneInput else fallbackPhone,
+                 isDirty = true,
+                 fullNameErrorResId = null,
+                 messageResId = null,
+@@ -196,15 +202,15 @@ constructor(
+     }
+ 
+     fun updatePhone(value: String) {
+-        val current = uiState.value
+-        if (current.isGuest) return
++        val stamp = currentAuthenticatedStamp() ?: return
+         val bounded = value.take(AuthValidators.MAX_PHONE_LENGTH)
+-        localState.update {
+-            it.copy(
+-                ownerUid = current.uid,
+-                fullNameInput =
+-                    if (it.isDirty && it.ownerUid == current.uid) it.fullNameInput
+-                    else current.fullNameInput,
++        val fallbackName = currentResolvedName(stamp)
++        localState.update { state ->
++            val sameOwner = state.ownerStamp == stamp
++            val base = if (sameOwner) state else LocalFormState(ownerStamp = stamp)
++            base.copy(
++                ownerStamp = stamp,
++                fullNameInput = if (base.isDirty) base.fullNameInput else fallbackName,
+                 phoneInput = bounded,
+                 isDirty = true,
+                 phoneErrorResId = null,
+@@ -214,127 +220,161 @@ constructor(
+     }
+ 
+     fun saveProfile() {
+-        val current = uiState.value
+-        if (current.isGuest || current.uid.isBlank()) return
++        val stamp = currentAuthenticatedStamp() ?: return
++        val localSnapshot = localState.value
++        if (localSnapshot.ownerStamp != stamp) {
++            // Stale form belongs to a prior account/session generation — discard and abort!
++            resetForSessionChange(stamp)
++            return
++        }
++        val sessionEmail = currentSessionEmail(stamp)
++        if (sessionEmail.isBlank()) return
++        val fullNameInput =
++            if (localSnapshot.isDirty) localSnapshot.fullNameInput else currentResolvedName(stamp)
++        val phoneInput =
++            if (localSnapshot.isDirty) localSnapshot.phoneInput
++            else currentResolvedProfile(stamp)?.phone.orEmpty()
++
+         val nameErr =
+-            if (!AuthValidators.isValidName(current.fullNameInput)) {
++            if (!AuthValidators.isValidName(fullNameInput)) {
+                 R.string.validation_name_invalid
+             } else {
+                 null
+             }
+         val phoneErr =
+-            if (!AuthValidators.isValidPhone(current.phoneInput, required = false)) {
++            if (!AuthValidators.isValidPhone(phoneInput, required = false)) {
+                 R.string.validation_phone_invalid
+             } else {
+                 null
+             }
+         if (nameErr != null || phoneErr != null) {
+-            localState.update {
+-                it.copy(
+-                    ownerUid = current.uid,
+-                    fullNameInput = current.fullNameInput,
+-                    phoneInput = current.phoneInput,
+-                    isDirty = true,
+-                    fullNameErrorResId = nameErr,
+-                    phoneErrorResId = phoneErr,
+-                    messageResId = null,
+-                )
++            localState.update { state ->
++                if (state.ownerStamp != stamp) state
++                else
++                    state.copy(
++                        fullNameInput = fullNameInput,
++                        phoneInput = phoneInput,
++                        isDirty = true,
++                        fullNameErrorResId = nameErr,
++                        phoneErrorResId = phoneErr,
++                        messageResId = null,
++                    )
+             }
+             return
+         }
+ 
+         if (!isBusy.compareAndSet(false, true)) return
+-        val expectedUid = current.uid
+-        localState.update {
+-            it.copy(
+-                ownerUid = expectedUid,
+-                isSaving = true,
+-                messageResId = null,
+-                isErrorMessage = false,
+-            )
++        if (!isStampStillCurrent(stamp) || localState.value.ownerStamp != stamp) {
++            isBusy.set(false)
++            return
+         }
+-        viewModelScope.launch {
+-            try {
+-                if (activeUidRef.get() != expectedUid) return@launch
+-                val profileToSave =
+-                    UserProfile(
+-                        uid = expectedUid,
+-                        fullName = current.fullNameInput.trim(),
+-                        email = current.email,
+-                        phone = current.phoneInput.trim(),
+-                    )
+-                when (val res = userRepository.upsertUserProfile(profileToSave)) {
+-                    is AuthResult.Success -> {
+-                        if (activeUidRef.get() == expectedUid) {
+-                            userSessionManager.updateCachedProfile(res.data)
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = expectedUid,
+-                                    fullNameInput = res.data.fullName,
+-                                    phoneInput = res.data.phone,
+-                                    isDirty = false,
+-                                    messageResId = R.string.profile_save_success,
+-                                    isErrorMessage = false,
+-                                )
++        localState.update { state ->
++            if (state.ownerStamp != stamp) state
++            else state.copy(isSaving = true, messageResId = null, isErrorMessage = false)
++        }
++        activeOperationJob =
++            viewModelScope.launch {
++                try {
++                    if (!isStampStillCurrent(stamp)) return@launch
++                    val profileToSave =
++                        UserProfile(
++                            uid = stamp.uid,
++                            fullName = fullNameInput.trim(),
++                            email = sessionEmail,
++                            phone = phoneInput.trim(),
++                        )
++                    when (val res = userRepository.upsertUserProfile(profileToSave)) {
++                        is AuthResult.Success -> {
++                            if (isStampStillCurrent(stamp)) {
++                                userSessionManager.updateCachedProfile(res.data)
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            fullNameInput = res.data.fullName,
++                                            phoneInput = res.data.phone,
++                                            isDirty = false,
++                                            messageResId = R.string.profile_save_success,
++                                            isErrorMessage = false,
++                                        )
++                                }
+                             }
+                         }
+-                    }
+-                    is AuthResult.Error -> {
+-                        if (activeUidRef.get() == expectedUid) {
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = expectedUid,
+-                                    messageResId = res.error.toMessageResId(),
+-                                    isErrorMessage = true,
+-                                )
++                        is AuthResult.Error -> {
++                            if (isStampStillCurrent(stamp)) {
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            messageResId = res.error.toMessageResId(),
++                                            isErrorMessage = true,
++                                        )
++                                }
+                             }
+                         }
+                     }
++                } finally {
++                    if (isStampStillCurrent(stamp)) {
++                        isBusy.set(false)
++                        localState.update { state ->
++                            if (state.ownerStamp != stamp) state else state.copy(isSaving = false)
++                        }
++                    }
+                 }
+-            } finally {
+-                isBusy.set(false)
+-                localState.update { it.copy(isSaving = false) }
+             }
+-        }
+     }
+ 
+     fun retryProfileSync() {
+-        val current = uiState.value
+-        if (current.isGuest || !isBusy.compareAndSet(false, true)) return
+-        val expectedUid = current.uid
+-        localState.update { it.copy(ownerUid = expectedUid, isSaving = true, messageResId = null) }
+-        viewModelScope.launch {
+-            try {
+-                when (val res = userSessionManager.retryProfileSync()) {
+-                    is AuthResult.Success -> {
+-                        if (activeUidRef.get() == expectedUid) {
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = expectedUid,
+-                                    isDirty = false,
+-                                    messageResId = R.string.profile_save_success,
+-                                    isErrorMessage = false,
+-                                )
++        val stamp = currentAuthenticatedStamp() ?: return
++        if (!isBusy.compareAndSet(false, true)) return
++        if (!isStampStillCurrent(stamp)) {
++            isBusy.set(false)
++            return
++        }
++        localState.update { state ->
++            val base = if (state.ownerStamp == stamp) state else LocalFormState(ownerStamp = stamp)
++            base.copy(isSaving = true, messageResId = null)
++        }
++        activeOperationJob =
++            viewModelScope.launch {
++                try {
++                    if (!isStampStillCurrent(stamp)) return@launch
++                    when (val res = userSessionManager.retryProfileSync()) {
++                        is AuthResult.Success -> {
++                            if (isStampStillCurrent(stamp)) {
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            isDirty = false,
++                                            messageResId = R.string.profile_save_success,
++                                            isErrorMessage = false,
++                                        )
++                                }
+                             }
+                         }
+-                    }
+-                    is AuthResult.Error -> {
+-                        if (activeUidRef.get() == expectedUid) {
+-                            localState.update {
+-                                it.copy(
+-                                    ownerUid = expectedUid,
+-                                    messageResId = res.error.toMessageResId(),
+-                                    isErrorMessage = true,
+-                                )
++                        is AuthResult.Error -> {
++                            if (isStampStillCurrent(stamp)) {
++                                localState.update { state ->
++                                    if (state.ownerStamp != stamp) state
++                                    else
++                                        state.copy(
++                                            messageResId = res.error.toMessageResId(),
++                                            isErrorMessage = true,
++                                        )
++                                }
+                             }
+                         }
+                     }
++                } finally {
++                    if (isStampStillCurrent(stamp)) {
++                        isBusy.set(false)
++                        localState.update { state ->
++                            if (state.ownerStamp != stamp) state else state.copy(isSaving = false)
++                        }
++                    }
+                 }
+-            } finally {
+-                isBusy.set(false)
+-                localState.update { it.copy(isSaving = false) }
+             }
+-        }
+     }
+ 
+     fun retryLoadProfile() {
+@@ -342,30 +382,113 @@ constructor(
+     }
+ 
+     fun requestSignOutConfirmation() {
+-        val current = uiState.value
+-        if (current.isGuest || current.isSigningOut) return
+-        localState.update { it.copy(ownerUid = current.uid, showSignOutConfirm = true) }
++        val stamp = currentAuthenticatedStamp() ?: return
++        if (localState.value.isSigningOut) return
++        localState.update { state ->
++            val base = if (state.ownerStamp == stamp) state else LocalFormState(ownerStamp = stamp)
++            base.copy(ownerStamp = stamp, showSignOutConfirm = true)
++        }
+     }
+ 
+     fun dismissSignOutConfirmation() {
+-        localState.update { it.copy(showSignOutConfirm = false) }
++        val stamp = currentAuthenticatedStamp()
++        localState.update { state ->
++            if (state.ownerStamp != stamp) LocalFormState(ownerStamp = stamp)
++            else state.copy(showSignOutConfirm = false)
++        }
+     }
+ 
+     fun confirmSignOut() {
++        val stamp = currentAuthenticatedStamp() ?: return
+         if (!isBusy.compareAndSet(false, true)) return
+-        localState.update { it.copy(showSignOutConfirm = false, isSigningOut = true) }
+-        viewModelScope.launch {
+-            try {
+-                userSessionManager.signOut()
+-            } finally {
+-                isBusy.set(false)
+-                localState.value = LocalFormState()
+-            }
++        localState.update { state ->
++            if (state.ownerStamp != stamp) state
++            else state.copy(showSignOutConfirm = false, isSigningOut = true)
+         }
++        activeOperationJob =
++            viewModelScope.launch {
++                try {
++                    userSessionManager.signOut()
++                } finally {
++                    isBusy.set(false)
++                    localState.value = LocalFormState(ownerStamp = currentAuthenticatedStamp())
++                }
++            }
+     }
+ 
+     fun dismissMessage() {
+-        localState.update { it.copy(messageResId = null, isErrorMessage = false) }
++        val stamp = currentAuthenticatedStamp()
++        localState.update { state ->
++            if (state.ownerStamp != stamp) LocalFormState(ownerStamp = stamp)
++            else state.copy(messageResId = null, isErrorMessage = false)
++        }
++    }
++
++    private fun extractAuthenticatedStamp(session: UserSessionState): SessionStamp? =
++        when (session) {
++            is UserSessionState.Customer ->
++                SessionStamp(
++                    uid = session.user.uid,
++                    role = UserRole.CUSTOMER,
++                    generation = userSessionManager.currentSessionGeneration,
++                )
++            is UserSessionState.Admin ->
++                SessionStamp(
++                    uid = session.user.uid,
++                    role = UserRole.ADMIN,
++                    generation = userSessionManager.currentSessionGeneration,
++                )
++            else -> null
++        }
++
++    private fun currentAuthenticatedStamp(): SessionStamp? =
++        extractAuthenticatedStamp(userSessionManager.sessionState.value)
++
++    private fun isStampStillCurrent(expected: SessionStamp): Boolean =
++        currentAuthenticatedStamp() == expected
++
++    private fun currentResolvedProfile(stamp: SessionStamp): UserProfile? {
++        val liveRemote = latestRemoteProfileRef.get()?.takeIf { it.first == stamp }?.second
++        if (liveRemote != null) return liveRemote
++        return when (val session = userSessionManager.sessionState.value) {
++            is UserSessionState.Customer ->
++                if (session.user.uid == stamp.uid) session.profile else null
++            is UserSessionState.Admin ->
++                if (session.user.uid == stamp.uid) session.profile else null
++            else -> null
++        }
++    }
++
++    private fun currentResolvedName(stamp: SessionStamp): String {
++        val profileName = currentResolvedProfile(stamp)?.fullName
++        if (!profileName.isNullOrBlank()) return profileName
++        return when (val session = userSessionManager.sessionState.value) {
++            is UserSessionState.Customer ->
++                if (session.user.uid == stamp.uid) session.user.displayName.orEmpty() else ""
++            is UserSessionState.Admin ->
++                if (session.user.uid == stamp.uid) session.user.displayName.orEmpty() else ""
++            else -> ""
++        }
++    }
++
++    private fun currentSessionEmail(stamp: SessionStamp): String {
++        val profileEmail = currentResolvedProfile(stamp)?.email
++        if (!profileEmail.isNullOrBlank()) return profileEmail
++        return when (val session = userSessionManager.sessionState.value) {
++            is UserSessionState.Customer ->
++                if (session.user.uid == stamp.uid) session.user.email else ""
++            is UserSessionState.Admin ->
++                if (session.user.uid == stamp.uid) session.user.email else ""
++            else -> ""
++        }
++    }
++
++    private fun resetForSessionChange(nextStamp: SessionStamp?) {
++        activeOperationJob?.cancel()
++        activeOperationJob = null
++        isBusy.set(false)
++        latestRemoteProfileRef.set(null)
++        localState.value = LocalFormState(ownerStamp = nextStamp)
+     }
+ 
+     private companion object {
+diff --git a/app/src/main/java/com/example/foodapp/feature/auth/AuthViewModel.kt b/app/src/main/java/com/example/foodapp/feature/auth/AuthViewModel.kt
+index 4634939..dd14ca7 100644
+--- a/app/src/main/java/com/example/foodapp/feature/auth/AuthViewModel.kt
++++ b/app/src/main/java/com/example/foodapp/feature/auth/AuthViewModel.kt
+@@ -9,10 +9,12 @@ import com.example.foodapp.core.ui.toMessageResId
+ import com.example.foodapp.domain.model.AuthResult
+ import com.example.foodapp.domain.model.AuthValidators
+ import com.example.foodapp.domain.model.UserRole
++import com.example.foodapp.domain.model.UserSessionState
+ import com.example.foodapp.domain.repository.AuthRepository
+ import com.example.foodapp.domain.session.UserSessionManager
+ import dagger.hilt.android.lifecycle.HiltViewModel
+ import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicReference
+ import javax.inject.Inject
+ import kotlinx.coroutines.channels.Channel
+ import kotlinx.coroutines.flow.Flow
+@@ -61,6 +63,7 @@ constructor(
+ ) : ViewModel() {
+ 
+     private val isBusy = AtomicBoolean(false)
++    private val lastAuthUidRef = AtomicReference<String?>(currentAuthenticatedUid())
+ 
+     // Non-sensitive form fields survive process death via SavedStateHandle; passwords never do.
+     private val _uiState =
+@@ -76,6 +79,25 @@ constructor(
+     private val _events = Channel<AuthUiEvent>(Channel.BUFFERED)
+     val events: Flow<AuthUiEvent> = _events.receiveAsFlow()
+ 
++    init {
++        viewModelScope.launch {
++            userSessionManager.sessionState.collect { session ->
++                val uid = extractAuthenticatedUid(session)
++                val previous = lastAuthUidRef.getAndSet(uid)
++                if (previous != null && previous != uid) {
++                    _uiState.update {
++                        it.copy(
++                            currentPassword = "",
++                            newPassword = "",
++                            confirmNewPassword = "",
++                            bannerErrorResId = null,
++                        )
++                    }
++                }
++            }
++        }
++    }
++
+     fun updateFullName(value: String) {
+         val bounded = value.take(AuthValidators.MAX_NAME_LENGTH)
+         savedStateHandle[KEY_FULL_NAME] = bounded
+@@ -312,6 +334,8 @@ constructor(
+     }
+ 
+     fun submitChangePassword() {
++        val expectedUid = currentAuthenticatedUid() ?: return
++        val expectedGen = userSessionManager.currentSessionGeneration
+         val snapshot = _uiState.value
+         val currentErr =
+             if (snapshot.currentPassword.isEmpty()) {
+@@ -349,11 +373,23 @@ constructor(
+         _uiState.update { it.copy(isSubmitting = true, bannerErrorResId = null) }
+         viewModelScope.launch {
+             try {
++                if (
++                    currentAuthenticatedUid() != expectedUid ||
++                        userSessionManager.currentSessionGeneration != expectedGen
++                ) {
++                    return@launch
++                }
+                 val res =
+                     authRepository.changePassword(
+                         currentPassword = snapshot.currentPassword,
+                         newPassword = snapshot.newPassword,
+                     )
++                if (
++                    currentAuthenticatedUid() != expectedUid ||
++                        userSessionManager.currentSessionGeneration != expectedGen
++                ) {
++                    return@launch
++                }
+                 when (res) {
+                     is AuthResult.Success -> {
+                         _uiState.update {
+@@ -377,6 +413,16 @@ constructor(
+         }
+     }
+ 
++    private fun extractAuthenticatedUid(session: UserSessionState): String? =
++        when (session) {
++            is UserSessionState.Customer -> session.user.uid
++            is UserSessionState.Admin -> session.user.uid
++            else -> null
++        }
++
++    private fun currentAuthenticatedUid(): String? =
++        extractAuthenticatedUid(userSessionManager.sessionState.value)
++
+     internal companion object {
+         const val KEY_FULL_NAME = "auth_full_name"
+         const val KEY_EMAIL = "auth_email"
+diff --git a/app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt b/app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt
+index 2b202a1..5ffb40c 100644
+--- a/app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt
++++ b/app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt
+@@ -66,6 +66,10 @@ fun AppNavHost(
+                         navController.navigateClearingBackStack(Screen.Home.route)
+                         resources.getString(R.string.session_signed_out_message)
+                     }
++                    SessionEvent.AdminRoleRevoked -> {
++                        navController.navigateClearingBackStack(Screen.Home.route)
++                        resources.getString(R.string.session_admin_role_revoked)
++                    }
+                     is SessionEvent.GuestCartMerged ->
+                         resources.getString(
+                             R.string.cart_merge_success,
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 50fcf1c..b8e1884 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -266,4 +266,5 @@
+     <string name="auth_required_address">Vui lòng đăng nhập để quản lý sổ địa chỉ.</string>
+     <string name="feature_favorite_coming_soon">Tính năng Yêu thích sẽ ra mắt ở giai đoạn tiếp theo.</string>
+     <string name="feature_order_coming_soon">Tính năng Đơn hàng sẽ ra mắt ở giai đoạn tiếp theo.</string>
++    <string name="session_admin_role_revoked">Quyền quản trị của tài khoản này đã thay đổi. Đã chuyển về giao diện khách hàng.</string>
+ </resources>
+diff --git a/database.rules.json b/database.rules.json
+index ac9dde0..7d963cb 100644
+--- a/database.rules.json
++++ b/database.rules.json
+@@ -51,8 +51,11 @@
+       "$uid": {
+         ".read": "auth != null && auth.uid === $uid",
+         ".write": "auth != null && auth.uid === $uid",
++        "defaultAddressId": {
++          ".validate": "newData.isString() && newData.val().length > 0 && newData.val() !== 'defaultAddressId' && newData.parent().child(newData.val()).exists()"
++        },
+         "$addressId": {
+-          ".validate": "newData.hasChildren(['id', 'recipientName', 'phone', 'addressLine', 'isDefault', 'createdAt']) && newData.child('id').isString() && newData.child('id').val() === $addressId && newData.child('recipientName').isString() && newData.child('recipientName').val().length > 0 && newData.child('recipientName').val().length <= 100 && newData.child('phone').isString() && newData.child('phone').val().length > 0 && newData.child('phone').val().length <= 20 && newData.child('addressLine').isString() && newData.child('addressLine').val().length > 0 && newData.child('addressLine').val().length <= 300 && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 200)) && newData.child('isDefault').isBoolean() && newData.child('createdAt').isNumber() && (!newData.hasChild('updatedAt') || newData.child('updatedAt').isNumber())",
++          ".validate": "$addressId !== 'defaultAddressId' && newData.hasChildren(['id', 'recipientName', 'phone', 'addressLine', 'isDefault', 'createdAt']) && newData.child('id').isString() && newData.child('id').val() === $addressId && newData.child('recipientName').isString() && newData.child('recipientName').val().length > 0 && newData.child('recipientName').val().length <= 100 && newData.child('phone').isString() && newData.child('phone').val().length > 0 && newData.child('phone').val().length <= 20 && newData.child('addressLine').isString() && newData.child('addressLine').val().length > 0 && newData.child('addressLine').val().length <= 300 && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 200)) && newData.child('isDefault').isBoolean() && (newData.child('isDefault').val() === false || newData.parent().child('defaultAddressId').val() === $addressId) && newData.child('createdAt').isNumber() && (!newData.hasChild('updatedAt') || newData.child('updatedAt').isNumber())",
+           "id": { ".validate": true },
+           "recipientName": { ".validate": true },
+           "phone": { ".validate": true },
+diff --git a/docs/firebase-data-schema.md b/docs/firebase-data-schema.md
+index dbee191..ee34232 100644
+--- a/docs/firebase-data-schema.md
++++ b/docs/firebase-data-schema.md
+@@ -220,3 +220,22 @@ newFoodId = "food_" + padStart(oldId + 1, 3, '0')
+      - **Trường tùy chọn (`Foods.rating`, `Foods.calories`):** nếu không có dữ liệu thì bỏ khóa khỏi JSON lưu RTDB. Nếu dữ liệu đầu vào hợp lệ có chứa `null` ở các trường này, hàm chuẩn hóa thuần `normalizeSeedForRtdb` (không mutate object gốc) tự động lược bỏ khóa đó trước khi gửi `PATCH` và trước khi so sánh read-back.
+      - **Trường bắt buộc** (`id`, `categoryId`, `name`, `description`, `priceVnd`, `imagePath`, `preparationTimeMinutes`, `isActive`, `isAvailable`, `isFeatured`, `createdAt`, `updatedAt`, toàn bộ 12 trường của `StoreSettings`): `null` hoặc `undefined` bị **từ chối ngay** ở bước validation.
+      - **Giá trị hợp lệ `0` và `false`** (`rating: 0`, `calories: 0`, `minimumOrderVnd: 0`, `isAvailable: false`, `isActive: false`): được **bảo toàn nguyên vẹn** — tuyệt đối không chuyển `null` thành `0` vì hai trạng thái mang ý nghĩa nghiệp vụ khác nhau (chưa có đánh giá vs điểm 0).
++
++
++---
++
++## 8. Schema Tài khoản, Phân quyền và Sổ địa chỉ (Bổ sung Task 5 / 5.1)
++
++### 8.1. `Roles/{uid}`
++- Giá trị chuỗi `"CUSTOMER"` hoặc `"ADMIN"` (mặc định nếu chưa tồn tại node được hiểu là `"CUSTOMER"`).
++- **Security Rules:** Chỉ chính chủ (`auth != null && auth.uid === $uid`) được đọc; `.write: false` chặn hoàn toàn client tự cấp hoặc sửa vai trò.
++
++### 8.2. `Users/{uid}`
++- Các trường: `uid` (khớp `$uid`), `fullName` (`1..100` ký tự), `email` (`1..254` ký tự), `phone` (`<= 20` ký tự, tùy chọn), `createdAt` (số, bất biến sau khi tạo), `updatedAt` (số).
++- Tạo hồ sơ lần đầu dùng RTDB `runTransaction` (`createUserProfileIfAbsent`) để không ghi đè dữ liệu đã có khi lỗi đọc mạng hoặc tạo đồng thời.
++
++### 8.3. `Addresses/{uid}` (Nguồn chân lý địa chỉ mặc định duy nhất — Task 5.1)
++- `Addresses/{uid}/defaultAddressId`: chuỗi scalar trỏ tới đúng **một** `$addressId` đang tồn tại dưới `Addresses/{uid}` (Security Rules bắt buộc `newData.parent().child(newData.val()).exists()`). Khi xóa địa chỉ cuối cùng, toàn bộ node `Addresses/{uid}` (gồm cả `defaultAddressId`) được xóa sạch.
++- `Addresses/{uid}/{addressId}` (`$addressId !== "defaultAddressId"`): `{ id, recipientName, phone, addressLine, note, isDefault, createdAt, updatedAt }`.
++- Security Rules ràng buộc `isDefault === false || parent.defaultAddressId === $addressId`, chặn ghi nhiều địa chỉ `isDefault: true` cùng lúc.
++- Mọi thao tác thêm, sửa, đổi mặc định và xóa địa chỉ từ Android đều chạy trong RTDB `runTransaction` nguyên tử trên `Addresses/{uid}` để đảm bảo chỉ có đúng 1 địa chỉ mặc định kể cả khi nhiều thiết bị cập nhật đồng thời. Dữ liệu cũ (chưa có `defaultAddressId` hoặc có nhiều/0 `isDefault`) được chuẩn hóa tất định khi đọc và tự phục hồi ở lần giao dịch kế tiếp.
+diff --git a/scripts/firebase/tests/security-rules.test.mjs b/scripts/firebase/tests/security-rules.test.mjs
+index 928f962..a1ec295 100644
+--- a/scripts/firebase/tests/security-rules.test.mjs
++++ b/scripts/firebase/tests/security-rules.test.mjs
+@@ -881,7 +881,8 @@ test("Task 5 (RULE-24..RULE-32): Security Rules enforce strict owner-only Users,
+     401,
+   );
+ 
+-  // RULE-29..RULE-32: Addresses/{uid}/{addressId} owner CRUD, default switch, validation, cross-user denial
++  // RULE-29..RULE-34: Addresses/{uid} owner CRUD, defaultAddressId single source of truth,
++  // validation, multi-default rejection, and cross-user denial
+   const validAddr1 = {
+     id: "addr_1",
+     recipientName: "Nguyễn Văn A",
+@@ -892,6 +893,17 @@ test("Task 5 (RULE-24..RULE-32): Security Rules enforce strict owner-only Users,
+     createdAt: 1700000000000,
+     updatedAt: 1700000000000,
+   };
++  const validAddr2 = {
++    id: "addr_2",
++    recipientName: "Văn phòng A",
++    phone: "0901234567",
++    addressLine: "200 Điện Biên Phủ, Bình Thạnh, TP.HCM",
++    note: "",
++    isDefault: false,
++    createdAt: 1700000000100,
++    updatedAt: 1700000000100,
++  };
++  // Setting isDefault=true WITHOUT matching defaultAddressId is rejected (P2-06)
+   assert.equal(
+     (
+       await req("/Addresses/customer_a/addr_1", "PUT", {
+@@ -899,14 +911,62 @@ test("Task 5 (RULE-24..RULE-32): Security Rules enforce strict owner-only Users,
+         body: validAddr1,
+       })
+     ).status,
++    401,
++  );
++  // Writing full node with consistent defaultAddressId succeeds
++  assert.equal(
++    (
++      await req("/Addresses/customer_a", "PUT", {
++        token: customerAJwt,
++        body: {
++          defaultAddressId: "addr_1",
++          addr_1: validAddr1,
++          addr_2: validAddr2,
++        },
++      })
++    ).status,
+     200,
+   );
++  // Stale PATCH attempting to set addr_2/isDefault=true while defaultAddressId stays addr_1 is rejected (P2-06)
++  assert.equal(
++    (
++      await req("/Addresses/customer_a", "PATCH", {
++        token: customerAJwt,
++        body: { "addr_1/isDefault": false, "addr_2/isDefault": true },
++      })
++    ).status,
++    401,
++  );
++  // Setting two addresses to isDefault=true simultaneously is rejected (P2-06)
++  assert.equal(
++    (
++      await req("/Addresses/customer_a", "PUT", {
++        token: customerAJwt,
++        body: {
++          defaultAddressId: "addr_1",
++          addr_1: validAddr1,
++          addr_2: { ...validAddr2, isDefault: true },
++        },
++      })
++    ).status,
++    401,
++  );
++  // Dangling defaultAddressId pointing to missing address is rejected (P2-06)
++  assert.equal(
++    (
++      await req("/Addresses/customer_a/defaultAddressId", "PUT", {
++        token: customerAJwt,
++        body: "addr_nonexistent",
++      })
++    ).status,
++    401,
++  );
+   // Mismatched id != $addressId or rogue field rejected
+   assert.equal(
+     (
+       await req("/Addresses/customer_a/addr_bad", "PUT", {
+         token: customerAJwt,
+-        body: { ...validAddr1, id: "addr_other" },
++        body: { ...validAddr2, id: "addr_other" },
+       })
+     ).status,
+     401,
+@@ -915,7 +975,7 @@ test("Task 5 (RULE-24..RULE-32): Security Rules enforce strict owner-only Users,
+     (
+       await req("/Addresses/customer_a/addr_rogue", "PUT", {
+         token: customerAJwt,
+-        body: { ...validAddr1, id: "addr_rogue", extraField: true },
++        body: { ...validAddr2, id: "addr_rogue", extraField: true },
+       })
+     ).status,
+     401,
+@@ -928,9 +988,9 @@ test("Task 5 (RULE-24..RULE-32): Security Rules enforce strict owner-only Users,
+   );
+   assert.equal(
+     (
+-      await req("/Addresses/customer_a/addr_1", "PUT", {
++      await req("/Addresses/customer_a/addr_2", "PUT", {
+         token: customerBJwt,
+-        body: validAddr1,
++        body: validAddr2,
+       })
+     ).status,
+     401,
+@@ -944,10 +1004,10 @@ test("Task 5 (RULE-24..RULE-32): Security Rules enforce strict owner-only Users,
+     401,
+   );
+ 
+-  // Owner can delete own address
++  // Owner can delete entire own Addresses node cleanly
+   assert.equal(
+     (
+-      await req("/Addresses/customer_a/addr_1", "DELETE", {
++      await req("/Addresses/customer_a", "DELETE", {
+         token: customerAJwt,
+       })
+     ).status,
+diff --git a/app/src/test/java/com/example/foodapp/testutil/FakeAuthAndUserRepositories.kt b/app/src/test/java/com/example/foodapp/testutil/FakeAuthAndUserRepositories.kt
+index eb77363..2063d08 100644
+--- a/app/src/test/java/com/example/foodapp/testutil/FakeAuthAndUserRepositories.kt
++++ b/app/src/test/java/com/example/foodapp/testutil/FakeAuthAndUserRepositories.kt
+@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.flow.onCompletion
++import kotlinx.coroutines.flow.onStart
++import kotlinx.coroutines.flow.update
+ 
+ class FakeSessionStateProvider(initial: UserSessionState = UserSessionState.Guest) :
+     SessionStateProvider {
+@@ -151,17 +154,49 @@ class FakeAuthRepository(initialState: AuthState = AuthState.Unauthenticated) :
+ }
+ 
+ class FakeUserRepository : UserRepository {
+-    val rolesByUid = LinkedHashMap<String, UserRole>()
++    private val backingRoles = LinkedHashMap<String, UserRole>()
++    private val roleRevision = MutableStateFlow(0L)
++
++    val rolesByUid: MutableMap<String, UserRole> =
++        object : MutableMap<String, UserRole> by backingRoles {
++            override fun put(key: String, value: UserRole): UserRole? =
++                backingRoles.put(key, value).also { roleRevision.update { it + 1L } }
++
++            override fun remove(key: String): UserRole? =
++                backingRoles.remove(key).also { roleRevision.update { it + 1L } }
++
++            override fun clear() {
++                backingRoles.clear()
++                roleRevision.update { it + 1L }
++            }
++
++            override fun putAll(from: Map<out String, UserRole>) {
++                backingRoles.putAll(from)
++                roleRevision.update { it + 1L }
++            }
++        }
++
+     val profilesByUid = MutableStateFlow<Map<String, UserProfile>>(emptyMap())
+     val addressesByUid = MutableStateFlow<Map<String, List<UserAddress>>>(emptyMap())
+ 
+     var forcedRoleError: AuthError? = null
++    var forcedLiveRoleError: AuthError? = null
++        set(value) {
++            field = value
++            roleRevision.update { it + 1L }
++        }
++
+     var forcedProfileWriteError: AuthError? = null
+     var forcedProfileReadError: AuthError? = null
+     var forcedAddressError: AuthError? = null
+     var roleHook: (suspend (String) -> Unit)? = null
++    var upsertProfileHook: (suspend (UserProfile) -> Unit)? = null
++    var saveAddressHook: (suspend (String, UserAddress) -> Unit)? = null
++    var setDefaultAddressHook: (suspend (String, String) -> Unit)? = null
++    var deleteAddressHook: (suspend (String, String) -> Unit)? = null
+ 
+     val roleReadCount = AtomicInteger(0)
++    val activeRoleObserverCount = AtomicInteger(0)
+     val profileWriteCount = AtomicInteger(0)
+     private val addrIdSeq = AtomicInteger(1)
+     private val clock = AtomicLong(1_700_000_000_000L)
+@@ -172,9 +207,22 @@ class FakeUserRepository : UserRepository {
+         forcedRoleError?.let {
+             return AuthResult.Error(it)
+         }
+-        return AuthResult.Success(rolesByUid[uid] ?: UserRole.CUSTOMER)
++        return AuthResult.Success(backingRoles[uid] ?: UserRole.CUSTOMER)
+     }
+ 
++    override fun observeUserRole(uid: String): Flow<AuthResult<UserRole>> =
++        roleRevision
++            .map {
++                val err = forcedLiveRoleError ?: forcedRoleError
++                if (err != null) {
++                    AuthResult.Error(err)
++                } else {
++                    AuthResult.Success(backingRoles[uid] ?: UserRole.CUSTOMER)
++                }
++            }
++            .onStart { activeRoleObserverCount.incrementAndGet() }
++            .onCompletion { activeRoleObserverCount.decrementAndGet() }
++
+     override fun observeUserProfile(uid: String): Flow<DataStreamState<UserProfile?>> =
+         profilesByUid.map { map ->
+             if (forcedProfileReadError != null) {
+@@ -191,7 +239,19 @@ class FakeUserRepository : UserRepository {
+         return AuthResult.Success(profilesByUid.value[uid])
+     }
+ 
++    override suspend fun createUserProfileIfAbsent(profile: UserProfile): AuthResult<UserProfile> {
++        forcedProfileWriteError?.let {
++            return AuthResult.Error(it)
++        }
++        val existing = profilesByUid.value[profile.uid]
++        if (existing != null) {
++            return AuthResult.Success(existing)
++        }
++        return upsertUserProfile(profile)
++    }
++
+     override suspend fun upsertUserProfile(profile: UserProfile): AuthResult<UserProfile> {
++        upsertProfileHook?.invoke(profile)
+         profileWriteCount.incrementAndGet()
+         forcedProfileWriteError?.let {
+             return AuthResult.Error(it)
+@@ -200,7 +260,10 @@ class FakeUserRepository : UserRepository {
+         val now = clock.getAndAdd(100L)
+         val saved =
+             profile.copy(
+-                createdAt = existing?.createdAt?.takeIf { it > 0L } ?: now,
++                createdAt =
++                    existing?.createdAt?.takeIf { it > 0L }
++                        ?: profile.createdAt.takeIf { it > 0L }
++                        ?: now,
+                 updatedAt = now,
+             )
+         profilesByUid.value = profilesByUid.value + (profile.uid to saved)
+@@ -227,6 +290,7 @@ class FakeUserRepository : UserRepository {
+         }
+ 
+     override suspend fun saveAddress(uid: String, address: UserAddress): AuthResult<UserAddress> {
++        saveAddressHook?.invoke(uid, address)
+         forcedAddressError?.let {
+             return AuthResult.Error(it)
+         }
+@@ -250,6 +314,7 @@ class FakeUserRepository : UserRepository {
+     }
+ 
+     override suspend fun setDefaultAddress(uid: String, addressId: String): AuthResult<Unit> {
++        setDefaultAddressHook?.invoke(uid, addressId)
+         forcedAddressError?.let {
+             return AuthResult.Error(it)
+         }
+@@ -264,6 +329,7 @@ class FakeUserRepository : UserRepository {
+     }
+ 
+     override suspend fun deleteAddress(uid: String, addressId: String): AuthResult<Unit> {
++        deleteAddressHook?.invoke(uid, addressId)
+         forcedAddressError?.let {
+             return AuthResult.Error(it)
+         }
+diff --git a/app/src/test/java/com/example/foodapp/domain/session/Task51SessionAndConsistencyRegressionTest.kt b/app/src/test/java/com/example/foodapp/domain/session/Task51SessionAndConsistencyRegressionTest.kt
+new file mode 100644
+index e69de29..d81683f 100644
+--- /dev/null
++++ b/app/src/test/java/com/example/foodapp/domain/session/Task51SessionAndConsistencyRegressionTest.kt
+@@ -0,0 +1,481 @@
++package com.example.foodapp.domain.session
++
++import androidx.lifecycle.SavedStateHandle
++import com.example.foodapp.data.repository.FirebaseUserRepositoryImpl
++import com.example.foodapp.domain.model.AuthError
++import com.example.foodapp.domain.model.AuthResult
++import com.example.foodapp.domain.model.CartMergeConflictReason
++import com.example.foodapp.domain.model.CartMergeResult
++import com.example.foodapp.domain.model.CartOperationResult
++import com.example.foodapp.domain.model.CartOwner
++import com.example.foodapp.domain.model.GuestCartMergeStatus
++import com.example.foodapp.domain.model.SessionEvent
++import com.example.foodapp.domain.model.UserAddress
++import com.example.foodapp.domain.model.UserProfile
++import com.example.foodapp.domain.model.UserRole
++import com.example.foodapp.domain.model.UserSessionState
++import com.example.foodapp.domain.repository.CartRepository
++import com.example.foodapp.domain.repository.UserRepository
++import com.example.foodapp.feature.address.AddressViewModel
++import com.example.foodapp.feature.auth.AuthViewModel
++import com.example.foodapp.feature.profile.ProfileViewModel
++import com.example.foodapp.testutil.FakeAuthRepository
++import com.example.foodapp.testutil.FakeCartRepository
++import com.example.foodapp.testutil.FakeUserRepository
++import com.example.foodapp.testutil.MainDispatcherRule
++import com.example.foodapp.testutil.TestMenuFixtures
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.async
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.test.UnconfinedTestDispatcher
++import kotlinx.coroutines.test.advanceTimeBy
++import kotlinx.coroutines.test.runCurrent
++import kotlinx.coroutines.test.runTest
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Rule
++import org.junit.Test
++
++@OptIn(ExperimentalCoroutinesApi::class)
++class Task51SessionAndConsistencyRegressionTest {
++
++    @get:Rule val mainDispatcherRule = MainDispatcherRule(UnconfinedTestDispatcher())
++
++    private class MergeCapableCartRepo : FakeCartRepository() {
++        val receipts = LinkedHashMap<String, CartOwner.Account>()
++
++        override suspend fun mergeGuestCartToAccount(
++            guestSessionId: String,
++            targetOwner: CartOwner.Account,
++            rejectOnPriceConflict: Boolean,
++        ): CartMergeResult {
++            receipts[guestSessionId]?.let { owner ->
++                return if (owner == targetOwner) {
++                    CartMergeResult.AlreadyMerged(guestSessionId, targetOwner, 0, 0)
++                } else {
++                    CartMergeResult.SessionConflict(guestSessionId, owner)
++                }
++            }
++            val guest = CartOwner.Guest(guestSessionId)
++            val items = getCartSnapshot(guest)
++            var totalQty = 0
++            for (line in items) {
++                addItem(
++                    owner = targetOwner,
++                    food = TestMenuFixtures.food(id = line.foodId, priceVnd = line.unitPriceVnd),
++                    quantity = line.quantity,
++                    note = line.note,
++                    rejectIfExistingPriceDiffers = false,
++                )
++                totalQty += line.quantity
++            }
++            endGuestSession(guest, clearItems = true)
++            receipts[guestSessionId] = targetOwner
++            return CartMergeResult.Merged(guestSessionId, targetOwner, items.size, totalQty)
++        }
++    }
++
++    @Test
++    fun p201_addressViewModel_staleDraftDeleteAndInFlightSaveAfterSwitch_neverWriteToNewAccount() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("u1", "a@test.vn", "Pass1234", "User A")
++                    seedAccount("u2", "b@test.vn", "Pass1234", "User B")
++                }
++            val users = FakeUserRepository()
++            val carts = MergeCapableCartRepo()
++            val session = UserSessionManager(auth, users, carts, backgroundScope)
++
++            // Seed existing address for B so we can also verify stale delete / setDefault cannot
++            // touch B
++            val addrB =
++                (users.saveAddress(
++                        "u2",
++                        UserAddress(
++                            id = "addr_b_1",
++                            recipientName = "User B",
++                            phone = "0902222222",
++                            addressLine = "Địa chỉ thật của B",
++                            isDefault = true,
++                        ),
++                    ) as AuthResult.Success)
++                    .data
++            val addrA =
++                (users.saveAddress(
++                        "u1",
++                        UserAddress(
++                            id = "addr_a_1",
++                            recipientName = "User A",
++                            phone = "0901111111",
++                            addressLine = "Địa chỉ thật của A",
++                            isDefault = true,
++                        ),
++                    ) as AuthResult.Success)
++                    .data
++
++            session.signIn("a@test.vn", "Pass1234")
++            val vm = AddressViewModel(session, users)
++            val job = launch { vm.uiState.collect {} }
++            runCurrent()
++
++            // Open add draft & delete dialog as A, then stop collecting beyond WhileSubscribed
++            vm.openAddDialog()
++            vm.updateEditorRecipientName("Người nhận A")
++            vm.updateEditorPhone("0901111111")
++            vm.updateEditorAddressLine("PRIVATE_ADDRESS_A")
++            vm.requestDeleteAddress(addrA)
++            runCurrent()
++            job.cancel()
++            runCurrent()
++            advanceTimeBy(10_000L)
++            runCurrent()
++
++            // Switch A -> B while UI is not collecting
++            session.signOut()
++            session.signIn("b@test.vn", "Pass1234")
++            runCurrent()
++
++            // Stale callbacks from A must be discarded completely
++            vm.saveAddress()
++            vm.confirmDeleteAddress()
++            vm.setDefaultAddress(addrA.id)
++            runCurrent()
++
++            val bAddresses = users.addressesByUid.value["u2"].orEmpty()
++            assertEquals(listOf(addrB.addressLine), bAddresses.map { it.addressLine })
++
++            // In-flight save as B cancelled immediately if B logs out before completion
++            val saveGate = CompletableDeferred<Unit>()
++            users.saveAddressHook = { _, _ -> saveGate.await() }
++            val job2 = launch { vm.uiState.collect {} }
++            runCurrent()
++            vm.openAddDialog()
++            vm.updateEditorRecipientName("Người nhận B")
++            vm.updateEditorPhone("0902222222")
++            vm.updateEditorAddressLine("123 Đường B Mới")
++            vm.saveAddress()
++            runCurrent()
++            assertTrue(vm.uiState.value.isSubmitting)
++
++            session.signOut()
++            saveGate.complete(Unit)
++            runCurrent()
++            assertFalse(vm.uiState.value.isSubmitting)
++            assertNull(vm.uiState.value.editorDialog)
++            job2.cancel()
++        }
++
++    @Test
++    fun p201_profileAndAuthViewModel_staleDraftAfterSwitch_neverWritesToNewAccount() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("u1", "a@test.vn", "Pass1234", "User A")
++                    seedAccount("u2", "b@test.vn", "Pass1234", "User B")
++                }
++            val users = FakeUserRepository()
++            users.upsertUserProfile(
++                UserProfile("u1", "Tên Thật A", "a@test.vn", "0901111111", 10L, 10L)
++            )
++            users.upsertUserProfile(
++                UserProfile("u2", "Tên Thật B", "b@test.vn", "0902222222", 20L, 20L)
++            )
++            val carts = MergeCapableCartRepo()
++            val session = UserSessionManager(auth, users, carts, backgroundScope)
++
++            session.signIn("a@test.vn", "Pass1234")
++            val profileVm = ProfileViewModel(session, users)
++            val authVm = AuthViewModel(auth, session, SavedStateHandle())
++            val job = launch { profileVm.uiState.collect {} }
++            runCurrent()
++
++            profileVm.updateFullName("PRIVATE_NAME_A")
++            profileVm.updatePhone("0999999999")
++            authVm.updateCurrentPassword("Pass1234")
++            authVm.updateNewPassword("NewPass99")
++            authVm.updateConfirmNewPassword("NewPass99")
++            runCurrent()
++
++            job.cancel()
++            runCurrent()
++            advanceTimeBy(10_000L)
++            runCurrent()
++
++            // Switch A -> B while Profile UI stopped collecting
++            session.signOut()
++            session.signIn("b@test.vn", "Pass1234")
++            runCurrent()
++
++            // Stale saveProfile must NOT overwrite B's profile with A's draft
++            profileVm.saveProfile()
++            runCurrent()
++            val bProfile = users.profilesByUid.value["u2"]!!
++            assertEquals("Tên Thật B", bProfile.fullName)
++            assertEquals("0902222222", bProfile.phone)
++
++            // AuthViewModel scrubbed A's passwords on session switch
++            assertEquals("", authVm.uiState.value.currentPassword)
++            assertEquals("", authVm.uiState.value.newPassword)
++        }
++
++    @Test
++    fun p202_profileReadError_neverOverwritesExistingProfile_andRetryRestoresSafely() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("u1", "khach@test.vn", "Pass1234", "Fallback Display")
++                }
++            val users = FakeUserRepository()
++            val prior =
++                UserProfile(
++                    uid = "u1",
++                    fullName = "Nguyễn Văn Thật",
++                    email = "khach@test.vn",
++                    phone = "0912345678",
++                    createdAt = 123456L,
++                    updatedAt = 123456L,
++                )
++            users.upsertUserProfile(prior)
++            val writesBefore = users.profileWriteCount.get()
++
++            var reads = 0
++            val flakyUserRepo =
++                object : UserRepository by users {
++                    override suspend fun getUserProfile(uid: String): AuthResult<UserProfile?> {
++                        if (++reads == 1) return AuthResult.Error(AuthError.NetworkError)
++                        return users.getUserProfile(uid)
++                    }
++                }
++
++            val session =
++                UserSessionManager(auth, flakyUserRepo, MergeCapableCartRepo(), backgroundScope)
++            assertEquals(
++                AuthResult.Success(UserRole.CUSTOMER),
++                session.signIn("khach@test.vn", "Pass1234"),
++            )
++            runCurrent()
++
++            val afterFailRead = session.sessionState.value as UserSessionState.Customer
++            assertTrue(afterFailRead.isProfileSyncPending)
++            assertEquals(writesBefore, users.profileWriteCount.get())
++            val storedAfterLogin = (users.getUserProfile("u1") as AuthResult.Success).data!!
++            assertEquals(prior.fullName, storedAfterLogin.fullName)
++            assertEquals(prior.phone, storedAfterLogin.phone)
++            assertEquals(prior.createdAt, storedAfterLogin.createdAt)
++
++            // Retry sync -> reads existing profile cleanly without overwriting
++            val retryRes = session.retryProfileSync()
++            runCurrent()
++            assertTrue(retryRes is AuthResult.Success)
++            val synced = session.sessionState.value as UserSessionState.Customer
++            assertFalse(synced.isProfileSyncPending)
++            assertEquals(prior.fullName, synced.profile?.fullName)
++            assertEquals(prior.phone, synced.profile?.phone)
++            assertEquals(writesBefore, users.profileWriteCount.get())
++        }
++
++    @Test
++    fun p203_guestLookupFailure_preservesRowsBlocksCrossUidMergeAndAllowsOriginalUidRetry() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("u1", "a@test.vn", "Pass1234")
++                    seedAccount("u2", "b@test.vn", "Pass1234")
++                }
++            val users = FakeUserRepository()
++            val carts = MergeCapableCartRepo()
++            val guest = (carts.startNewGuestSession() as CartOperationResult.Success).value
++            carts.addItem(guest, TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L), 2)
++
++            var failLookup = true
++            val flakyCartRepo =
++                object : CartRepository by carts {
++                    override suspend fun getActiveGuestOwner(): CartOwner.Guest? {
++                        if (failLookup) error("sqlite lookup failure")
++                        return carts.getActiveGuestOwner()
++                    }
++                }
++
++            val session = UserSessionManager(auth, users, flakyCartRepo, backgroundScope)
++            session.signIn("a@test.vn", "Pass1234")
++            runCurrent()
++
++            val stateA = session.sessionState.value as UserSessionState.Customer
++            assertTrue(stateA.mergeStatus is GuestCartMergeStatus.Failed)
++            assertEquals(1, carts.getCartSnapshot(guest).size)
++
++            // Logout MUST NOT wipe unmerged guest cart rows
++            session.signOut()
++            runCurrent()
++            assertEquals(1, carts.getCartSnapshot(guest).size)
++
++            // Room recovers, but B logs in -> MUST NOT silently merge A's pending guest cart into B
++            failLookup = false
++            session.signIn("b@test.vn", "Pass1234")
++            runCurrent()
++            val stateB = session.sessionState.value as UserSessionState.Customer
++            val conflictB = stateB.mergeStatus as? GuestCartMergeStatus.Conflict
++            assertNotNull(conflictB)
++            assertEquals(CartMergeConflictReason.SESSION_CONFLICT, conflictB?.reason)
++            assertTrue(carts.getCartSnapshot(CartOwner.Account("u2")).isEmpty())
++            assertEquals(1, carts.getCartSnapshot(guest).size)
++
++            // B logs out -> guest cart STILL preserved -> A logs back in -> merges atomically ONCE
++            session.signOut()
++            runCurrent()
++            assertEquals(1, carts.getCartSnapshot(guest).size)
++
++            session.signIn("a@test.vn", "Pass1234")
++            runCurrent()
++            val finalA = session.sessionState.value as UserSessionState.Customer
++            assertEquals(GuestCartMergeStatus.Merged(1, 2), finalA.mergeStatus)
++            assertEquals(2, carts.getCartSnapshot(CartOwner.Account("u1")).single().quantity)
++            assertTrue(carts.getCartSnapshot(guest).isEmpty())
++            assertEquals(CartOwner.Account("u1"), carts.receipts[guest.sessionId])
++        }
++
++    @Test
++    fun p204_lateSignInRegisterAndOverlappingTwoUidAuth_keepSdkAndStateStrictlySynced() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("u1", "a@test.vn", "Pass1234")
++                    seedAccount("u2", "b@test.vn", "Pass1234")
++                }
++            val users = FakeUserRepository()
++            val carts = MergeCapableCartRepo()
++            val guest = (carts.startNewGuestSession() as CartOperationResult.Success).value
++            carts.addItem(guest, TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L), 1)
++            val session = UserSessionManager(auth, users, carts, backgroundScope)
++
++            // 1. Late register after signOut must stay Guest and sync Auth SDK to null
++            val regGate = CompletableDeferred<Unit>()
++            auth.registerHook = { regGate.await() }
++            val regJob = async {
++                session.register("Khách Mới", "new@test.vn", "0901112222", "Pass1234")
++            }
++            runCurrent()
++            session.signOut()
++            regGate.complete(Unit)
++            val regResult = regJob.await()
++            runCurrent()
++            assertEquals(AuthResult.Error(AuthError.SessionExpired), regResult)
++            assertEquals(UserSessionState.Guest, session.sessionState.value)
++            assertNull(auth.currentUser())
++            assertEquals(1, carts.getCartSnapshot(guest).size)
++
++            // 2. Concurrent overlapping signIn(u1) and signIn(u2) -> never desyncs SDK vs state
++            val u1Gate = CompletableDeferred<Unit>()
++            var hookCount = 0
++            auth.signInHook = { if (++hookCount == 1) u1Gate.await() }
++            val login1 = async { session.signIn("a@test.vn", "Pass1234") }
++            runCurrent()
++            val login2 = async { session.signIn("b@test.vn", "Pass1234") }
++            runCurrent()
++            assertEquals(AuthResult.Success(UserRole.CUSTOMER), login2.await())
++            assertEquals("u2", (session.sessionState.value as UserSessionState.Customer).user.uid)
++
++            // Release stale u1 which overwrites FakeAuthRepository.currentUser to u1 -> manager
++            // detects desync and reconciles cleanly instead of letting u1 impersonate u2!
++            u1Gate.complete(Unit)
++            assertEquals(AuthResult.Error(AuthError.SessionExpired), login1.await())
++            runCurrent()
++            assertEquals(UserSessionState.Guest, session.sessionState.value)
++            assertNull(auth.currentUser())
++        }
++
++    @Test
++    fun p205_adminRoleRevocationLiveForegroundAndError_dropsAdminAndCleansUpListener() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply { seedAccount("admin1", "admin@test.vn", "Pass1234") }
++            val users = FakeUserRepository().apply { rolesByUid["admin1"] = UserRole.ADMIN }
++            val carts = MergeCapableCartRepo()
++            val session = UserSessionManager(auth, users, carts, backgroundScope)
++
++            val events = mutableListOf<SessionEvent>()
++            val eventJob = launch { session.sessionEvents.collect { events.add(it) } }
++            runCurrent()
++
++            // Sign in as ADMIN -> single live role listener attached
++            assertEquals(
++                AuthResult.Success(UserRole.ADMIN),
++                session.signIn("admin@test.vn", "Pass1234"),
++            )
++            runCurrent()
++            assertTrue(session.sessionState.value is UserSessionState.Admin)
++            assertEquals(1, users.activeRoleObserverCount.get())
++
++            // Live revocation ADMIN -> CUSTOMER immediately demotes & emits AdminRoleRevoked
++            users.rolesByUid["admin1"] = UserRole.CUSTOMER
++            runCurrent()
++            assertTrue(session.sessionState.value is UserSessionState.Customer)
++            assertTrue(events.contains(SessionEvent.AdminRoleRevoked))
++            assertEquals(1, users.activeRoleObserverCount.get())
++
++            // Re-promote to ADMIN -> simulate permission/schema error -> fail-closed to
++            // RoleVerificationFailed and detach listener
++            users.rolesByUid["admin1"] = UserRole.ADMIN
++            runCurrent()
++            assertTrue(session.sessionState.value is UserSessionState.Admin)
++
++            users.forcedLiveRoleError = AuthError.PermissionDenied
++            runCurrent()
++            assertTrue(session.sessionState.value is UserSessionState.RoleVerificationFailed)
++            assertEquals(0, users.activeRoleObserverCount.get())
++
++            // Recover & verify foreground network failure while Admin also fails closed
++            users.forcedLiveRoleError = null
++            assertEquals(AuthResult.Success(UserRole.ADMIN), session.retryRoleVerification())
++            runCurrent()
++            assertTrue(session.sessionState.value is UserSessionState.Admin)
++
++            auth.forcedReloadError = AuthError.NetworkError
++            session.onAppForegrounded()
++            runCurrent()
++            assertTrue(session.sessionState.value is UserSessionState.RoleVerificationFailed)
++            assertEquals(0, users.activeRoleObserverCount.get())
++
++            session.signOut()
++            runCurrent()
++            assertEquals(0, users.activeRoleObserverCount.get())
++            eventJob.cancel()
++        }
++
++    @Test
++    fun p206_normalizeSingleDefault_healsLegacyMultiDefaultAndZeroDefaultDeterministically() {
++        val a = UserAddress("addr_a", "A", "0901111111", "Line A", "", isDefault = true, 10L, 100L)
++        val b = UserAddress("addr_b", "B", "0902222222", "Line B", "", isDefault = true, 20L, 200L)
++        val c = UserAddress("addr_c", "C", "0903333333", "Line C", "", isDefault = false, 30L, 300L)
++
++        // 1. Authoritative defaultAddressId wins even if legacy data had two isDefault=true
++        val byAuthoritative =
++            FirebaseUserRepositoryImpl.normalizeSingleDefault(listOf(a, b, c), "addr_c")
++        assertEquals(1, byAuthoritative.count { it.isDefault })
++        assertEquals("addr_c", byAuthoritative.first { it.isDefault }.id)
++
++        // 2. Legacy multi-default without defaultAddressId picks deterministically most recent
++        val healedMulti = FirebaseUserRepositoryImpl.normalizeSingleDefault(listOf(a, b, c), null)
++        assertEquals(1, healedMulti.count { it.isDefault })
++        assertEquals("addr_b", healedMulti.first { it.isDefault }.id)
++
++        // 3. Legacy zero-default promotes deterministically most recent
++        val healedZero =
++            FirebaseUserRepositoryImpl.normalizeSingleDefault(
++                listOf(a.copy(isDefault = false), b.copy(isDefault = false), c),
++                null,
++            )
++        assertEquals(1, healedZero.count { it.isDefault })
++        assertEquals("addr_c", healedZero.first { it.isDefault }.id)
++
++        // 4. Empty stays empty
++        assertTrue(
++            FirebaseUserRepositoryImpl.normalizeSingleDefault(emptyList(), "addr_a").isEmpty()
++        )
++    }
++}
+diff --git a/app/src/androidTest/java/com/example/foodapp/data/FirebaseSdkEmulatorIntegrationTest.kt b/app/src/androidTest/java/com/example/foodapp/data/FirebaseSdkEmulatorIntegrationTest.kt
+index 6bd23b8..8ef0fc1 100644
+--- a/app/src/androidTest/java/com/example/foodapp/data/FirebaseSdkEmulatorIntegrationTest.kt
++++ b/app/src/androidTest/java/com/example/foodapp/data/FirebaseSdkEmulatorIntegrationTest.kt
+@@ -729,6 +729,7 @@ class FirebaseSdkEmulatorIntegrationTest {
+                                 .filterIsInstance<MenuSyncState.Verified>()
+                                 .first()
+                         }
++                    withTimeout(15_000L) { detailVm.isDraftSessionReady.first { it } }
+                     assertEquals("food_001", initialDetail.food.id)
+                     detailVm.incrementQuantity() // qty = 2
+                     assertEquals(2, detailVm.quantity.value)
+@@ -1076,6 +1077,7 @@ class FirebaseSdkEmulatorIntegrationTest {
+                     withTimeout(15_000L) {
+                         detailVm.foodDetailState.first { it is FoodDetailUiState.Success }
+                         detailVm.menuSyncState.first { it is MenuSyncState.Verified }
++                        detailVm.isDraftSessionReady.first { it }
+                     }
+                     val epochBeforeTap = repository.verificationEpoch
+                     gateEnabled = true
+diff --git a/app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt b/app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt
+index 764b550..d4cd683 100644
+--- a/app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt
++++ b/app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt
+@@ -1793,12 +1793,17 @@ class RoomCartInstrumentedTest {
+             )
+ 
+             // 4. TC27 legacy SharedPreferences boundary: populate BOTH legacy CartList &
+-            // CartList_v2 plus an unrelated preference -> verify fresh Room cart starts EMPTY
+-            // (neither key is imported), existing Room cart is preserved, and SharedPreferences
+-            // keys are never wiped or written back.
++            // CartList_v2 plus an unrelated preference -> open an isolated file-backed Room DB
++            // fixture (independent of any prior app/E2E data on the device) and verify fresh Room
++            // cart starts EMPTY (neither key is imported) while SharedPreferences keys are never
++            // wiped or written back.
+             val legacyPrefsName = "test_tc27_legacy_${UUID.randomUUID().toString().take(8)}"
+             val legacyPrefs =
+                 targetContext.getSharedPreferences(legacyPrefsName, Context.MODE_PRIVATE)
++            val isolatedDbName = "test_tc27_boundary_${UUID.randomUUID().toString().take(8)}.db"
++            val isolatedDb =
++                Room.databaseBuilder(targetContext, AppDatabase::class.java, isolatedDbName).build()
++            val isolatedCartRepo = CartRepositoryImpl(isolatedDb, isolatedDb.cartDao())
+             try {
+                 val legacyCartListJson =
+                     """[{"Title":"Legacy Pizza","Price":9.99,"numberInCart":2}]"""
+@@ -1812,16 +1817,18 @@ class RoomCartInstrumentedTest {
+                     .commit()
+ 
+                 // Calling suspend CartRepository from Dispatchers.Main succeeds off-main-thread
+-                // and confirms zero legacy SharedPreferences data was imported into Room
+-                val activeGuestOnFreshApp =
+-                    withContext(Dispatchers.Main) { cartRepo.getActiveGuestOwner() }
++                // and confirms zero legacy SharedPreferences data was imported into a fresh Room DB
++                val activeGuestOnFreshDb =
++                    withContext(Dispatchers.Main) { isolatedCartRepo.getActiveGuestOwner() }
+                 assertTrue(
+                     "New Room cart must start empty regardless of legacy SharedPreferences data",
+-                    activeGuestOnFreshApp == null ||
++                    activeGuestOnFreshDb == null ||
+                         withContext(Dispatchers.Main) {
+-                            cartRepo.getCartSnapshot(activeGuestOnFreshApp).isEmpty()
++                            isolatedCartRepo.getCartSnapshot(activeGuestOnFreshDb).isEmpty()
+                         },
+                 )
++                // Also verify Hilt-provided CartRepository remains responsive off main thread
++                withContext(Dispatchers.Main) { cartRepo.getActiveGuestOwner() }
+                 assertEquals(legacyCartListJson, legacyPrefs.getString("CartList", null))
+                 assertEquals(legacyCartV2Json, legacyPrefs.getString("CartList_v2", null))
+                 assertEquals(
+@@ -1829,6 +1836,8 @@ class RoomCartInstrumentedTest {
+                     legacyPrefs.getString("unrelated_user_setting", null),
+                 )
+             } finally {
++                isolatedDb.close()
++                targetContext.deleteDatabase(isolatedDbName)
+                 legacyPrefs.edit().clear().commit()
+             }
+         }
+diff --git a/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt b/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt
+index 34e6543..3a9f05a 100644
+--- a/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt
++++ b/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt
+@@ -21,6 +21,7 @@ import com.example.foodapp.BuildConfig
+ import com.example.foodapp.core.navigation.RoleVerificationErrorScreen
+ import com.example.foodapp.core.ui.StoreSettingsUiState
+ import com.example.foodapp.core.ui.theme.FoodAppTheme
++import com.example.foodapp.data.repository.FirebaseUserRepositoryImpl
+ import com.example.foodapp.di.CartFoundationDebugEntryPoint
+ import com.example.foodapp.domain.model.AuthError
+ import com.example.foodapp.domain.model.AuthResult
+@@ -31,6 +32,7 @@ import com.example.foodapp.domain.model.CartOwner
+ import com.example.foodapp.domain.model.Food
+ import com.example.foodapp.domain.model.GuestCartMergeStatus
+ import com.example.foodapp.domain.model.MenuSyncState
++import com.example.foodapp.domain.model.SessionEvent
+ import com.example.foodapp.domain.model.UserAddress
+ import com.example.foodapp.domain.model.UserRole
+ import com.example.foodapp.domain.model.UserSessionState
+@@ -56,11 +58,15 @@ import java.net.URL
+ import java.util.UUID
+ import kotlin.coroutines.resume
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
+ import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.launch
+ import kotlinx.coroutines.runBlocking
+ import kotlinx.coroutines.suspendCancellableCoroutine
+ import kotlinx.coroutines.withContext
+ import kotlinx.coroutines.withTimeout
++import org.json.JSONObject
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
+ import org.junit.Assert.assertNotEquals
+@@ -426,6 +432,195 @@ class AuthSessionAndCartMergeInstrumentedTest {
+             }
+         }
+ 
++    @Test
++    fun task51_p206_realRtdbEmulator_twoConcurrentClientsSameUid_maintainSingleDefaultAddress():
++        Unit = runBlocking {
++        val appContext =
++            InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
++        val entryPoint =
++            EntryPointAccessors.fromApplication(
++                appContext,
++                CartFoundationDebugEntryPoint::class.java,
++            )
++        val database = entryPoint.firebaseDatabase()
++        val db = entryPoint.appDatabase()
++        val sessionManager = entryPoint.userSessionManager()
++
++        // Two independent repository clients sharing the same authenticated UID
++        val client1 = FirebaseUserRepositoryImpl(database)
++        val client2 = FirebaseUserRepositoryImpl(database)
++
++        val suffix = UUID.randomUUID().toString().take(8)
++        val email = "t51_addr_$suffix@lovefood.test"
++        var uid: String? = null
++
++        try {
++            sessionManager.signOut()
++            withContext(Dispatchers.IO) { db.clearAllTables() }
++
++            assertEquals(
++                AuthResult.Success(UserRole.CUSTOMER),
++                sessionManager.register("Khách Địa Chỉ", email, "0901234567", "PassAddr1"),
++            )
++            uid = (sessionManager.sessionState.value as UserSessionState.Customer).user.uid
++
++            val a =
++                (client1.saveAddress(
++                        uid,
++                        UserAddress("", "Nhà A", "0901111111", "10 Lê Lợi, Q.1", "", true),
++                    ) as AuthResult.Success)
++                    .data
++            val b =
++                (client1.saveAddress(
++                        uid,
++                        UserAddress(
++                            "",
++                            "Văn phòng B",
++                            "0902222222",
++                            "20 Hai Bà Trưng, Q.1",
++                            "",
++                            false,
++                        ),
++                    ) as AuthResult.Success)
++                    .data
++            val c =
++                (client2.saveAddress(
++                        uid,
++                        UserAddress("", "Nhà C", "0903333333", "30 Nguyễn Huệ, Q.1", "", false),
++                    ) as AuthResult.Success)
++                    .data
++
++            // Concurrent setDefaultAddress from two clients on same UID (P2-06 race)
++            val setResults =
++                listOf(
++                        async(Dispatchers.IO) { client1.setDefaultAddress(uid, b.id) },
++                        async(Dispatchers.IO) { client2.setDefaultAddress(uid, c.id) },
++                    )
++                    .awaitAll()
++            assertTrue(setResults.all { it is AuthResult.Success })
++
++            val rawAfterSet = JSONObject(rtdbAdminGet("/Addresses/$uid"))
++            val defaultIdAfterSet = rawAfterSet.getString("defaultAddressId")
++            assertTrue(defaultIdAfterSet == b.id || defaultIdAfterSet == c.id)
++            val trueDefaultsAfterSet =
++                rawAfterSet
++                    .keys()
++                    .asSequence()
++                    .filter { it != "defaultAddressId" }
++                    .count { rawAfterSet.getJSONObject(it).getBoolean("isDefault") }
++            assertEquals(1, trueDefaultsAfterSet)
++
++            // Concurrent save new default D + delete old A -> still strictly 1 default!
++            val mixedResults =
++                listOf(
++                        async(Dispatchers.IO) {
++                            client1.saveAddress(
++                                uid,
++                                UserAddress("", "Nhà D", "0904444444", "40 Pasteur, Q.1", "", true),
++                            )
++                        },
++                        async(Dispatchers.IO) { client2.deleteAddress(uid, a.id) },
++                    )
++                    .awaitAll()
++            assertTrue(mixedResults.all { it is AuthResult.Success })
++
++            val rawAfterMixed = JSONObject(rtdbAdminGet("/Addresses/$uid"))
++            val defaultIdAfterMixed = rawAfterMixed.getString("defaultAddressId")
++            assertTrue(rawAfterMixed.has(defaultIdAfterMixed))
++            val trueDefaultsAfterMixed =
++                rawAfterMixed
++                    .keys()
++                    .asSequence()
++                    .filter { it != "defaultAddressId" }
++                    .count { rawAfterMixed.getJSONObject(it).getBoolean("isDefault") }
++            assertEquals(1, trueDefaultsAfterMixed)
++
++            // Delete all remaining addresses -> node cleaned completely including
++            // defaultAddressId
++            val remainingIds =
++                rawAfterMixed.keys().asSequence().filter { it != "defaultAddressId" }.toList()
++            for (id in remainingIds) {
++                assertEquals(AuthResult.Success(Unit), client1.deleteAddress(uid, id))
++            }
++            assertEquals("null", rtdbAdminGet("/Addresses/$uid").trim())
++        } finally {
++            runCatching { sessionManager.signOut() }
++            runCatching { withContext(Dispatchers.IO) { db.clearAllTables() } }
++            uid?.let {
++                runCatching { rtdbAdminDelete("/Users/$it") }
++                runCatching { rtdbAdminDelete("/Addresses/$it") }
++                runCatching { rtdbAdminDelete("/Roles/$it") }
++            }
++        }
++    }
++
++    @Test
++    fun task51_p205_realRtdbEmulator_adminRoleRevokedLiveAndCorrupted_revokesAdminImmediately():
++        Unit = runBlocking {
++        val appContext =
++            InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
++        val entryPoint =
++            EntryPointAccessors.fromApplication(
++                appContext,
++                CartFoundationDebugEntryPoint::class.java,
++            )
++        val db = entryPoint.appDatabase()
++        val sessionManager = entryPoint.userSessionManager()
++
++        val suffix = UUID.randomUUID().toString().take(8)
++        val adminEmail = "t51_admin_$suffix@lovefood.test"
++        var adminUid: String? = null
++
++        val events = mutableListOf<SessionEvent>()
++        val eventJob =
++            launch(Dispatchers.Default) { sessionManager.sessionEvents.collect { events.add(it) } }
++
++        try {
++            sessionManager.signOut()
++            withContext(Dispatchers.IO) { db.clearAllTables() }
++
++            assertEquals(
++                AuthResult.Success(UserRole.CUSTOMER),
++                sessionManager.register("Quản Trị T51", adminEmail, "", "AdminPass51"),
++            )
++            adminUid = (sessionManager.sessionState.value as UserSessionState.Customer).user.uid
++            sessionManager.signOut()
++
++            rtdbAdminPut("/Roles/$adminUid", "\"ADMIN\"")
++            assertEquals(
++                AuthResult.Success(UserRole.ADMIN),
++                sessionManager.signIn(adminEmail, "AdminPass51"),
++            )
++            assertTrue(sessionManager.sessionState.value is UserSessionState.Admin)
++
++            // Revoke ADMIN -> CUSTOMER on RTDB while app session is live
++            rtdbAdminPut("/Roles/$adminUid", "\"CUSTOMER\"")
++            withTimeout(10_000L) {
++                sessionManager.sessionState.first { it is UserSessionState.Customer }
++            }
++            withTimeout(5_000L) {
++                while (!events.contains(SessionEvent.AdminRoleRevoked)) {
++                    kotlinx.coroutines.delay(50L)
++                }
++            }
++
++            // Corrupt role to invalid schema -> fails closed to RoleVerificationFailed
++            rtdbAdminPut("/Roles/$adminUid", "\"SUPER_ROOT\"")
++            withTimeout(10_000L) {
++                sessionManager.sessionState.first { it is UserSessionState.RoleVerificationFailed }
++            }
++            Unit
++        } finally {
++            eventJob.cancel()
++            runCatching { sessionManager.signOut() }
++            runCatching { withContext(Dispatchers.IO) { db.clearAllTables() } }
++            adminUid?.let {
++                runCatching { rtdbAdminDelete("/Users/$it") }
++                runCatching { rtdbAdminDelete("/Roles/$it") }
++            }
++        }
++    }
++
+     @Test
+     fun composeUi_roleVerificationError_rendersCleanlyInLandscapeAndFontScale15x() {
+         var retryRoleClicked = false
+@@ -683,6 +878,25 @@ class AuthSessionAndCartMergeInstrumentedTest {
+         assertEquals("Admin PUT $path failed with HTTP $status", 200, status)
+     }
+ 
++    private fun rtdbAdminGet(path: String): String {
++        val url =
++            URL(
++                "http://${BuildConfig.FIREBASE_EMULATOR_HOST}:${BuildConfig.FIREBASE_EMULATOR_PORT}$path.json?ns=demo-uilovefoodapp-default-rtdb"
++            )
++        val conn =
++            (url.openConnection() as HttpURLConnection).apply {
++                requestMethod = "GET"
++                setRequestProperty("Authorization", "Bearer owner")
++                connectTimeout = 5000
++                readTimeout = 5000
++            }
++        val status = conn.responseCode
++        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
++        conn.disconnect()
++        assertEquals("Admin GET $path failed with HTTP $status", 200, status)
++        return body
++    }
++
+     private fun rtdbAdminDelete(path: String) {
+         val url =
+             URL(

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.feature.home.HomeViewModelTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-17T04:10:20.239Z" hostname="redacted" time="0.12">
+  <properties/>
+  <testcase name="categoriesFeaturedFoodsAndStoreSettings_transitionFromLoadingToSuccessWithLocalFiltering" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.011"/>
+  <testcase name="p203_homeCartBadgeCount_afterTimeoutAndOwnerSwitch_neverReplaysOldGuestBadge" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.012"/>
+  <testcase name="cartBadgeCount_tracksTotalQuantityFromRoom_formatsOver99_andClearsOnOwnerSwitch" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.01"/>
+  <testcase name="categoriesFeaturedFoodsAndStoreSettings_emitDistinctEmptyStates" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.012"/>
+  <testcase name="p302_storeSettingsFalseToErrorToFalseToTrue_keepsMenuVisiblePreservesStalePausedAndRetriesOnlyStoreSettings" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.013"/>
+  <testcase name="p301_dualCategoryAndFoodsError_retryFeaturedFoodsCallsRetryMenuSyncOnce_andRecoversBothSections" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.01"/>
+  <testcase name="p301_sameHomeViewModel_resubscribeAfter5sTimeout_clearsStalePausedWhenReopenedOrEmptiedWhileStopped" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.013"/>
+  <testcase name="errorStates_useResourceMessagesAndRetryIndependently" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.013"/>
+  <testcase name="task412_p301_homeBadge_beforeTimeoutWithoutRunCurrent_neverReplaysOldGuestBadge" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.011"/>
+  <testcase name="p301_sameHomeViewModel_resubscribeAfter5sTimeout_reflectsPausedWarningFromStoppedAndPreExistingErrors" classname="com.example.foodapp.feature.home.HomeViewModelTest" time="0.013"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

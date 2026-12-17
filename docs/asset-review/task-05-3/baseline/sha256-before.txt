@@ -1,0 +1,23 @@
+﻿# Task 5.3 Pre-Edit Baseline SHA-256
+
+AD6C395D561043E34F05F4D346277A47FB37D23BFB07F6F2A4CF5B0C990F908E  app/src/main/java/com/example/foodapp/domain/model/UserSessionState.kt
+EFBDAB0F068286464E9E26A085A3019520751CC74365ED25B9754DD55ABC18EB  app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+152F4024CED9B47C9450DC6696D86EC22F81C28DA51969B85D953B41BF9ACB55  app/src/main/java/com/example/foodapp/domain/repository/CartRepository.kt
+FDFE03D54919833B35AEADC721F921B969EA4FFEB27A4086F8BF5E38B52AA5D1  app/src/main/java/com/example/foodapp/data/repository/CartRepositoryImpl.kt
+EA73F7E90D8EB99E0A1E62A86A504E73C9826E4D15AC4287EAB8AD2B76D82462  app/src/main/java/com/example/foodapp/data/local/dao/CartDao.kt
+6FF774B3A7B19465B2E85E32E34922497BECA4320B2DE8D60E6005051974B871  app/src/main/java/com/example/foodapp/data/local/entity/GuestSessionEntity.kt
+4AF16DF047C612042A327C66E5C5F75BE01324DF6253917BAD409ECA4C20CE60  app/src/main/java/com/example/foodapp/data/local/AppDatabase.kt
+E5466AA9E18C78592BB4626BAEC98E91B08A05BB3EFDA14EBE1B664462858C4D  app/src/main/java/com/example/foodapp/di/DatabaseModule.kt
+7E9A8664ADF02642F874AF67D9431AEDB271576FAF5986C059A6A4276C79D476  app/src/main/java/com/example/foodapp/domain/usecase/ObserveActiveGuestCartUseCase.kt
+02AA875366D6B4B4969CE599FEC7D430C207E260F63486E69F855CD82AF77BEC  app/src/main/java/com/example/foodapp/feature/cart/CartViewModel.kt
+1DB18CA804FF263AE07EB80506548E2AC9754A6D4579F84F2197752196FC3FBC  app/src/main/java/com/example/foodapp/feature/cart/CartScreen.kt
+A9464681816DB4E85D5A27BC738E383012FD47C43E198D0CF7D4890C129AFDD0  app/src/main/java/com/example/foodapp/feature/fooddetail/FoodDetailViewModel.kt
+362907CECC12604BEC1ACED332C03EBB2609B4F3647192001D4FD7D71708EFE4  app/src/main/java/com/example/foodapp/feature/fooddetail/FoodDetailScreen.kt
+26D7CE19D50C47D5E786A9A7C14DC46D44D8E6276FBDD867502BEEE3D5390F05  app/src/test/java/com/example/foodapp/testutil/FakeCartRepository.kt
+7C23478E0049162C17D414C64E04F2279AF2A5513463EEB05846411B39D4E579  app/src/test/java/com/example/foodapp/domain/session/UserSessionManagerTest.kt
+AF1F228D90DDDA6C766AEB4BB758AA77EDB80D6BE9E08EFC52856B406E342367  app/src/test/java/com/example/foodapp/domain/session/Task51SessionAndConsistencyRegressionTest.kt
+08533F9686A416B7466765B344E26358A3ED2C0F3C18C29A0CFF8D030D7F0ECC  app/src/test/java/com/example/foodapp/domain/session/Task52SessionAndDataIntegrityRegressionTest.kt
+866DB6B2D2F6AF0E85B5353E4C5CA54AD2A9CFEAAE3ADC74E27EAF9DEC80A942  app/src/androidTest/java/com/example/foodapp/data/FirebaseSdkEmulatorIntegrationTest.kt
+A2A8F2E9B25F555D0BB774A9A554EC19B9E3CB148DB01A0B5E3A877FA6485A21  app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt
+4A8BC2FEFB0AAC6F6D43C6E767105810DF7B3EE251114C6CA3D27A36D963078A  app/src/androidTest/java/com/example/foodapp/feature/CartScreenAndNavigationComposeTest.kt
+F38CDB2F77C202310923E9AFA0EC9129082E4498A25891275548C1064EEC8CCC  app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt

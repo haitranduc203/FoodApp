@@ -1,0 +1,2095 @@
+diff --git a/app/src/main/java/com/example/foodapp/di/DatabaseModule.kt b/app/src/main/java/com/example/foodapp/di/DatabaseModule.kt
+index ed8f12e..a239c17 100644
+--- a/app/src/main/java/com/example/foodapp/di/DatabaseModule.kt
++++ b/app/src/main/java/com/example/foodapp/di/DatabaseModule.kt
+@@ -4,6 +4,8 @@ import android.content.Context
+ import androidx.room.Room
+ import com.example.foodapp.data.local.AppDatabase
+ import com.example.foodapp.data.local.dao.CartDao
++import com.example.foodapp.domain.session.CartIsolationLockStore
++import com.example.foodapp.domain.session.SharedPrefsCartIsolationLockStore
+ import dagger.Module
+ import dagger.Provides
+ import dagger.hilt.InstallIn
+@@ -27,4 +29,10 @@ object DatabaseModule {
+             .build()
+ 
+     @Provides fun provideCartDao(database: AppDatabase): CartDao = database.cartDao()
++
++    @Provides
++    @Singleton
++    fun provideCartIsolationLockStore(
++        @ApplicationContext context: Context
++    ): CartIsolationLockStore = SharedPrefsCartIsolationLockStore(context)
+ }
+diff --git a/app/src/main/java/com/example/foodapp/domain/repository/CartRepository.kt b/app/src/main/java/com/example/foodapp/domain/repository/CartRepository.kt
+index f657adf..32e66ab 100644
+--- a/app/src/main/java/com/example/foodapp/domain/repository/CartRepository.kt
++++ b/app/src/main/java/com/example/foodapp/domain/repository/CartRepository.kt
+@@ -128,4 +128,22 @@ interface CartRepository {
+         targetOwner: CartOwner.Account,
+         rejectOnPriceConflict: Boolean = false,
+     ): CartMergeResult
++
++    /**
++     * Atomically claims ownership of an `ACTIVE` guest session for [targetOwner] and merges it into
++     * [targetOwner]'s cart inside a single transaction. If a validation conflict occurs
++     * (`PriceChangedConflict`, `QuantityLimitExceeded`, or `InvalidInput`) while the session is
++     * `ACTIVE`, commits the session into `PENDING_MERGE` bound durably to [targetOwner] (detaching
++     * `active_slot`) without mutating any `cart_items` or inserting a merge receipt.
++     */
++    suspend fun claimAndMergeGuestCartToAccount(
++        guestSessionId: String,
++        targetOwner: CartOwner.Account,
++        rejectOnPriceConflict: Boolean = false,
++    ): CartMergeResult =
++        mergeGuestCartToAccount(
++            guestSessionId = guestSessionId,
++            targetOwner = targetOwner,
++            rejectOnPriceConflict = rejectOnPriceConflict,
++        )
+ }
+diff --git a/app/src/main/java/com/example/foodapp/data/repository/CartRepositoryImpl.kt b/app/src/main/java/com/example/foodapp/data/repository/CartRepositoryImpl.kt
+index 65ca7b9..7c816fa 100644
+--- a/app/src/main/java/com/example/foodapp/data/repository/CartRepositoryImpl.kt
++++ b/app/src/main/java/com/example/foodapp/data/repository/CartRepositoryImpl.kt
+@@ -777,6 +777,31 @@ internal constructor(
+         guestSessionId: String,
+         targetOwner: CartOwner.Account,
+         rejectOnPriceConflict: Boolean,
++    ): CartMergeResult =
++        mergeGuestCartToAccountInternal(
++            guestSessionId = guestSessionId,
++            targetOwner = targetOwner,
++            rejectOnPriceConflict = rejectOnPriceConflict,
++            parkActiveSessionOnConflict = false,
++        )
++
++    override suspend fun claimAndMergeGuestCartToAccount(
++        guestSessionId: String,
++        targetOwner: CartOwner.Account,
++        rejectOnPriceConflict: Boolean,
++    ): CartMergeResult =
++        mergeGuestCartToAccountInternal(
++            guestSessionId = guestSessionId,
++            targetOwner = targetOwner,
++            rejectOnPriceConflict = rejectOnPriceConflict,
++            parkActiveSessionOnConflict = true,
++        )
++
++    private suspend fun mergeGuestCartToAccountInternal(
++        guestSessionId: String,
++        targetOwner: CartOwner.Account,
++        rejectOnPriceConflict: Boolean,
++        parkActiveSessionOnConflict: Boolean,
+     ): CartMergeResult {
+         if (!CartRules.isValidGuestSessionId(guestSessionId)) {
+             return CartMergeResult.InvalidInput(
+@@ -850,15 +875,26 @@ internal constructor(
+ 
+                 val now = clockMillis()
+                 val guestItems = cartDao.getByOwner(guestOwnerKey)
++                val plannedUpdates = mutableListOf<CartEntity>()
++                val plannedInserts = mutableListOf<CartEntity>()
+                 var mergedQuantityTotal = 0
+ 
++                // Pre-validate every guest line BEFORE mutating any cart_items so that when
++                // parkActiveSessionOnConflict=true, a conflict can atomically commit
++                // PENDING_MERGE ownership in SQLite with zero cart_items or receipt mutation.
+                 for (guestItem in guestItems) {
+                     if (!CartRules.isValidLineQuantity(guestItem.quantity)) {
+-                        throw AbortMergeTransactionException(
++                        val conflict =
+                             CartMergeResult.InvalidInput(
+                                 "Stored guest item id=${guestItem.id} has invalid quantity=${guestItem.quantity}"
+                             )
+-                        )
++                        if (
++                            parkActiveSessionOnConflict &&
++                                session.state == GuestSessionEntity.STATE_ACTIVE
++                        ) {
++                            parkActiveSessionInsideTx(guestSessionId, targetOwnerKey)
++                        }
++                        return@run conflict
+                     }
+                     val existingAccountItem =
+                         cartDao.findByOwnerFoodAndNote(
+@@ -871,30 +907,44 @@ internal constructor(
+                             rejectOnPriceConflict &&
+                                 existingAccountItem.unitPriceVnd != guestItem.unitPriceVnd
+                         ) {
+-                            throw AbortMergeTransactionException(
++                            val conflict =
+                                 CartMergeResult.PriceChangedConflict(
+                                     foodId = guestItem.foodId,
+                                     normalizedNote = guestItem.normalizedNote,
+                                     existingAccountUnitPriceVnd = existingAccountItem.unitPriceVnd,
+                                     guestUnitPriceVnd = guestItem.unitPriceVnd,
+                                 )
+-                            )
++                            if (
++                                parkActiveSessionOnConflict &&
++                                    session.state == GuestSessionEntity.STATE_ACTIVE
++                            ) {
++                                parkActiveSessionInsideTx(guestSessionId, targetOwnerKey)
++                            }
++                            return@run conflict
+                         }
+                         val mergedQuantity =
+                             CartRules.addWithinLineLimit(
+                                 existingAccountItem.quantity,
+                                 guestItem.quantity,
+                             )
+-                                ?: throw AbortMergeTransactionException(
+-                                    CartMergeResult.QuantityLimitExceeded(
+-                                        foodId = guestItem.foodId,
+-                                        normalizedNote = guestItem.normalizedNote,
+-                                        existingAccountQuantity = existingAccountItem.quantity,
+-                                        guestQuantity = guestItem.quantity,
+-                                    )
++                        if (mergedQuantity == null) {
++                            val conflict =
++                                CartMergeResult.QuantityLimitExceeded(
++                                    foodId = guestItem.foodId,
++                                    normalizedNote = guestItem.normalizedNote,
++                                    existingAccountQuantity = existingAccountItem.quantity,
++                                    guestQuantity = guestItem.quantity,
+                                 )
++                            if (
++                                parkActiveSessionOnConflict &&
++                                    session.state == GuestSessionEntity.STATE_ACTIVE
++                            ) {
++                                parkActiveSessionInsideTx(guestSessionId, targetOwnerKey)
++                            }
++                            return@run conflict
++                        }
+                         val takeGuestSnapshot = guestItem.updatedAt >= existingAccountItem.updatedAt
+-                        val updatedAccountItem =
++                        plannedUpdates.add(
+                             existingAccountItem.copy(
+                                 foodName =
+                                     if (takeGuestSnapshot) guestItem.foodName
+@@ -908,14 +958,9 @@ internal constructor(
+                                 quantity = mergedQuantity,
+                                 updatedAt = now,
+                             )
+-                        val affected = cartDao.update(updatedAccountItem)
+-                        if (affected != 1) {
+-                            throw IllegalStateException(
+-                                "Expected 1 updated account cart row for id=${existingAccountItem.id}, got $affected"
+-                            )
+-                        }
++                        )
+                     } else {
+-                        cartDao.insert(
++                        plannedInserts.add(
+                             CartEntity(
+                                 ownerKey = targetOwnerKey,
+                                 foodId = guestItem.foodId,
+@@ -932,6 +977,18 @@ internal constructor(
+                     mergedQuantityTotal += guestItem.quantity
+                 }
+ 
++                for (updatedAccountItem in plannedUpdates) {
++                    val affected = cartDao.update(updatedAccountItem)
++                    if (affected != 1) {
++                        throw IllegalStateException(
++                            "Expected 1 updated account cart row for id=${updatedAccountItem.id}, got $affected"
++                        )
++                    }
++                }
++                for (newAccountItem in plannedInserts) {
++                    cartDao.insert(newAccountItem)
++                }
++
+                 if (guestItems.isNotEmpty()) {
+                     val deletedGuestRows = cartDao.deleteAllByOwner(guestOwnerKey)
+                     if (deletedGuestRows != guestItems.size) {
+@@ -966,8 +1023,6 @@ internal constructor(
+                     mergedTotalQuantity = mergedQuantityTotal,
+                 )
+             }
+-        } catch (abort: AbortMergeTransactionException) {
+-            abort.result
+         } catch (e: CancellationException) {
+             throw e
+         } catch (e: Exception) {
+@@ -975,6 +1030,19 @@ internal constructor(
+         }
+     }
+ 
++    private suspend fun parkActiveSessionInsideTx(guestSessionId: String, targetOwnerKey: String) {
++        val parked =
++            cartDao.markGuestSessionPendingMerge(
++                sessionId = guestSessionId,
++                targetOwnerKey = targetOwnerKey,
++            )
++        if (parked != 1) {
++            throw IllegalStateException(
++                "Expected 1 active guest session parked PENDING_MERGE for sessionId=$guestSessionId, got $parked"
++            )
++        }
++    }
++
+     private suspend fun createFreshActiveGuestSessionLocked(now: Long): CartOwner.Guest {
+         val candidateId = sessionIdGenerator()
+         if (!CartRules.isValidGuestSessionId(candidateId)) {
+@@ -1036,8 +1104,6 @@ internal constructor(
+         }
+     }
+ 
+-    private class AbortMergeTransactionException(val result: CartMergeResult) : RuntimeException()
+-
+     private class AbortOperationTransactionException(val result: CartOperationResult<Nothing>) :
+         RuntimeException()
+ }
+diff --git a/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt b/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+index 1af8f57..73b8f28 100644
+--- a/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
++++ b/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+@@ -45,6 +45,11 @@ import kotlinx.coroutines.withContext
+ 
+ interface SessionStateProvider {
+     val sessionState: StateFlow<UserSessionState>
++
++    val cartIsolationState: StateFlow<CartIsolationState>
++        get() = MutableStateFlow(CartIsolationState.Clear)
++
++    suspend fun attemptCartIsolationRecovery(): Boolean = true
+ }
+ 
+ /**
+@@ -60,9 +65,9 @@ interface SessionStateProvider {
+  *   profile asynchronously.
+  * - Persists unmerged/conflicted guest cart ownership durably inside Room SQLite
+  *   (`guest_sessions.state = 'PENDING_MERGE'`, `pending_target_owner_key = 'user:<uid>'`,
+- *   `active_slot = NULL`), ensuring logout ALWAYS produces a clean empty Guest session and only the
+- *   owning UID can view, retry, merge, or discard its pending guest cart across process death and
+- *   database reopen.
++ *   `active_slot = NULL`) atomically on conflict or sign-out, backed by [CartIsolationLockStore] so
++ *   that even across prolonged Room `StorageError` or a crash between Firebase Auth `signOut()` and
++ *   Room, logout still completes while cart access stays locked until isolation recovery succeeds.
+  */
+ @Singleton
+ class UserSessionManager
+@@ -72,6 +77,7 @@ internal constructor(
+     private val cartRepository: CartRepository,
+     @param:ApplicationScope private val applicationScope: CoroutineScope,
+     private val clockMillis: () -> Long,
++    private val cartIsolationLockStore: CartIsolationLockStore = InMemoryCartIsolationLockStore(),
+ ) : SessionStateProvider {
+ 
+     @Inject
+@@ -80,12 +86,28 @@ internal constructor(
+         userRepository: UserRepository,
+         cartRepository: CartRepository,
+         @ApplicationScope applicationScope: CoroutineScope,
++        cartIsolationLockStore: CartIsolationLockStore,
++    ) : this(
++        authRepository = authRepository,
++        userRepository = userRepository,
++        cartRepository = cartRepository,
++        applicationScope = applicationScope,
++        clockMillis = System::currentTimeMillis,
++        cartIsolationLockStore = cartIsolationLockStore,
++    )
++
++    constructor(
++        authRepository: AuthRepository,
++        userRepository: UserRepository,
++        cartRepository: CartRepository,
++        applicationScope: CoroutineScope,
+     ) : this(
+         authRepository = authRepository,
+         userRepository = userRepository,
+         cartRepository = cartRepository,
+         applicationScope = applicationScope,
+         clockMillis = System::currentTimeMillis,
++        cartIsolationLockStore = InMemoryCartIsolationLockStore(),
+     )
+ 
+     private data class PendingRegistrationData(
+@@ -110,6 +132,11 @@ internal constructor(
+     private val _sessionState = MutableStateFlow<UserSessionState>(UserSessionState.Initializing)
+     override val sessionState: StateFlow<UserSessionState> = _sessionState.asStateFlow()
+ 
++    private val _cartIsolationState =
++        MutableStateFlow(restorePersistedCartIsolationState(cartIsolationLockStore))
++    override val cartIsolationState: StateFlow<CartIsolationState> =
++        _cartIsolationState.asStateFlow()
++
+     private val _sessionEvents = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 8)
+     val sessionEvents: SharedFlow<SessionEvent> = _sessionEvents.asSharedFlow()
+ 
+@@ -339,14 +366,24 @@ internal constructor(
+         }
+     }
+ 
++    override suspend fun attemptCartIsolationRecovery(): Boolean {
++        return transitionMutex.withLock { recoverCartIsolationLocked() }
++    }
++
+     suspend fun retryGuestCartMerge(acceptPriceChanges: Boolean = false): CartMergeResult? {
+         return transitionMutex.withLock {
+             val current = _sessionState.value as? UserSessionState.Customer ?: return@withLock null
+             val gen = transitionGeneration.get()
++            val currentConflictSessionId =
++                (current.mergeStatus as? GuestCartMergeStatus.Conflict)?.guestSessionId?.takeIf {
++                    it.isNotBlank()
++                }
+             val (result, newStatus) =
+                 mergeOwnedPendingAndActiveGuestCartsLocked(
+                     targetAccount = current.cartOwner,
+                     rejectOnPriceConflict = !acceptPriceChanges,
++                    acceptPriceChangesOnlyForSessionId =
++                        if (acceptPriceChanges) currentConflictSessionId else null,
+                 )
+             val latest = _sessionState.value
+             if (
+@@ -360,11 +397,16 @@ internal constructor(
+         }
+     }
+ 
+-    suspend fun discardPendingGuestCart(): CartOperationResult<Unit>? {
++    suspend fun discardPendingGuestCart(
++        guestSessionId: String? = null
++    ): CartOperationResult<Unit>? {
+         return transitionMutex.withLock {
+             val current = _sessionState.value as? UserSessionState.Customer ?: return@withLock null
+-            // CRITICAL (P1-01): Discard ONLY guest sessions persistently bound to THIS exact UID in
+-            // Room. Never touch ACTIVE guest sessions or pending carts owned by any other account.
++            val gen = transitionGeneration.get()
++            // CRITICAL (P1-01 & P2-01): Discard ONLY the single targeted guest session persistently
++            // bound to THIS exact UID in Room, then immediately continue processing any remaining
++            // queued pending/active guest carts so discarding an old conflict never drops newer
++            // carts or clears mergeStatus prematurely.
+             val pendingRes = cartRepository.getPendingGuestOwnersForAccount(current.cartOwner)
+             val ownedPending =
+                 when (pendingRes) {
+@@ -372,30 +414,43 @@ internal constructor(
+                     is CartOperationResult.StorageError -> return@withLock pendingRes
+                     else -> return@withLock CartOperationResult.Success(Unit)
+                 }
+-            if (ownedPending.isEmpty()) {
+-                val latest = _sessionState.value
+-                if (latest is UserSessionState.Customer && latest.user.uid == current.user.uid) {
+-                    _sessionState.value = latest.copy(mergeStatus = GuestCartMergeStatus.None)
+-                }
+-                return@withLock CartOperationResult.Success(Unit)
+-            }
+-            var lastResult: CartOperationResult<Unit> = CartOperationResult.Success(Unit)
+-            for (guest in ownedPending) {
+-                val res =
++            val targetSessionId =
++                guestSessionId?.takeIf { it.isNotBlank() }
++                    ?: (current.mergeStatus as? GuestCartMergeStatus.Conflict)
++                        ?.guestSessionId
++                        ?.takeIf { it.isNotBlank() }
++                    ?: (current.mergeStatus as? GuestCartMergeStatus.Failed)
++                        ?.guestSessionId
++                        ?.takeIf { it.isNotBlank() }
++                    ?: ownedPending.firstOrNull()?.sessionId
++
++            var discardResult: CartOperationResult<Unit> = CartOperationResult.Success(Unit)
++            if (targetSessionId != null && ownedPending.any { it.sessionId == targetSessionId }) {
++                discardResult =
+                     cartRepository.discardPendingGuestSessionForAccount(
+-                        guestSessionId = guest.sessionId,
++                        guestSessionId = targetSessionId,
+                         targetOwner = current.cartOwner,
+                     )
+-                if (res is CartOperationResult.StorageError) {
+-                    return@withLock res
++                if (discardResult is CartOperationResult.StorageError) {
++                    return@withLock discardResult
+                 }
+-                lastResult = res
+             }
++
++            // Continue processing remaining pending/active guest carts for this account.
++            val (_, nextStatus) =
++                mergeOwnedPendingAndActiveGuestCartsLocked(
++                    targetAccount = current.cartOwner,
++                    rejectOnPriceConflict = true,
++                )
+             val latest = _sessionState.value
+-            if (latest is UserSessionState.Customer && latest.user.uid == current.user.uid) {
+-                _sessionState.value = latest.copy(mergeStatus = GuestCartMergeStatus.None)
++            if (
++                transitionGeneration.get() == gen &&
++                    latest is UserSessionState.Customer &&
++                    latest.user.uid == current.user.uid
++            ) {
++                _sessionState.value = latest.copy(mergeStatus = nextStatus)
+             }
+-            lastResult
++            discardResult
+         }
+     }
+ 
+@@ -436,6 +491,16 @@ internal constructor(
+                 stopSessionAuxJobsLocked()
+                 pendingRegistrationRef.set(null)
+                 recentlyAuthenticatedUidRef.set(null)
++                // Persist isolation intent BEFORE Auth sign-out so a hard crash between
++                // authRepository.signOut() and Room parking still locks Guest cart on next start.
++                // NEVER overwrite an existing RecoveryRequired owner (e.g. B signing out while A's
++                // unisolated guest cart is still awaiting recovery).
++                if (
++                    previousState is UserSessionState.Customer &&
++                        _cartIsolationState.value !is CartIsolationState.RecoveryRequired
++                ) {
++                    cartIsolationLockStore.setPendingOwnerKey(previousState.cartOwner.storageKey)
++                }
+                 val signOutResult = authRepository.signOut()
+                 rotateGuestOnLeavingSessionLocked(previousState)
+                 if (transitionGeneration.get() == gen) {
+@@ -450,6 +515,9 @@ internal constructor(
+     }
+ 
+     fun onAppForegrounded() {
++        if (_cartIsolationState.value is CartIsolationState.RecoveryRequired) {
++            applicationScope.launch { attemptCartIsolationRecovery() }
++        }
+         val snapshotState = _sessionState.value
+         if (snapshotState is UserSessionState.VerifyingRole) {
+             if (activeVerificationJob?.isActive != true) {
+@@ -545,6 +613,7 @@ internal constructor(
+                     pendingRegistrationRef.set(null)
+                     recentlyAuthenticatedUidRef.set(null)
+                     rotateGuestOnLeavingSessionLocked(previousState)
++                    recoverCartIsolationLocked()
+                     _sessionState.value = UserSessionState.Guest
+                 }
+             }
+@@ -593,6 +662,12 @@ internal constructor(
+                 stopSessionAuxJobsLocked()
+                 pendingRegistrationRef.set(null)
+                 recentlyAuthenticatedUidRef.set(null)
++                if (
++                    current is UserSessionState.Customer &&
++                        _cartIsolationState.value !is CartIsolationState.RecoveryRequired
++                ) {
++                    cartIsolationLockStore.setPendingOwnerKey(current.cartOwner.storageKey)
++                }
+                 authRepository.signOut()
+                 rotateGuestOnLeavingSessionLocked(current)
+                 _sessionState.value = UserSessionState.Guest
+@@ -760,7 +835,25 @@ internal constructor(
+     private suspend fun mergeOwnedPendingAndActiveGuestCartsLocked(
+         targetAccount: CartOwner.Account,
+         rejectOnPriceConflict: Boolean,
++        acceptPriceChangesOnlyForSessionId: String? = null,
+     ): Pair<CartMergeResult?, GuestCartMergeStatus> {
++        // CRITICAL (P1-01): If an earlier Room StorageError or crash left another account's cart
++        // unisolated, recover it durably into Room BEFORE inspecting or merging any active guest
++        // cart. Never allow another account to claim or view an unisolated guest cart.
++        val currentLock = _cartIsolationState.value
++        if (currentLock is CartIsolationState.RecoveryRequired) {
++            val recovered = recoverCartIsolationLocked()
++            if (!recovered) {
++                return if (currentLock.ownerToIsolate == targetAccount) {
++                    CartMergeResult.StorageError(
++                        currentLock.cause ?: IllegalStateException("Cart isolation recovery failed")
++                    ) to GuestCartMergeStatus.Failed(guestSessionId = "")
++                } else {
++                    null to GuestCartMergeStatus.None
++                }
++            }
++        }
++
+         val pendingRes = cartRepository.getPendingGuestOwnersForAccount(targetAccount)
+         val pendingForAccount =
+             when (pendingRes) {
+@@ -775,22 +868,88 @@ internal constructor(
+         val activeLookup = lookupActiveGuestOwnerSafely()
+         if (activeLookup is ActiveGuestLookup.Failed) {
+             // Park any active guest cart durably in Room under targetAccount (without calling the
+-            // failing lookup path) and surface retryable Failed status.
+-            val parkedId =
+-                (cartRepository.parkActiveGuestSessionForAccount(
++            // failing lookup path). If parking ALSO fails, engage durable isolation lock so neither
++            // Guest nor another account can access it after logout/restart.
++            cartIsolationLockStore.setPendingOwnerKey(targetAccount.storageKey)
++            val parkRes =
++                cartRepository.parkActiveGuestSessionForAccount(
++                    targetOwner = targetAccount,
++                    startFreshGuest = false,
++                )
++            return when (parkRes) {
++                is CartOperationResult.Success -> {
++                    cartIsolationLockStore.clearPendingOwnerKey()
++                    _cartIsolationState.value = CartIsolationState.Clear
++                    CartMergeResult.StorageError(activeLookup.cause) to
++                        GuestCartMergeStatus.Failed(
++                            guestSessionId = parkRes.value?.sessionId.orEmpty()
++                        )
++                }
++                is CartOperationResult.StorageError -> {
++                    _cartIsolationState.value =
++                        CartIsolationState.RecoveryRequired(
++                            ownerToIsolate = targetAccount,
++                            cause = parkRes.cause,
++                        )
++                    CartMergeResult.StorageError(activeLookup.cause) to
++                        GuestCartMergeStatus.Failed(guestSessionId = "")
++                }
++                else -> {
++                    cartIsolationLockStore.clearPendingOwnerKey()
++                    _cartIsolationState.value = CartIsolationState.Clear
++                    CartMergeResult.StorageError(activeLookup.cause) to
++                        GuestCartMergeStatus.Failed(guestSessionId = "")
++                }
++            }
++        }
++
++        var activeGuest = (activeLookup as ActiveGuestLookup.Found).guest
++        val candidates = mutableListOf<CartOwner.Guest>()
++        candidates.addAll(pendingForAccount)
++
++        if (activeGuest != null) {
++            if (pendingForAccount.isNotEmpty()) {
++                // CRITICAL (P2-01): When older PENDING_MERGE carts exist AND a newer ACTIVE guest
++                // cart also exists, durably bind the newer ACTIVE guest cart to targetAccount
++                // BEFORE processing older conflicts so G2 is never left unparked or lost on
++                // discard/logout.
++                val parkNewRes =
++                    cartRepository.parkActiveGuestSessionForAccount(
+                         targetOwner = targetAccount,
+                         startFreshGuest = false,
+-                    ) as? CartOperationResult.Success)
+-                    ?.value
+-                    ?.sessionId
+-                    .orEmpty()
+-            return CartMergeResult.StorageError(activeLookup.cause) to
+-                GuestCartMergeStatus.Failed(guestSessionId = parkedId)
++                    )
++                when (parkNewRes) {
++                    is CartOperationResult.Success -> {
++                        parkNewRes.value?.let { parkedNew ->
++                            if (candidates.none { it.sessionId == parkedNew.sessionId }) {
++                                candidates.add(parkedNew)
++                            }
++                        }
++                        activeGuest = null
++                    }
++                    is CartOperationResult.StorageError -> {
++                        // Keep durable lock so the unparked active guest can never leak to Guest/B.
++                        cartIsolationLockStore.setPendingOwnerKey(targetAccount.storageKey)
++                        _cartIsolationState.value =
++                            CartIsolationState.RecoveryRequired(
++                                ownerToIsolate = targetAccount,
++                                cause = parkNewRes.cause,
++                            )
++                        if (candidates.none { it.sessionId == activeGuest!!.sessionId }) {
++                            candidates.add(activeGuest!!)
++                        }
++                    }
++                    else -> {
++                        if (candidates.none { it.sessionId == activeGuest!!.sessionId }) {
++                            candidates.add(activeGuest!!)
++                        }
++                    }
++                }
++            } else {
++                candidates.add(activeGuest)
++            }
+         }
+ 
+-        val activeGuest = (activeLookup as ActiveGuestLookup.Found).guest
+-        val candidates =
+-            (pendingForAccount + listOfNotNull(activeGuest)).distinctBy { it.sessionId }
+         if (candidates.isEmpty()) {
+             return null to GuestCartMergeStatus.None
+         }
+@@ -800,11 +959,17 @@ internal constructor(
+         var lastResult: CartMergeResult? = null
+ 
+         for (candidate in candidates) {
++            val effectiveRejectPrice =
++                if (acceptPriceChangesOnlyForSessionId != null) {
++                    candidate.sessionId != acceptPriceChangesOnlyForSessionId
++                } else {
++                    rejectOnPriceConflict
++                }
+             val (result, status) =
+                 performGuestCartMergeLocked(
+                     activeGuest = candidate,
+                     targetAccount = targetAccount,
+-                    rejectOnPriceConflict = rejectOnPriceConflict,
++                    rejectOnPriceConflict = effectiveRejectPrice,
+                 )
+             lastResult = result
+             when (status) {
+@@ -815,11 +980,48 @@ internal constructor(
+                 GuestCartMergeStatus.None -> Unit
+                 is GuestCartMergeStatus.Conflict,
+                 is GuestCartMergeStatus.Failed -> {
+-                    // Durably detach from ACTIVE guest slot and bind exclusively to targetAccount!
++                    // For CartRepositoryImpl, claimAndMergeGuestCartToAccount already atomically
++                    // committed PENDING_MERGE on conflict. If candidate is still ACTIVE (e.g.
++                    // StorageError during claim/merge or custom fake repo), park explicitly and
++                    // engage durable isolation lock if parking fails!
+                     if (candidate == activeGuest) {
+-                        cartRepository.parkActiveGuestSessionForAccount(
+-                            targetOwner = targetAccount,
+-                            startFreshGuest = false,
++                        val stillActive =
++                            when (val check = lookupActiveGuestOwnerSafely()) {
++                                is ActiveGuestLookup.Found -> check.guest == candidate
++                                is ActiveGuestLookup.Failed -> true
++                            }
++                        if (stillActive) {
++                            cartIsolationLockStore.setPendingOwnerKey(targetAccount.storageKey)
++                            val parkRes =
++                                cartRepository.parkActiveGuestSessionForAccount(
++                                    targetOwner = targetAccount,
++                                    startFreshGuest = false,
++                                )
++                            when (parkRes) {
++                                is CartOperationResult.Success -> {
++                                    cartIsolationLockStore.clearPendingOwnerKey()
++                                    _cartIsolationState.value = CartIsolationState.Clear
++                                }
++                                is CartOperationResult.StorageError -> {
++                                    _cartIsolationState.value =
++                                        CartIsolationState.RecoveryRequired(
++                                            ownerToIsolate = targetAccount,
++                                            cause = parkRes.cause,
++                                        )
++                                }
++                                else -> {
++                                    cartIsolationLockStore.clearPendingOwnerKey()
++                                    _cartIsolationState.value = CartIsolationState.Clear
++                                }
++                            }
++                        }
++                    }
++                    if (mergedLines > 0) {
++                        _sessionEvents.tryEmit(
++                            SessionEvent.GuestCartMerged(
++                                mergedLineCount = mergedLines,
++                                mergedTotalQuantity = mergedQty,
++                            )
+                         )
+                     }
+                     return result to status
+@@ -1015,6 +1217,56 @@ internal constructor(
+             ActiveGuestLookup.Failed(e)
+         }
+ 
++    private suspend fun recoverCartIsolationLocked(): Boolean {
++        val lock =
++            (_cartIsolationState.value as? CartIsolationState.RecoveryRequired)
++                ?: (restorePersistedCartIsolationState(cartIsolationLockStore)
++                    as? CartIsolationState.RecoveryRequired)
++                ?: return true
++        val owner = lock.ownerToIsolate
++        val parkRes =
++            cartRepository.parkActiveGuestSessionForAccount(
++                targetOwner = owner,
++                startFreshGuest = true,
++            )
++        return when (parkRes) {
++            is CartOperationResult.Success -> {
++                cartIsolationLockStore.clearPendingOwnerKey()
++                _cartIsolationState.value = CartIsolationState.Clear
++                true
++            }
++            is CartOperationResult.StorageError -> {
++                // If no ACTIVE guest session exists in SQLite (e.g., already atomically parked as
++                // PENDING_MERGE), rotation only needs a fresh empty guest (or null).
++                val activeCheck = lookupActiveGuestOwnerSafely()
++                if (activeCheck is ActiveGuestLookup.Found && activeCheck.guest == null) {
++                    cartRepository.startNewGuestSession(clearPreviousItems = false)
++                    cartIsolationLockStore.clearPendingOwnerKey()
++                    _cartIsolationState.value = CartIsolationState.Clear
++                    true
++                } else {
++                    LOGGER.log(
++                        Level.WARNING,
++                        "Cart isolation recovery still failing for owner=${owner.uid}",
++                        parkRes.cause,
++                    )
++                    cartIsolationLockStore.setPendingOwnerKey(owner.storageKey)
++                    _cartIsolationState.value =
++                        CartIsolationState.RecoveryRequired(
++                            ownerToIsolate = owner,
++                            cause = parkRes.cause,
++                        )
++                    false
++                }
++            }
++            else -> {
++                cartIsolationLockStore.clearPendingOwnerKey()
++                _cartIsolationState.value = CartIsolationState.Clear
++                true
++            }
++        }
++    }
++
+     private suspend fun rotateGuestOnLeavingSessionLocked(previousState: UserSessionState) {
+         val wasAuthenticated =
+             previousState is UserSessionState.Customer ||
+@@ -1023,25 +1275,55 @@ internal constructor(
+                 previousState is UserSessionState.RoleVerificationFailed
+         if (!wasAuthenticated) return
+ 
+-        if (
+-            previousState is UserSessionState.Customer &&
+-                (previousState.mergeStatus is GuestCartMergeStatus.Failed ||
+-                    previousState.mergeStatus is GuestCartMergeStatus.Conflict)
+-        ) {
+-            // CRITICAL (P1-01): Atomically park any remaining active guest cart under this UID in
+-            // Room AND create a brand-new empty ACTIVE guest session so the logged-out Guest never
+-            // sees pending rows and no other account can claim or discard them.
++        // CRITICAL (P1-01): If an earlier account's unisolated guest cart is still awaiting
++        // recovery, NEVER re-bind it to the leaving user; recover it exclusively under its
++        // original locked owner instead.
++        if (_cartIsolationState.value is CartIsolationState.RecoveryRequired) {
++            recoverCartIsolationLocked()
++            return
++        }
++
++        if (previousState is UserSessionState.Customer) {
++            // CRITICAL (P1-01 & P2-01): Always park any non-empty active guest session under
++            // previousState.cartOwner (NEVER blindly mark ENDED via startNewGuestSession) and start
++            // a clean empty guest session atomically. If Room fails and an active guest still
++            // exists (or cannot be verified), keep durable CartIsolationState.RecoveryRequired so
++            // Guest/other accounts are locked out until Room recovers.
++            cartIsolationLockStore.setPendingOwnerKey(previousState.cartOwner.storageKey)
+             val parkRes =
+                 cartRepository.parkActiveGuestSessionForAccount(
+                     targetOwner = previousState.cartOwner,
+                     startFreshGuest = true,
+                 )
+-            if (parkRes is CartOperationResult.StorageError) {
+-                LOGGER.log(
+-                    Level.WARNING,
+-                    "Failed to park pending guest session on sign-out",
+-                    parkRes.cause,
+-                )
++            when (parkRes) {
++                is CartOperationResult.Success -> {
++                    cartIsolationLockStore.clearPendingOwnerKey()
++                    _cartIsolationState.value = CartIsolationState.Clear
++                }
++                is CartOperationResult.StorageError -> {
++                    val activeCheck = lookupActiveGuestOwnerSafely()
++                    if (activeCheck is ActiveGuestLookup.Found && activeCheck.guest == null) {
++                        // Already parked (active_slot = NULL); safe to create fresh empty guest.
++                        cartRepository.startNewGuestSession(clearPreviousItems = false)
++                        cartIsolationLockStore.clearPendingOwnerKey()
++                        _cartIsolationState.value = CartIsolationState.Clear
++                    } else {
++                        LOGGER.log(
++                            Level.WARNING,
++                            "Failed to park pending guest session on sign-out; locking cart access",
++                            parkRes.cause,
++                        )
++                        _cartIsolationState.value =
++                            CartIsolationState.RecoveryRequired(
++                                ownerToIsolate = previousState.cartOwner,
++                                cause = parkRes.cause,
++                            )
++                    }
++                }
++                else -> {
++                    cartIsolationLockStore.clearPendingOwnerKey()
++                    _cartIsolationState.value = CartIsolationState.Clear
++                }
+             }
+             return
+         }
+@@ -1080,7 +1362,7 @@ internal constructor(
+         rejectOnPriceConflict: Boolean,
+     ): Pair<CartMergeResult, GuestCartMergeStatus> {
+         val result =
+-            cartRepository.mergeGuestCartToAccount(
++            cartRepository.claimAndMergeGuestCartToAccount(
+                 guestSessionId = activeGuest.sessionId,
+                 targetOwner = targetAccount,
+                 rejectOnPriceConflict = rejectOnPriceConflict,
+@@ -1134,5 +1416,20 @@ internal constructor(
+     private companion object {
+         private const val DEFAULT_CUSTOMER_NAME = "Khách hàng"
+         private val LOGGER = Logger.getLogger(UserSessionManager::class.java.simpleName)
++
++        private fun restorePersistedCartIsolationState(
++            lockStore: CartIsolationLockStore
++        ): CartIsolationState {
++            val persistedKey = lockStore.getPendingOwnerKey() ?: return CartIsolationState.Clear
++            val parsedAccount =
++                runCatching { CartOwner.fromStorageKey(persistedKey) as? CartOwner.Account }
++                    .getOrNull()
++            return if (parsedAccount != null) {
++                CartIsolationState.RecoveryRequired(ownerToIsolate = parsedAccount)
++            } else {
++                lockStore.clearPendingOwnerKey()
++                CartIsolationState.Clear
++            }
++        }
+     }
+ }
+diff --git a/app/src/main/java/com/example/foodapp/domain/usecase/ObserveActiveGuestCartUseCase.kt b/app/src/main/java/com/example/foodapp/domain/usecase/ObserveActiveGuestCartUseCase.kt
+index 3de9f9f..827f19d 100644
+--- a/app/src/main/java/com/example/foodapp/domain/usecase/ObserveActiveGuestCartUseCase.kt
++++ b/app/src/main/java/com/example/foodapp/domain/usecase/ObserveActiveGuestCartUseCase.kt
+@@ -7,6 +7,7 @@ import com.example.foodapp.domain.model.CartTotalResult
+ import com.example.foodapp.domain.model.GuestCartMergeStatus
+ import com.example.foodapp.domain.model.UserSessionState
+ import com.example.foodapp.domain.repository.CartRepository
++import com.example.foodapp.domain.session.CartIsolationState
+ import com.example.foodapp.domain.session.SessionStateProvider
+ import java.util.concurrent.atomic.AtomicInteger
+ import java.util.concurrent.atomic.AtomicLong
+@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.catch
+ import kotlinx.coroutines.flow.channelFlow
+ import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.flow.combine
+ import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.filterNotNull
+ import kotlinx.coroutines.flow.flatMapLatest
+@@ -141,6 +143,8 @@ internal constructor(
+ 
+         data class Account(val owner: CartOwner.Account) : SessionCartScope
+ 
++        data class RecoveryRequired(val cause: Throwable) : SessionCartScope
++
+         data object Unavailable : SessionCartScope
+     }
+ 
+@@ -162,15 +166,22 @@ internal constructor(
+         MutableStateFlow(
+             SessionTrigger(
+                 triggerSeq = 0L,
+-                scope = toCartScope(sessionStateProvider.sessionState.value),
++                scope =
++                    toCartScope(
++                        sessionStateProvider.sessionState.value,
++                        sessionStateProvider.cartIsolationState.value,
++                    ),
+             )
+         )
+ 
+     init {
+         if (sessionStateProvider !== StaticGuestSessionStateProvider) {
+             applicationScope.launch {
+-                sessionStateProvider.sessionState
+-                    .map(::toCartScope)
++                combine(
++                        sessionStateProvider.sessionState,
++                        sessionStateProvider.cartIsolationState,
++                        ::toCartScope,
++                    )
+                     .distinctUntilChanged()
+                     .collect { scope ->
+                         sessionTriggerFlow.update { current ->
+@@ -197,19 +208,44 @@ internal constructor(
+     val cartState: StateFlow<ActiveGuestCartState> = MappedStateFlow(taggedCartState) { it.state }
+ 
+     fun retry() {
++        if (sessionStateProvider.cartIsolationState.value is CartIsolationState.RecoveryRequired) {
++            applicationScope.launch {
++                sessionStateProvider.attemptCartIsolationRecovery()
++                sessionTriggerFlow.update { current ->
++                    current.copy(
++                        triggerSeq = current.triggerSeq + 1L,
++                        scope =
++                            toCartScope(
++                                sessionStateProvider.sessionState.value,
++                                sessionStateProvider.cartIsolationState.value,
++                            ),
++                    )
++                }
++            }
++            return
++        }
+         sessionTriggerFlow.update { current ->
+             current.copy(
+                 triggerSeq = current.triggerSeq + 1L,
+-                scope = toCartScope(sessionStateProvider.sessionState.value),
++                scope =
++                    toCartScope(
++                        sessionStateProvider.sessionState.value,
++                        sessionStateProvider.cartIsolationState.value,
++                    ),
+             )
+         }
+     }
+ 
+     fun isOwnerCurrentlyAllowed(expectedOwner: CartOwner?): Boolean {
+-        val currentScope = toCartScope(sessionStateProvider.sessionState.value)
++        val currentScope =
++            toCartScope(
++                sessionStateProvider.sessionState.value,
++                sessionStateProvider.cartIsolationState.value,
++            )
+         return when (currentScope) {
+             SessionCartScope.Guest -> expectedOwner == null || expectedOwner is CartOwner.Guest
+             is SessionCartScope.Account -> expectedOwner == currentScope.owner
++            is SessionCartScope.RecoveryRequired,
+             SessionCartScope.Unavailable -> false
+         }
+     }
+@@ -217,10 +253,17 @@ internal constructor(
+     suspend fun resolveCurrentLiveCartOwner(
+         guestOwnerReader: CartRepository = cartRepository
+     ): LiveCartOwnerResolution {
+-        return when (val currentScope = toCartScope(sessionStateProvider.sessionState.value)) {
++        return when (
++            val currentScope =
++                toCartScope(
++                    sessionStateProvider.sessionState.value,
++                    sessionStateProvider.cartIsolationState.value,
++                )
++        ) {
+             SessionCartScope.Guest ->
+                 LiveCartOwnerResolution.Guest(guestOwnerReader.getActiveGuestOwner())
+             is SessionCartScope.Account -> LiveCartOwnerResolution.Account(currentScope.owner)
++            is SessionCartScope.RecoveryRequired,
+             SessionCartScope.Unavailable -> LiveCartOwnerResolution.Unavailable
+         }
+     }
+@@ -247,6 +290,10 @@ internal constructor(
+                 if (scope is SessionCartScope.Unavailable) {
+                     return@collectLatest
+                 }
++                if (scope is SessionCartScope.RecoveryRequired) {
++                    send(ActiveGuestCartState.ReadError(cause = scope.cause))
++                    return@collectLatest
++                }
+ 
+                 val ownerAtStart: CartOwner? =
+                     when (scope) {
+@@ -265,6 +312,7 @@ internal constructor(
+                                 return@collectLatest
+                             }
+                         is SessionCartScope.Account -> scope.owner
++                        is SessionCartScope.RecoveryRequired,
+                         SessionCartScope.Unavailable -> return@collectLatest
+                     }
+ 
+@@ -301,6 +349,7 @@ internal constructor(
+                                                 throw OwnerVerificationReadFailedException(e)
+                                             }
+                                         is SessionCartScope.Account -> scope.owner
++                                        is SessionCartScope.RecoveryRequired,
+                                         SessionCartScope.Unavailable -> null
+                                     }
+                                 if (stateOwner != latestOwner) {
+@@ -331,7 +380,13 @@ internal constructor(
+     internal fun createCartStateFlow(trigger: Flow<Long>): Flow<ActiveGuestCartState> =
+         createTaggedCartStateFlow(
+                 trigger.map { seq ->
+-                    SessionTrigger(seq, toCartScope(sessionStateProvider.sessionState.value))
++                    SessionTrigger(
++                        seq,
++                        toCartScope(
++                            sessionStateProvider.sessionState.value,
++                            sessionStateProvider.cartIsolationState.value,
++                        ),
++                    )
+                 }
+             )
+             .map { it.state }
+@@ -342,6 +397,8 @@ internal constructor(
+                 when (scope) {
+                     SessionCartScope.Unavailable ->
+                         flowOf(ActiveGuestCartState.Loading(activeOwner = null))
++                    is SessionCartScope.RecoveryRequired ->
++                        flowOf(ActiveGuestCartState.ReadError(cause = scope.cause))
+                     SessionCartScope.Guest ->
+                         cartRepository
+                             .observeActiveGuestOwner()
+@@ -434,9 +491,21 @@ internal constructor(
+         }
+     }
+ 
+-    private fun toCartScope(session: UserSessionState): SessionCartScope =
++    private fun toCartScope(
++        session: UserSessionState,
++        isolationState: CartIsolationState,
++    ): SessionCartScope =
+         when (session) {
+-            UserSessionState.Guest -> SessionCartScope.Guest
++            UserSessionState.Guest ->
++                if (isolationState is CartIsolationState.RecoveryRequired) {
++                    SessionCartScope.RecoveryRequired(
++                        cause =
++                            isolationState.cause
++                                ?: IllegalStateException("Cart isolation recovery required")
++                    )
++                } else {
++                    SessionCartScope.Guest
++                }
+             is UserSessionState.Customer ->
+                 if (session.mergeStatus is GuestCartMergeStatus.Merging) {
+                     SessionCartScope.Unavailable
+diff --git a/app/src/androidTest/java/com/example/foodapp/data/FirebaseSdkEmulatorIntegrationTest.kt b/app/src/androidTest/java/com/example/foodapp/data/FirebaseSdkEmulatorIntegrationTest.kt
+index 8ef0fc1..e2ff337 100644
+--- a/app/src/androidTest/java/com/example/foodapp/data/FirebaseSdkEmulatorIntegrationTest.kt
++++ b/app/src/androidTest/java/com/example/foodapp/data/FirebaseSdkEmulatorIntegrationTest.kt
+@@ -265,6 +265,10 @@ class FirebaseSdkEmulatorIntegrationTest {
+                         }
+                     withTimeout(15_000L) {
+                         detailVm.menuSyncState.filterIsInstance<MenuSyncState.Verified>().first()
++                        detailVm.storeSettingsState
++                            .filterIsInstance<StoreSettingsUiState.Success>()
++                            .first()
++                        detailVm.isDraftSessionReady.first { it }
+                     }
+                     assertEquals(89_000L, initialDetail.food.priceVnd)
+                     assertTrue(detailVm.canAddCurrentFoodToCart())
+@@ -570,6 +574,12 @@ class FirebaseSdkEmulatorIntegrationTest {
+                                 .filterIsInstance<FoodDetailUiState.Success>()
+                                 .first()
+                         }
++                    withTimeout(15_000L) {
++                        detailVm.storeSettingsState
++                            .filterIsInstance<StoreSettingsUiState.Success>()
++                            .first()
++                        detailVm.isDraftSessionReady.first { it }
++                    }
+                     assertEquals(89_000L, initialDetail.food.priceVnd)
+                     assertTrue(detailVm.canAddCurrentFoodToCart())
+ 
+@@ -729,7 +739,12 @@ class FirebaseSdkEmulatorIntegrationTest {
+                                 .filterIsInstance<MenuSyncState.Verified>()
+                                 .first()
+                         }
+-                    withTimeout(15_000L) { detailVm.isDraftSessionReady.first { it } }
++                    withTimeout(15_000L) {
++                        detailVm.storeSettingsState
++                            .filterIsInstance<StoreSettingsUiState.Success>()
++                            .first()
++                        detailVm.isDraftSessionReady.first { it }
++                    }
+                     assertEquals("food_001", initialDetail.food.id)
+                     detailVm.incrementQuantity() // qty = 2
+                     assertEquals(2, detailVm.quantity.value)
+diff --git a/app/src/androidTest/java/com/example/foodapp/feature/CartScreenAndNavigationComposeTest.kt b/app/src/androidTest/java/com/example/foodapp/feature/CartScreenAndNavigationComposeTest.kt
+index 179a144..6be7814 100644
+--- a/app/src/androidTest/java/com/example/foodapp/feature/CartScreenAndNavigationComposeTest.kt
++++ b/app/src/androidTest/java/com/example/foodapp/feature/CartScreenAndNavigationComposeTest.kt
+@@ -285,41 +285,40 @@ class CartScreenAndNavigationComposeTest {
+         composeTestRule.waitForIdle()
+         assertEquals(Screen.Home.route, navController.currentDestination?.route)
+ 
+-        // Open Detail from Home
++        // Open Detail from Home and wait until draft session + Add button are genuinely ready
+         composeTestRule.onNodeWithText("Pizza phô mai Margherita").performClick()
+         composeTestRule.waitForIdle()
+         assertEquals(Screen.Detail.route, navController.currentDestination?.route)
++        composeTestRule.waitUntil(5_000L) {
++            detailVm.isDraftSessionReady.value && detailVm.canAddCurrentFoodToCart()
++        }
+ 
+         // TC03-04: Add "  Ít cay  ", then "Ít cay", then "Không hành" -> 2 Room lines, badge 3
+         val addBtn = context.getString(R.string.action_add_to_cart)
+-        composeTestRule.onNodeWithTag("detail_note_input").performTextInput("  Ít cay  ")
+-        composeTestRule.onNodeWithText(addBtn).performClick()
+-        composeTestRule.waitUntil(5_000L) {
+-            runBlocking {
+-                val g = cartRepo.getActiveGuestOwner()
+-                g != null && cartRepo.getCartSnapshot(g).sumOf { it.quantity } == 1
++        fun addWithNoteAndAwaitTotal(noteInput: String, clearFirst: Boolean, expectedQty: Int) {
++            val noteField = composeTestRule.onNodeWithTag("detail_note_input")
++            noteField.performScrollTo().assertIsEnabled()
++            if (clearFirst) {
++                noteField.performTextClearance()
++                composeTestRule.waitUntil(5_000L) { detailVm.note.value.isEmpty() }
+             }
+-        }
+-
+-        composeTestRule.onNodeWithTag("detail_note_input").performTextClearance()
+-        composeTestRule.onNodeWithTag("detail_note_input").performTextInput("Ít cay")
+-        composeTestRule.onNodeWithText(addBtn).performClick()
+-        composeTestRule.waitUntil(5_000L) {
+-            runBlocking {
+-                val g = cartRepo.getActiveGuestOwner()
+-                g != null && cartRepo.getCartSnapshot(g).sumOf { it.quantity } == 2
++            noteField.performTextInput(noteInput)
++            composeTestRule.waitUntil(5_000L) { detailVm.note.value == noteInput }
++            composeTestRule.waitForIdle()
++            dismissImeAndWaitHidden()
++            composeTestRule.onNodeWithText(addBtn).assertIsEnabled().performClick()
++            composeTestRule.waitUntil(5_000L) {
++                runBlocking {
++                    val g = cartRepo.getActiveGuestOwner()
++                    g != null && cartRepo.getCartSnapshot(g).sumOf { it.quantity } == expectedQty
++                }
+             }
++            composeTestRule.waitForIdle()
+         }
+ 
+-        composeTestRule.onNodeWithTag("detail_note_input").performTextClearance()
+-        composeTestRule.onNodeWithTag("detail_note_input").performTextInput("Không hành")
+-        composeTestRule.onNodeWithText(addBtn).performClick()
+-        composeTestRule.waitUntil(5_000L) {
+-            runBlocking {
+-                val g = cartRepo.getActiveGuestOwner()
+-                g != null && cartRepo.getCartSnapshot(g).sumOf { it.quantity } == 3
+-            }
+-        }
++        addWithNoteAndAwaitTotal(noteInput = "  Ít cay  ", clearFirst = false, expectedQty = 1)
++        addWithNoteAndAwaitTotal(noteInput = "Ít cay", clearFirst = true, expectedQty = 2)
++        addWithNoteAndAwaitTotal(noteInput = "Không hành", clearFirst = true, expectedQty = 3)
+ 
+         // Badge on Detail top-right cart button shows exact count 3
+         val badge3Cd = context.getString(R.string.cd_cart_with_count, 3)
+@@ -355,6 +354,7 @@ class CartScreenAndNavigationComposeTest {
+         composeTestRule.waitForIdle()
+         composeTestRule.onNodeWithTag("cart_edit_note_input").performTextClearance()
+         composeTestRule.onNodeWithTag("cart_edit_note_input").performTextInput("Ít cay")
++        composeTestRule.waitForIdle()
+         composeTestRule.onNodeWithTag("cart_save_note_button").performClick()
+         composeTestRule.waitUntil(5_000L) {
+             runBlocking { cartRepo.getCartSnapshot(cartRepo.getActiveGuestOwner()!!).size == 1 }
+diff --git a/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt b/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt
+index 32946c1..4eb28ec 100644
+--- a/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt
++++ b/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt
+@@ -41,6 +41,9 @@ import com.example.foodapp.domain.model.SessionEvent
+ import com.example.foodapp.domain.model.UserAddress
+ import com.example.foodapp.domain.model.UserRole
+ import com.example.foodapp.domain.model.UserSessionState
++import com.example.foodapp.domain.repository.CartRepository
++import com.example.foodapp.domain.session.CartIsolationState
++import com.example.foodapp.domain.session.SharedPrefsCartIsolationLockStore
+ import com.example.foodapp.domain.session.UserSessionManager
+ import com.example.foodapp.domain.usecase.CartEstimateSummary
+ import com.example.foodapp.domain.usecase.CartShippingEstimateStatus
+@@ -80,6 +83,7 @@ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
+ import org.junit.Assert.assertNotEquals
+ import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
+ import org.junit.Assert.assertTrue
+ import org.junit.Rule
+ import org.junit.Test
+@@ -815,6 +819,265 @@ class AuthSessionAndCartMergeInstrumentedTest {
+         }
+     }
+ 
++    @Test
++    fun task53_p101_and_p201_realRoomSqlite_storageErrorRecoveryCrashJournalAndMultiPendingQueue():
++        Unit = runBlocking {
++        val appContext =
++            InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
++        val entryPoint =
++            EntryPointAccessors.fromApplication(
++                appContext,
++                CartFoundationDebugEntryPoint::class.java,
++            )
++        val authRepo = entryPoint.authRepository()
++        val userRepo = entryPoint.userRepository()
++        val globalSessionManager = entryPoint.userSessionManager()
++        val suffix = UUID.randomUUID().toString().take(8)
++        val dbName = "task53_recovery_$suffix.db"
++        val emailA = "t53_a_$suffix@lovefood.test"
++        val emailB = "t53_b_$suffix@lovefood.test"
++        var uidA: String? = null
++        var uidB: String? = null
++
++        val lockPrefsName = "task53_lock_$suffix"
++        val lockStore = SharedPrefsCartIsolationLockStore(appContext, lockPrefsName)
++        var db1: AppDatabase? = null
++        var scope1: CoroutineScope? = null
++        var db2: AppDatabase? = null
++        var scope2: CoroutineScope? = null
++
++        try {
++            globalSessionManager.signOut()
++            lockStore.clearPendingOwnerKey()
++            appContext.deleteDatabase(dbName)
++
++            db1 =
++                Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
++                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
++                    .build()
++            val realRepo1 = CartRepositoryImpl(db1, db1.cartDao())
++            var simulateStorageFailure = false
++            val faultRepo =
++                object : CartRepository by realRepo1 {
++                    override suspend fun parkActiveGuestSessionForAccount(
++                        targetOwner: CartOwner.Account,
++                        startFreshGuest: Boolean,
++                    ): CartOperationResult<CartOwner.Guest?> {
++                        if (simulateStorageFailure) {
++                            return CartOperationResult.StorageError(
++                                IllegalStateException("simulated room fault")
++                            )
++                        }
++                        return realRepo1.parkActiveGuestSessionForAccount(
++                            targetOwner,
++                            startFreshGuest,
++                        )
++                    }
++
++                    override suspend fun claimAndMergeGuestCartToAccount(
++                        guestSessionId: String,
++                        targetOwner: CartOwner.Account,
++                        rejectOnPriceConflict: Boolean,
++                    ): CartMergeResult {
++                        if (simulateStorageFailure) {
++                            return CartMergeResult.StorageError(
++                                IllegalStateException("simulated room fault")
++                            )
++                        }
++                        return realRepo1.claimAndMergeGuestCartToAccount(
++                            guestSessionId,
++                            targetOwner,
++                            rejectOnPriceConflict,
++                        )
++                    }
++                }
++            scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++            val manager1 = UserSessionManager(authRepo, userRepo, faultRepo, scope1, lockStore)
++            withTimeout(10_000L) {
++                manager1.sessionState.first { it !is UserSessionState.Initializing }
++            }
++
++            // Register A & B
++            assertEquals(
++                AuthResult.Success(UserRole.CUSTOMER),
++                manager1.register("Khách A T53", emailA, "", "Pass53A1"),
++            )
++            uidA = (manager1.sessionState.value as UserSessionState.Customer).user.uid
++            val ownerA = CartOwner.Account(uidA)
++            assertTrue(
++                realRepo1.addItem(
++                    ownerA,
++                    sampleFood(id = "food_001", priceVnd = 89_000L),
++                    1,
++                    "PRIVATE_A",
++                ) is CartOperationResult.Success<*>
++            )
++            assertTrue(
++                realRepo1.addItem(
++                    ownerA,
++                    sampleFood(id = "food_003", priceVnd = 40_000L),
++                    95,
++                    "LIMIT_99",
++                ) is CartOperationResult.Success<*>
++            )
++            manager1.signOut()
++
++            assertEquals(
++                AuthResult.Success(UserRole.CUSTOMER),
++                manager1.register("Khách B T53", emailB, "", "Pass53B1"),
++            )
++            uidB = (manager1.sessionState.value as UserSessionState.Customer).user.uid
++            val ownerB = CartOwner.Account(uidB)
++            manager1.signOut()
++
++            // === Part 1 (P1-01): Prolonged full StorageError on signIn(A) + signOut + DB reopen
++            // ===
++            val gFault =
++                (realRepo1.getOrCreateActiveGuestOwner() as CartOperationResult.Success).value
++            assertTrue(
++                realRepo1.addItem(
++                    gFault,
++                    sampleFood(id = "food_001", priceVnd = 95_000L),
++                    2,
++                    "PRIVATE_A",
++                ) is CartOperationResult.Success<*>
++            )
++
++            simulateStorageFailure = true
++            assertEquals(AuthResult.Success(UserRole.CUSTOMER), manager1.signIn(emailA, "Pass53A1"))
++            assertTrue(
++                (manager1.sessionState.value as UserSessionState.Customer).mergeStatus
++                    is GuestCartMergeStatus.Failed
++            )
++            manager1.signOut()
++            assertEquals(UserSessionState.Guest, manager1.sessionState.value)
++            assertTrue(manager1.cartIsolationState.value is CartIsolationState.RecoveryRequired)
++            assertEquals(ownerA.storageKey, lockStore.getPendingOwnerKey())
++
++            // Reopen DB & recreate manager with SharedPrefs lockStore (real process restart
++            // simulation)
++            scope1.cancel()
++            db1.close()
++            db1 = null
++            scope1 = null
++
++            db2 =
++                Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
++                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
++                    .build()
++            val realRepo2 = CartRepositoryImpl(db2, db2.cartDao())
++            scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++            val manager2 = UserSessionManager(authRepo, userRepo, realRepo2, scope2, lockStore)
++            withTimeout(10_000L) { manager2.sessionState.first { it == UserSessionState.Guest } }
++            // Startup auto-recovered lockStore -> gFault durably parked for A, lock cleared, Guest
++            // empty!
++            assertEquals(CartIsolationState.Clear, manager2.cartIsolationState.value)
++            assertNull(lockStore.getPendingOwnerKey())
++            val cleanGuestAfterRecovery = realRepo2.getActiveGuestOwner()
++            assertNotNull(cleanGuestAfterRecovery)
++            assertNotEquals(gFault.sessionId, cleanGuestAfterRecovery!!.sessionId)
++            assertTrue(realRepo2.getCartSnapshot(cleanGuestAfterRecovery).isEmpty())
++
++            // B signs in -> empty cart, cannot see/discard gFault
++            assertEquals(AuthResult.Success(UserRole.CUSTOMER), manager2.signIn(emailB, "Pass53B1"))
++            assertEquals(
++                GuestCartMergeStatus.None,
++                (manager2.sessionState.value as UserSessionState.Customer).mergeStatus,
++            )
++            assertTrue(realRepo2.getCartSnapshot(ownerB).isEmpty())
++            manager2.discardPendingGuestCart()
++            assertEquals(
++                listOf(gFault),
++                (realRepo2.getPendingGuestOwnersForAccount(ownerA) as CartOperationResult.Success)
++                    .value,
++            )
++            manager2.signOut()
++
++            // === Part 2 (P2-01): Multi-pending queue on real Room SQLite ===
++            // gFault (G1) is already parked with PRICE_CONFLICT; now create G2 (SECOND_GUEST) & G3
++            // (overflow 99)
++            val g2 = (realRepo2.getOrCreateActiveGuestOwner() as CartOperationResult.Success).value
++            assertTrue(
++                realRepo2.addItem(
++                    g2,
++                    sampleFood(id = "food_002", priceVnd = 59_000L),
++                    1,
++                    "SECOND_GUEST",
++                ) is CartOperationResult.Success<*>
++            )
++            assertEquals(AuthResult.Success(UserRole.CUSTOMER), manager2.signIn(emailA, "Pass53A1"))
++            val conflictG1 =
++                (manager2.sessionState.value as UserSessionState.Customer).mergeStatus
++                    as GuestCartMergeStatus.Conflict
++            assertEquals(gFault.sessionId, conflictG1.guestSessionId)
++            manager2.signOut()
++
++            val g3 = (realRepo2.getOrCreateActiveGuestOwner() as CartOperationResult.Success).value
++            assertTrue(
++                realRepo2.addItem(
++                    g3,
++                    sampleFood(id = "food_003", priceVnd = 40_000L),
++                    10,
++                    "LIMIT_99",
++                ) is CartOperationResult.Success<*>
++            )
++            assertEquals(AuthResult.Success(UserRole.CUSTOMER), manager2.signIn(emailA, "Pass53A1"))
++            assertEquals(
++                listOf(gFault, g2, g3),
++                (realRepo2.getPendingGuestOwnersForAccount(ownerA) as CartOperationResult.Success)
++                    .value,
++            )
++
++            // Discard G1 -> G2 merges immediately (SECOND_GUEST in A) and G3 overflow is surfaced
++            // (NEVER None!)
++            manager2.discardPendingGuestCart()
++            val afterDiscardG1 =
++                (manager2.sessionState.value as UserSessionState.Customer).mergeStatus
++                    as GuestCartMergeStatus.Conflict
++            assertEquals(g3.sessionId, afterDiscardG1.guestSessionId)
++            assertEquals(CartMergeConflictReason.QUANTITY_LIMIT_EXCEEDED, afterDiscardG1.reason)
++            assertTrue(realRepo2.getCartSnapshot(ownerA).any { it.note == "SECOND_GUEST" })
++
++            // Sign out & sign back in A -> SECOND_GUEST preserved & G3 still surfaced
++            manager2.signOut()
++            assertEquals(AuthResult.Success(UserRole.CUSTOMER), manager2.signIn(emailA, "Pass53A1"))
++            val afterRelogin =
++                (manager2.sessionState.value as UserSessionState.Customer).mergeStatus
++                    as GuestCartMergeStatus.Conflict
++            assertEquals(g3.sessionId, afterRelogin.guestSessionId)
++
++            // Discard G3 -> queue completely cleared -> None
++            manager2.discardPendingGuestCart()
++            assertEquals(
++                GuestCartMergeStatus.None,
++                (manager2.sessionState.value as UserSessionState.Customer).mergeStatus,
++            )
++            assertTrue(
++                (realRepo2.getPendingGuestOwnersForAccount(ownerA) as CartOperationResult.Success)
++                    .value
++                    .isEmpty()
++            )
++            Unit
++        } finally {
++            runCatching { scope1?.cancel() }
++            runCatching { db1?.close() }
++            runCatching { scope2?.cancel() }
++            runCatching { db2?.close() }
++            runCatching { lockStore.clearPendingOwnerKey() }
++            runCatching { appContext.deleteSharedPreferences(lockPrefsName) }
++            runCatching { globalSessionManager.signOut() }
++            runCatching { appContext.deleteDatabase(dbName) }
++            uidA?.let {
++                runCatching { rtdbAdminDelete("/Users/$it") }
++                runCatching { rtdbAdminDelete("/Roles/$it") }
++            }
++            uidB?.let {
++                runCatching { rtdbAdminDelete("/Users/$it") }
++                runCatching { rtdbAdminDelete("/Roles/$it") }
++            }
++        }
++    }
++
+     @Test
+     fun composeUi_roleVerificationError_rendersCleanlyInLandscapeAndFontScale15x() {
+         var retryRoleClicked = false
+diff --git a/app/src/main/java/com/example/foodapp/domain/session/CartIsolationLockStore.kt b/app/src/main/java/com/example/foodapp/domain/session/CartIsolationLockStore.kt
+new file mode 100644
+index 0000000..6bac685
+--- /dev/null
++++ b/app/src/main/java/com/example/foodapp/domain/session/CartIsolationLockStore.kt
+@@ -0,0 +1,76 @@
++package com.example.foodapp.domain.session
++
++import android.annotation.SuppressLint
++import android.content.Context
++import androidx.core.content.edit
++import com.example.foodapp.domain.model.CartOwner
++import java.util.concurrent.atomic.AtomicReference
++
++/**
++ * Reactive cart-isolation gate exposed by [SessionStateProvider].
++ *
++ * When a Room `StorageError` or process crash prevents proving that an account's unmerged guest
++ * cart has been durably parked (`PENDING_MERGE`) and rotated to a clean empty Guest session,
++ * Firebase Auth sign-out still completes while [RecoveryRequired] locks Guest cart access and
++ * blocks any other account from viewing, merging, or discarding the unisolated cart until Room
++ * recovery succeeds.
++ */
++sealed interface CartIsolationState {
++    data object Clear : CartIsolationState
++
++    data class RecoveryRequired(
++        val ownerToIsolate: CartOwner.Account,
++        val cause: Throwable? = null,
++    ) : CartIsolationState
++}
++
++/**
++ * Durable journal storing an account's `ownerKey` (`user:<uid>`) whenever cart-isolation recovery
++ * must survive a Room `StorageError` or a hard crash between Firebase Auth `signOut()` and the Room
++ * parking transaction.
++ */
++interface CartIsolationLockStore {
++    fun getPendingOwnerKey(): String?
++
++    fun setPendingOwnerKey(ownerKey: String)
++
++    fun clearPendingOwnerKey()
++}
++
++class InMemoryCartIsolationLockStore : CartIsolationLockStore {
++    private val ref = AtomicReference<String?>(null)
++
++    override fun getPendingOwnerKey(): String? = ref.get()
++
++    override fun setPendingOwnerKey(ownerKey: String) {
++        ref.set(ownerKey)
++    }
++
++    override fun clearPendingOwnerKey() {
++        ref.set(null)
++    }
++}
++
++class SharedPrefsCartIsolationLockStore(context: Context, prefsName: String = DEFAULT_PREFS_NAME) :
++    CartIsolationLockStore {
++    private val prefs =
++        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
++
++    override fun getPendingOwnerKey(): String? = prefs.getString(KEY_PENDING_OWNER, null)
++
++    @SuppressLint("ApplySharedPref")
++    override fun setPendingOwnerKey(ownerKey: String) {
++        // Synchronous commit is intentional so crash between Auth signOut() and Room stays durable.
++        prefs.edit(commit = true) { putString(KEY_PENDING_OWNER, ownerKey) }
++    }
++
++    @SuppressLint("ApplySharedPref")
++    override fun clearPendingOwnerKey() {
++        prefs.edit(commit = true) { remove(KEY_PENDING_OWNER) }
++    }
++
++    private companion object {
++        private const val DEFAULT_PREFS_NAME = "foodapp_cart_isolation_lock"
++        private const val KEY_PENDING_OWNER = "pending_owner_key"
++    }
++}
+diff --git a/app/src/test/java/com/example/foodapp/domain/session/Task53PendingCartRecoveryRegressionTest.kt b/app/src/test/java/com/example/foodapp/domain/session/Task53PendingCartRecoveryRegressionTest.kt
+new file mode 100644
+index 0000000..d3563a0
+--- /dev/null
++++ b/app/src/test/java/com/example/foodapp/domain/session/Task53PendingCartRecoveryRegressionTest.kt
+@@ -0,0 +1,570 @@
++package com.example.foodapp.domain.session
++
++import com.example.foodapp.domain.model.AuthResult
++import com.example.foodapp.domain.model.CartMergeConflictReason
++import com.example.foodapp.domain.model.CartMergeResult
++import com.example.foodapp.domain.model.CartOperationResult
++import com.example.foodapp.domain.model.CartOwner
++import com.example.foodapp.domain.model.GuestCartMergeStatus
++import com.example.foodapp.domain.model.UserRole
++import com.example.foodapp.domain.model.UserSessionState
++import com.example.foodapp.domain.usecase.ActiveGuestCartState
++import com.example.foodapp.domain.usecase.CalculateCartTotalUseCase
++import com.example.foodapp.domain.usecase.LiveCartOwnerResolution
++import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
++import com.example.foodapp.testutil.FakeAuthRepository
++import com.example.foodapp.testutil.FakeCartRepository
++import com.example.foodapp.testutil.FakeUserRepository
++import com.example.foodapp.testutil.MainDispatcherRule
++import com.example.foodapp.testutil.TestMenuFixtures
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.test.UnconfinedTestDispatcher
++import kotlinx.coroutines.test.runCurrent
++import kotlinx.coroutines.test.runTest
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotEquals
++import org.junit.Assert.assertTrue
++import org.junit.Rule
++import org.junit.Test
++
++@OptIn(ExperimentalCoroutinesApi::class)
++class Task53PendingCartRecoveryRegressionTest {
++
++    @get:Rule val mainDispatcherRule = MainDispatcherRule(UnconfinedTestDispatcher())
++
++    private class StrictMergeFakeCartRepository : FakeCartRepository() {
++        private val receipts = LinkedHashMap<String, CartOwner.Account>()
++        var failAllWrites: Boolean = false
++
++        override suspend fun parkActiveGuestSessionForAccount(
++            targetOwner: CartOwner.Account,
++            startFreshGuest: Boolean,
++        ): CartOperationResult<CartOwner.Guest?> {
++            if (failAllWrites) {
++                return CartOperationResult.StorageError(IllegalStateException("simulated db fault"))
++            }
++            return super.parkActiveGuestSessionForAccount(targetOwner, startFreshGuest)
++        }
++
++        override suspend fun startNewGuestSession(
++            clearPreviousItems: Boolean
++        ): CartOperationResult<CartOwner.Guest> {
++            if (failAllWrites) {
++                return CartOperationResult.StorageError(IllegalStateException("simulated db fault"))
++            }
++            return super.startNewGuestSession(clearPreviousItems)
++        }
++
++        override suspend fun claimAndMergeGuestCartToAccount(
++            guestSessionId: String,
++            targetOwner: CartOwner.Account,
++            rejectOnPriceConflict: Boolean,
++        ): CartMergeResult {
++            if (failAllWrites) {
++                return CartMergeResult.StorageError(IllegalStateException("simulated db fault"))
++            }
++            val res = mergeGuestCartToAccount(guestSessionId, targetOwner, rejectOnPriceConflict)
++            if (
++                res is CartMergeResult.PriceChangedConflict ||
++                    res is CartMergeResult.QuantityLimitExceeded ||
++                    res is CartMergeResult.InvalidInput
++            ) {
++                if (getActiveGuestOwner()?.sessionId == guestSessionId) {
++                    parkActiveGuestSessionForAccount(targetOwner, startFreshGuest = false)
++                }
++            }
++            return res
++        }
++
++        override suspend fun mergeGuestCartToAccount(
++            guestSessionId: String,
++            targetOwner: CartOwner.Account,
++            rejectOnPriceConflict: Boolean,
++        ): CartMergeResult {
++            if (failAllWrites) {
++                return CartMergeResult.StorageError(IllegalStateException("simulated db fault"))
++            }
++            receipts[guestSessionId]?.let { owner ->
++                return if (owner == targetOwner) {
++                    CartMergeResult.AlreadyMerged(guestSessionId, targetOwner, 0, 0)
++                } else {
++                    CartMergeResult.SessionConflict(guestSessionId, owner)
++                }
++            }
++            val pendingForOwner =
++                (getPendingGuestOwnersForAccount(targetOwner) as CartOperationResult.Success).value
++            val active = getActiveGuestOwner()
++            if (
++                active?.sessionId != guestSessionId &&
++                    pendingForOwner.none { it.sessionId == guestSessionId }
++            ) {
++                return CartMergeResult.SessionConflict(guestSessionId, CartOwner.Account("other"))
++            }
++            val guest = CartOwner.Guest(guestSessionId)
++            val guestItems = getCartSnapshot(guest)
++            val accountItems = getCartSnapshot(targetOwner)
++            for (line in guestItems) {
++                val existing =
++                    accountItems.firstOrNull { it.foodId == line.foodId && it.note == line.note }
++                if (existing != null) {
++                    if (rejectOnPriceConflict && existing.unitPriceVnd != line.unitPriceVnd) {
++                        return CartMergeResult.PriceChangedConflict(
++                            foodId = line.foodId,
++                            normalizedNote = line.note,
++                            existingAccountUnitPriceVnd = existing.unitPriceVnd,
++                            guestUnitPriceVnd = line.unitPriceVnd,
++                        )
++                    }
++                    if (existing.quantity + line.quantity > 99) {
++                        return CartMergeResult.QuantityLimitExceeded(
++                            foodId = line.foodId,
++                            normalizedNote = line.note,
++                            existingAccountQuantity = existing.quantity,
++                            guestQuantity = line.quantity,
++                        )
++                    }
++                }
++            }
++            var totalQty = 0
++            for (line in guestItems) {
++                addItem(
++                    owner = targetOwner,
++                    food = TestMenuFixtures.food(id = line.foodId, priceVnd = line.unitPriceVnd),
++                    quantity = line.quantity,
++                    note = line.note,
++                    rejectIfExistingPriceDiffers = false,
++                )
++                totalQty += line.quantity
++            }
++            markMergedForOwner(guestSessionId)
++            receipts[guestSessionId] = targetOwner
++            return CartMergeResult.Merged(guestSessionId, targetOwner, guestItems.size, totalQty)
++        }
++    }
++
++    @Test
++    fun p101_prolongedStorageErrorOnSignInAndSignOut_locksCartBlocksGuestAndB_andRecoversOnceForA() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("uid_a", "a@test.vn", "Pass1234")
++                    seedAccount("uid_b", "b@test.vn", "Pass1234")
++                }
++            val users = FakeUserRepository()
++            val carts = StrictMergeFakeCartRepository()
++            val lockStore = InMemoryCartIsolationLockStore()
++            val scope = CoroutineScope(mainDispatcherRule.testDispatcher + SupervisorJob())
++            val manager =
++                UserSessionManager(
++                    authRepository = auth,
++                    userRepository = users,
++                    cartRepository = carts,
++                    applicationScope = scope,
++                    clockMillis = System::currentTimeMillis,
++                    cartIsolationLockStore = lockStore,
++                )
++            val cartUseCase =
++                ObserveActiveGuestCartUseCase(
++                    cartRepository = carts,
++                    calculateCartTotalUseCase = CalculateCartTotalUseCase(),
++                    applicationScope = scope,
++                    stopTimeoutMillis = 0L,
++                    sessionStateProvider = manager,
++                )
++
++            try {
++                runCurrent()
++                val g1 = (carts.startNewGuestSession() as CartOperationResult.Success).value
++                assertTrue(
++                    carts.addItem(
++                        g1,
++                        TestMenuFixtures.food(id = "food_001", priceVnd = 95_000L),
++                        2,
++                        "PRIVATE_A",
++                    ) is CartOperationResult.Success
++                )
++
++                // Prolonged full-DB write failure during BOTH signIn(A) and signOut()
++                carts.failAllWrites = true
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    manager.signIn("a@test.vn", "Pass1234"),
++                )
++                runCurrent()
++                assertTrue(
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus
++                        is GuestCartMergeStatus.Failed
++                )
++
++                // Auth sign-out completes cleanly, while cart access is LOCKED durably
++                manager.signOut()
++                runCurrent()
++                assertEquals(UserSessionState.Guest, manager.sessionState.value)
++                assertEquals(null, auth.currentUser())
++                val lock = manager.cartIsolationState.value as CartIsolationState.RecoveryRequired
++                assertEquals(CartOwner.Account("uid_a"), lock.ownerToIsolate)
++                assertEquals("user:uid_a", lockStore.getPendingOwnerKey())
++
++                // Guest cart observer MUST refuse access (ReadError, badge=0, owner blocked)
++                val lockedCartState =
++                    cartUseCase.observeCartStateVerifiedOnStart().first {
++                        it is ActiveGuestCartState.ReadError
++                    }
++                assertEquals(0, lockedCartState.badgeQuantity)
++                assertFalse(cartUseCase.isOwnerCurrentlyAllowed(g1))
++                assertEquals(
++                    LiveCartOwnerResolution.Unavailable,
++                    cartUseCase.resolveCurrentLiveCartOwner(),
++                )
++
++                // B signs in while DB is STILL failing -> B MUST NOT receive A's active guest cart
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    manager.signIn("b@test.vn", "Pass1234"),
++                )
++                runCurrent()
++                assertEquals(
++                    GuestCartMergeStatus.None,
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus,
++                )
++                assertTrue(carts.getCartSnapshot(CartOwner.Account("uid_b")).isEmpty())
++                manager.signOut()
++                runCurrent()
++
++                // DB recovers -> user triggers retry/recovery -> G1 parked for A + fresh empty
++                // Guest
++                carts.failAllWrites = false
++                assertTrue(manager.attemptCartIsolationRecovery())
++                runCurrent()
++                assertEquals(CartIsolationState.Clear, manager.cartIsolationState.value)
++                assertEquals(null, lockStore.getPendingOwnerKey())
++                val freshGuest = carts.getActiveGuestOwner()!!
++                assertNotEquals(g1.sessionId, freshGuest.sessionId)
++                assertTrue(carts.getCartSnapshot(freshGuest).isEmpty())
++
++                // B signs in after recovery -> still zero items, cannot discard A's parked cart
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    manager.signIn("b@test.vn", "Pass1234"),
++                )
++                runCurrent()
++                assertTrue(carts.getCartSnapshot(CartOwner.Account("uid_b")).isEmpty())
++                manager.discardPendingGuestCart()
++                assertEquals(
++                    listOf(g1),
++                    (carts.getPendingGuestOwnersForAccount(CartOwner.Account("uid_a"))
++                            as CartOperationResult.Success)
++                        .value,
++                )
++                manager.signOut()
++                runCurrent()
++
++                // A signs back in -> merges G1 ONCE with exact items
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    manager.signIn("a@test.vn", "Pass1234"),
++                )
++                runCurrent()
++                val aItems = carts.getCartSnapshot(CartOwner.Account("uid_a"))
++                assertEquals(1, aItems.size)
++                assertEquals("PRIVATE_A", aItems.single().note)
++                assertEquals(2, aItems.single().quantity)
++            } finally {
++                scope.cancel()
++            }
++        }
++
++    @Test
++    fun p101_crashBetweenAuthSignOutAndRoom_recoversOnRestartAndBlocksGuestAndB() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("uid_a", "a@test.vn", "Pass1234")
++                    seedAccount("uid_b", "b@test.vn", "Pass1234")
++                }
++            val users = FakeUserRepository()
++            val carts = StrictMergeFakeCartRepository()
++            val persistentLockStore = InMemoryCartIsolationLockStore()
++
++            // Simulate state right after crash between auth.signOut() and Room park transaction:
++            // Auth is Unauthenticated, G1 is still ACTIVE in SQLite, lockStore holds user:uid_a.
++            val g1 = (carts.startNewGuestSession() as CartOperationResult.Success).value
++            assertTrue(
++                carts.addItem(
++                    g1,
++                    TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L),
++                    2,
++                    "CRASH_PRIVATE_A",
++                ) is CartOperationResult.Success
++            )
++            persistentLockStore.setPendingOwnerKey("user:uid_a")
++
++            // Restart process while Room is STILL failing -> stays locked on startup
++            carts.failAllWrites = true
++            val scope1 = CoroutineScope(mainDispatcherRule.testDispatcher + SupervisorJob())
++            val restartedWhileFailing =
++                UserSessionManager(
++                    authRepository = auth,
++                    userRepository = users,
++                    cartRepository = carts,
++                    applicationScope = scope1,
++                    clockMillis = System::currentTimeMillis,
++                    cartIsolationLockStore = persistentLockStore,
++                )
++            try {
++                runCurrent()
++                assertEquals(UserSessionState.Guest, restartedWhileFailing.sessionState.value)
++                assertTrue(
++                    restartedWhileFailing.cartIsolationState.value
++                        is CartIsolationState.RecoveryRequired
++                )
++
++                // DB recovers and app comes to foreground -> auto-recovers into clean Guest!
++                carts.failAllWrites = false
++                restartedWhileFailing.onAppForegrounded()
++                runCurrent()
++                assertEquals(
++                    CartIsolationState.Clear,
++                    restartedWhileFailing.cartIsolationState.value,
++                )
++                assertEquals(null, persistentLockStore.getPendingOwnerKey())
++                val cleanGuest = carts.getActiveGuestOwner()!!
++                assertNotEquals(g1.sessionId, cleanGuest.sessionId)
++                assertTrue(carts.getCartSnapshot(cleanGuest).isEmpty())
++
++                // B signs in -> empty cart
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    restartedWhileFailing.signIn("b@test.vn", "Pass1234"),
++                )
++                runCurrent()
++                assertTrue(carts.getCartSnapshot(CartOwner.Account("uid_b")).isEmpty())
++                restartedWhileFailing.signOut()
++                runCurrent()
++
++                // A signs in -> recovers CRASH_PRIVATE_A x 2 cleanly
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    restartedWhileFailing.signIn("a@test.vn", "Pass1234"),
++                )
++                runCurrent()
++                val aItems = carts.getCartSnapshot(CartOwner.Account("uid_a"))
++                assertEquals(listOf("CRASH_PRIVATE_A" to 2), aItems.map { it.note to it.quantity })
++            } finally {
++                scope1.cancel()
++            }
++        }
++
++    @Test
++    fun p201_multiplePendingCarts_discardOldConflictMergesSecondAndSurfacesThirdConflict() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth = FakeAuthRepository().apply { seedAccount("uid_a", "a@test.vn", "Pass1234") }
++            val users = FakeUserRepository()
++            val carts = StrictMergeFakeCartRepository()
++            val scope = CoroutineScope(mainDispatcherRule.testDispatcher + SupervisorJob())
++            val manager = UserSessionManager(auth, users, carts, scope)
++
++            try {
++                runCurrent()
++                val ownerA = CartOwner.Account("uid_a")
++                assertTrue(
++                    carts.addItem(
++                        ownerA,
++                        TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L),
++                        1,
++                        "PRIVATE_A",
++                    ) is CartOperationResult.Success
++                )
++                assertTrue(
++                    carts.addItem(
++                        ownerA,
++                        TestMenuFixtures.food(id = "food_003", priceVnd = 40_000L),
++                        95,
++                        "LIMIT_99",
++                    ) is CartOperationResult.Success
++                )
++
++                // G1: price conflict on food_001
++                val g1 = (carts.startNewGuestSession() as CartOperationResult.Success).value
++                assertTrue(
++                    carts.addItem(
++                        g1,
++                        TestMenuFixtures.food(id = "food_001", priceVnd = 95_000L),
++                        2,
++                        "PRIVATE_A",
++                    ) is CartOperationResult.Success
++                )
++                manager.signIn("a@test.vn", "Pass1234")
++                runCurrent()
++                val c1 =
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus
++                        as GuestCartMergeStatus.Conflict
++                assertEquals(g1.sessionId, c1.guestSessionId)
++                assertEquals(CartMergeConflictReason.PRICE_CONFLICT, c1.reason)
++                manager.signOut()
++                runCurrent()
++
++                // G2: clean mergeable item SECOND_GUEST
++                val g2 = carts.getActiveGuestOwner()!!
++                assertTrue(
++                    carts.addItem(
++                        g2,
++                        TestMenuFixtures.food(id = "food_002", priceVnd = 59_000L),
++                        1,
++                        "SECOND_GUEST",
++                    ) is CartOperationResult.Success
++                )
++                manager.signIn("a@test.vn", "Pass1234")
++                runCurrent()
++                // Still surfaces G1 first while durably parking G2!
++                val c1Again =
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus
++                        as GuestCartMergeStatus.Conflict
++                assertEquals(g1.sessionId, c1Again.guestSessionId)
++                manager.signOut()
++                runCurrent()
++
++                // G3: quantity overflow (95 + 10 > 99)
++                val g3 = carts.getActiveGuestOwner()!!
++                assertTrue(
++                    carts.addItem(
++                        g3,
++                        TestMenuFixtures.food(id = "food_003", priceVnd = 40_000L),
++                        10,
++                        "LIMIT_99",
++                    ) is CartOperationResult.Success
++                )
++                manager.signIn("a@test.vn", "Pass1234")
++                runCurrent()
++                val pendingAll =
++                    (carts.getPendingGuestOwnersForAccount(ownerA) as CartOperationResult.Success)
++                        .value
++                assertEquals(listOf(g1, g2, g3), pendingAll)
++
++                // Discard ONLY G1 -> MUST immediately merge G2 AND surface G3's quantity overflow
++                // (NEVER set mergeStatus = None while G3 remains!)
++                manager.discardPendingGuestCart()
++                runCurrent()
++                val statusAfterDiscardG1 =
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus
++                        as GuestCartMergeStatus.Conflict
++                assertEquals(g3.sessionId, statusAfterDiscardG1.guestSessionId)
++                assertEquals(
++                    CartMergeConflictReason.QUANTITY_LIMIT_EXCEEDED,
++                    statusAfterDiscardG1.reason,
++                )
++                val notesAfterDiscardG1 = carts.getCartSnapshot(ownerA).map { it.note }
++                assertTrue("SECOND_GUEST" in notesAfterDiscardG1)
++
++                // Logout & re-login A -> G3 STILL pending and surfaced, SECOND_GUEST preserved
++                manager.signOut()
++                runCurrent()
++                manager.signIn("a@test.vn", "Pass1234")
++                runCurrent()
++                val statusAfterRelogin =
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus
++                        as GuestCartMergeStatus.Conflict
++                assertEquals(g3.sessionId, statusAfterRelogin.guestSessionId)
++
++                // Discard G3 -> queue now empty -> status becomes None
++                manager.discardPendingGuestCart()
++                runCurrent()
++                assertEquals(
++                    GuestCartMergeStatus.None,
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus,
++                )
++                assertTrue(
++                    (carts.getPendingGuestOwnersForAccount(ownerA) as CartOperationResult.Success)
++                        .value
++                        .isEmpty()
++                )
++            } finally {
++                scope.cancel()
++            }
++        }
++
++    @Test
++    fun p201_retryAcceptPriceChanges_onlyAcceptsReviewedSessionAndPromptsNextPriceConflict() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth = FakeAuthRepository().apply { seedAccount("uid_a", "a@test.vn", "Pass1234") }
++            val users = FakeUserRepository()
++            val carts = StrictMergeFakeCartRepository()
++            val scope = CoroutineScope(mainDispatcherRule.testDispatcher + SupervisorJob())
++            val manager = UserSessionManager(auth, users, carts, scope)
++
++            try {
++                runCurrent()
++                val ownerA = CartOwner.Account("uid_a")
++                assertTrue(
++                    carts.addItem(
++                        ownerA,
++                        TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L),
++                        1,
++                        "N1",
++                    ) is CartOperationResult.Success
++                )
++                assertTrue(
++                    carts.addItem(
++                        ownerA,
++                        TestMenuFixtures.food(id = "food_002", priceVnd = 50_000L),
++                        1,
++                        "N2",
++                    ) is CartOperationResult.Success
++                )
++
++                val g1 = (carts.startNewGuestSession() as CartOperationResult.Success).value
++                carts.addItem(
++                    g1,
++                    TestMenuFixtures.food(id = "food_001", priceVnd = 95_000L),
++                    1,
++                    "N1",
++                )
++                manager.signIn("a@test.vn", "Pass1234")
++                runCurrent()
++                manager.signOut()
++                runCurrent()
++
++                val g2 = carts.getActiveGuestOwner()!!
++                carts.addItem(
++                    g2,
++                    TestMenuFixtures.food(id = "food_002", priceVnd = 75_000L),
++                    1,
++                    "N2",
++                )
++                manager.signIn("a@test.vn", "Pass1234")
++                runCurrent()
++                val firstConflict =
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus
++                        as GuestCartMergeStatus.Conflict
++                assertEquals(g1.sessionId, firstConflict.guestSessionId)
++
++                // Accept price change for G1 -> G1 merges, G2 MUST still prompt for its own price
++                // change!
++                manager.retryGuestCartMerge(acceptPriceChanges = true)
++                runCurrent()
++                val secondConflict =
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus
++                        as GuestCartMergeStatus.Conflict
++                assertEquals(g2.sessionId, secondConflict.guestSessionId)
++                assertEquals(CartMergeConflictReason.PRICE_CONFLICT, secondConflict.reason)
++
++                // Accept G2 -> both merged cleanly
++                manager.retryGuestCartMerge(acceptPriceChanges = true)
++                runCurrent()
++                assertTrue(
++                    (manager.sessionState.value as UserSessionState.Customer).mergeStatus
++                        is GuestCartMergeStatus.Merged
++                )
++                val items = carts.getCartSnapshot(ownerA)
++                assertEquals(2, items.first { it.foodId == "food_001" }.quantity)
++                assertEquals(2, items.first { it.foodId == "food_002" }.quantity)
++            } finally {
++                scope.cancel()
++            }
++        }
++}

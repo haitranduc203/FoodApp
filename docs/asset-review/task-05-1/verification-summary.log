@@ -1,0 +1,55 @@
+=== UILoveFoodApp Task 5.1 Verification Summary Log (Sanitized) ===
+Baseline Git HEAD : 20c1e18 (Task 5 + Task 5.1 uncommitted in working tree)
+JDK               : OpenJDK 25.0.3
+Android CLI       : 1.1.17205650
+Node.js / npm     : v24.22.2 / 11.19.1
+Firebase CLI      : 15.39.0
+ktfmt / Prettier  : 0.54 (--kotlinlang-style) / 3.5.3
+
+--- 1. Static, Format & Patch Verification ---
+ktfmt --dry-run --set-exit-if-changed (54 .kt files)          : EXIT=0 (PASS)
+prettier --check (4 .mjs/.json files)                         : EXIT=0 (PASS)
+git diff --check                                              : EXIT=0 (PASS)
+git apply --reverse --check task-05-1-only.patch              : EXIT=0 (PASS)
+git apply --reverse --check task-05-plus-05-1-tracked.patch   : EXIT=0 (PASS)
+codegraph sync                                                : EXIT=0 (Already up to date)
+codegraph cycles                                              : EXIT=0 (No circular imports found)
+
+--- 2. Codex Original Probes (Unmodified) ---
+CodexSession5 (BEFORE Task 5.1) : EXIT=1 (1/6 PASS, 5 FAIL -> P2-01..P2-05 reproduced)
+CodexSession5 (AFTER  Task 5.1) : EXIT=0 (6/6 PASS, 0 failures, 0 errors)
+CodexGuest41                    : EXIT=0 (3/3 PASS)
+CodexGuest412                   : EXIT=0 (4/4 PASS)
+Codex rules.mjs (AFTER Task 5.1): PUT Addresses=401, PATCH Addresses=401/401 (blocked multi-default writes at Rules layer)
+Equivalent P2-06 defaultAddressId proof (Auth 9099 + RTDB 9000): EXIT=0 (stale PATCH=401/401, final defaultAddressId=C, count=1)
+
+--- 3. Firebase & Node Suites (Real RTDB + Auth Emulators) ---
+node scripts/firebase/validate-seed.mjs --self-test           : EXIT=0 (23/23 PASS)
+node scripts/firebase/verify-emulator-acceptance.mjs          : EXIT=0 (18/18 PASS)
+node --test scripts/firebase/tests/*.test.mjs (x2 runs)       : EXIT=0 (58/58 PASS x2, includes RULE-29..34 P2-06)
+node scripts/firebase/verify-review-findings.mjs              : EXIT=0 (8/8 PASS)
+
+--- 4. Final Gradle Build, JVM Tests, Lint & Release Audit ---
+.\gradlew.bat --max-workers=2 :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest --rerun :app:lintDebug :app:assembleDebugAndroidTest --continue
+  EXIT                 : 0 (BUILD SUCCESSFUL)
+  JVM Unit Tests       : 22 suites, 142/142 PASS (+7 Task 5.1 tests; 0 fail, 0 err, 0 skip)
+  Lint Debug           : 0 errors, 41 warnings (zero new warnings vs Task 5 baseline)
+  Release BuildConfig  : buildConfigForbiddenHits=0
+  Release Manifest     : manifestForbiddenHits=0
+  android analyze APK  : EXIT=0 (app-release-unsigned.apk, AGP 9.4.1, 9.14 MB uncompressed dex)
+
+--- 5. Full Instrumented Tests & Live E2E (Clean + Dirty Device) ---
+Pixel_7a (AVD, API 35):
+  Clean :app:connectedDebugAndroidTest : EXIT=0 (59/59 PASS, 0 fail/err/skip)
+  Live E2E (2-client same-UID address sync + live ADMIN->CUSTOMER revocation) : 3/3 screenshots verified, LIVE_ADDRESS_DEFAULT_BADGE_COUNT=1
+  Dirty-device RoomCartInstrumentedTest#hiltProvision... + FirebaseSdkEmulatorIntegrationTest (no pm clear) : EXIT=0 (PASS)
+Pixel_8_Pro (AVD, API 36):
+  Clean :app:connectedDebugAndroidTest : EXIT=0 (59/59 PASS, 0 fail/err/skip)
+  Live E2E (2-client same-UID address sync + live ADMIN->CUSTOMER revocation) : 3/3 screenshots verified, LIVE_ADDRESS_DEFAULT_BADGE_COUNT=1
+  Dirty-device RoomCartInstrumentedTest#hiltProvision... + FirebaseSdkEmulatorIntegrationTest (no pm clear) : EXIT=0 (PASS)
+
+--- 6. Resource Cleanup ---
+E2E Temp Accounts Cleaned        : YES
+Official Seed Restored           : YES (9 categories, 64 foods, 12 StoreSettings fields)
+Ports Left (9000,9099,4400,4000) : 0
+QEMU Processes Left              : 0

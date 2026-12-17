@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.feature.profile.ProfileViewModelTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-17T04:10:20.397Z" hostname="redacted" time="0.014">
+  <properties/>
+  <testcase name="profileUpdate_syncPendingRetry_andAccountSwitchNeverLeaksDirtyForm" classname="com.example.foodapp.feature.profile.ProfileViewModelTest" time="0.014"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

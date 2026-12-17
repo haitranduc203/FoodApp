@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.feature.address.AddressViewModelTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-17T04:10:17.900Z" hostname="redacted" time="0.025">
+  <properties/>
+  <testcase name="addressCrud_defaultPromotion_andSessionSwitchClearsOpenDialog" classname="com.example.foodapp.feature.address.AddressViewModelTest" time="0.025"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

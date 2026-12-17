@@ -1,0 +1,19 @@
+GET Category 200
+PUT Roles 401
+GET Roles 401
+PUT Users 200
+GET Users 401
+PATCH Users 401
+PATCH Users 401
+PUT Addresses 200
+GET Addresses 401
+DELETE Addresses 401
+PATCH Addresses 401
+PATCH Addresses 401
+PUT Addresses 200
+PUT Addresses 200
+GET Addresses 200
+defaultAddressId = C | true isDefault flags = ["C"] | count = 1
+P2-06_SERVER_RULES_AND_INVARIANT_PASS
+DELETE Users 200
+DELETE Addresses 200
