@@ -234,14 +234,31 @@ internal constructor(
     override suspend fun discardPendingGuestSessionForAccount(
         guestSessionId: String,
         targetOwner: CartOwner.Account,
+    ): CartOperationResult<Unit> =
+        discardPendingGuestSessionForAccount(
+            guestSessionId = guestSessionId,
+            targetOwner = targetOwner,
+            isWriteStillValid = { true },
+        )
+
+    override suspend fun discardPendingGuestSessionForAccount(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+        isWriteStillValid: () -> Boolean,
     ): CartOperationResult<Unit> {
         if (!CartRules.isValidGuestSessionId(guestSessionId)) {
             return CartOperationResult.InvalidInput(
                 "guestSessionId must be non-blank, trimmed, and free of control characters"
             )
         }
+        if (!isWriteStillValid()) {
+            return CartOperationResult.WriteAborted
+        }
         return try {
             transactionRunner.run {
+                if (!isWriteStillValid()) {
+                    throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
+                }
                 val session =
                     cartDao.findGuestSession(guestSessionId)
                         ?: return@run CartOperationResult.SessionInactive(
@@ -262,6 +279,9 @@ internal constructor(
                         reason = reason,
                     )
                 }
+                if (!isWriteStillValid()) {
+                    throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
+                }
                 val guestKey = CartOwner.Guest(guestSessionId).storageKey
                 cartDao.deleteAllByOwner(guestKey)
                 val updated =
@@ -275,8 +295,13 @@ internal constructor(
                         "Expected 1 pending guest session ended for sessionId=$guestSessionId, got $updated"
                     )
                 }
+                if (!isWriteStillValid()) {
+                    throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
+                }
                 CartOperationResult.Success(Unit)
             }
+        } catch (abort: AbortOperationTransactionException) {
+            abort.result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

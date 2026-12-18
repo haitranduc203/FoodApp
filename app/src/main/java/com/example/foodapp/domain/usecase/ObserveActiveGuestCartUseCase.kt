@@ -208,7 +208,7 @@ internal constructor(
     val cartState: StateFlow<ActiveGuestCartState> = MappedStateFlow(taggedCartState) { it.state }
 
     fun retry() {
-        if (sessionStateProvider.cartIsolationState.value is CartIsolationState.RecoveryRequired) {
+        if (sessionStateProvider.cartIsolationState.value !is CartIsolationState.Clear) {
             applicationScope.launch {
                 sessionStateProvider.attemptCartIsolationRecovery()
                 sessionTriggerFlow.update { current ->
@@ -497,14 +497,16 @@ internal constructor(
     ): SessionCartScope =
         when (session) {
             UserSessionState.Guest ->
-                if (isolationState is CartIsolationState.RecoveryRequired) {
-                    SessionCartScope.RecoveryRequired(
-                        cause =
-                            isolationState.cause
-                                ?: IllegalStateException("Cart isolation recovery required")
-                    )
-                } else {
-                    SessionCartScope.Guest
+                when (isolationState) {
+                    CartIsolationState.Clear -> SessionCartScope.Guest
+                    is CartIsolationState.RecoveryRequired ->
+                        SessionCartScope.RecoveryRequired(
+                            cause =
+                                isolationState.cause
+                                    ?: IllegalStateException("Cart isolation recovery required")
+                        )
+                    is CartIsolationState.JournalReadError ->
+                        SessionCartScope.RecoveryRequired(cause = isolationState.cause)
                 }
             is UserSessionState.Customer ->
                 if (session.mergeStatus is GuestCartMergeStatus.Merging) {

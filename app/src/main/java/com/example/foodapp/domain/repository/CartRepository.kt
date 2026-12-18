@@ -52,6 +52,24 @@ interface CartRepository {
         targetOwner: CartOwner.Account,
     ): CartOperationResult<Unit>
 
+    /**
+     * Session-guarded variant of [discardPendingGuestSessionForAccount] that enforces a
+     * non-suspending [isWriteStillValid] check before and inside the storage transaction so an
+     * in-flight account switch or sign-out aborts and rolls back atomically with
+     * [CartOperationResult.WriteAborted].
+     */
+    suspend fun discardPendingGuestSessionForAccount(
+        guestSessionId: String,
+        targetOwner: CartOwner.Account,
+        isWriteStillValid: () -> Boolean,
+    ): CartOperationResult<Unit> {
+        if (!isWriteStillValid()) return CartOperationResult.WriteAborted
+        return discardPendingGuestSessionForAccount(
+            guestSessionId = guestSessionId,
+            targetOwner = targetOwner,
+        )
+    }
+
     fun observeCart(owner: CartOwner): Flow<List<CartItem>>
 
     suspend fun getCartSnapshot(owner: CartOwner): List<CartItem>

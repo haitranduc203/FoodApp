@@ -5,7 +5,9 @@ import androidx.room.Room
 import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.local.dao.CartDao
 import com.example.foodapp.domain.session.CartIsolationLockStore
+import com.example.foodapp.domain.session.SessionRevocationStore
 import com.example.foodapp.domain.session.SharedPrefsCartIsolationLockStore
+import com.example.foodapp.domain.session.SharedPrefsSessionRevocationStore
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -35,4 +37,10 @@ object DatabaseModule {
     fun provideCartIsolationLockStore(
         @ApplicationContext context: Context
     ): CartIsolationLockStore = SharedPrefsCartIsolationLockStore(context)
+
+    @Provides
+    @Singleton
+    fun provideSessionRevocationStore(
+        @ApplicationContext context: Context
+    ): SessionRevocationStore = SharedPrefsSessionRevocationStore(context)
 }
