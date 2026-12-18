@@ -52,6 +52,9 @@ class FakeAuthRepository(initialState: AuthState = AuthState.Unauthenticated) : 
     val changePasswordCallCount = AtomicInteger(0)
 
     private val uidCounter = AtomicInteger(1)
+    private val authEpoch = AtomicLong(0L)
+
+    override fun currentAuthEpoch(): Long = authEpoch.get()
 
     fun seedAccount(uid: String, email: String, password: String, displayName: String? = null) {
         val normEmail = email.trim().lowercase()
@@ -59,6 +62,7 @@ class FakeAuthRepository(initialState: AuthState = AuthState.Unauthenticated) : 
     }
 
     fun setAuthenticated(user: AuthUser) {
+        authEpoch.incrementAndGet()
         _authState.value = AuthState.Authenticated(user)
     }
 
@@ -88,6 +92,7 @@ class FakeAuthRepository(initialState: AuthState = AuthState.Unauthenticated) : 
         val norm = email.trim().lowercase()
         val pair = registeredUsers[norm] ?: return AuthResult.Error(AuthError.InvalidCredentials)
         if (pair.second != password) return AuthResult.Error(AuthError.InvalidCredentials)
+        authEpoch.incrementAndGet()
         _authState.value = AuthState.Authenticated(pair.first)
         return AuthResult.Success(pair.first)
     }
@@ -113,6 +118,7 @@ class FakeAuthRepository(initialState: AuthState = AuthState.Unauthenticated) : 
                 displayName = fullName.trim(),
             )
         registeredUsers[norm] = user to password
+        authEpoch.incrementAndGet()
         _authState.value = AuthState.Authenticated(user)
         return AuthResult.Success(user)
     }
