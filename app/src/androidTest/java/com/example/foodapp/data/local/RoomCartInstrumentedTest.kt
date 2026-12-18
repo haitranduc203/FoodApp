@@ -969,10 +969,10 @@ class RoomCartInstrumentedTest {
                 assertTrue(activeOwnerHistory.contains(guest2))
                 assertEquals(null, activeOwnerHistory.last())
             } finally {
-                j1.cancel()
-                j2.cancel()
-                jA.cancel()
-                jActive.cancel()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    listOf(j1, j2, jA, jActive).forEach { it.cancel() }
+                    listOf(j1, j2, jA, jActive).forEach { it.join() }
+                }
             }
         }
     }
