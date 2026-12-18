@@ -1,0 +1,12 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.domain.usecase.CalculateCartTotalUseCaseTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-17T10:09:42.060Z" hostname="redacted" time="0.001">
+  <properties/>
+  <testcase name="invoke_standardVietnameseMenuItems_matchesExactIntegerVndSubtotal" classname="com.example.foodapp.domain.usecase.CalculateCartTotalUseCaseTest" time="0.0"/>
+  <testcase name="invoke_detectsMultiplicationAndAdditionOverflowCleanly" classname="com.example.foodapp.domain.usecase.CalculateCartTotalUseCaseTest" time="0.0"/>
+  <testcase name="invoke_rejectsNonPositivePricesAndOutOfBoundsQuantities" classname="com.example.foodapp.domain.usecase.CalculateCartTotalUseCaseTest" time="0.001"/>
+  <testcase name="invoke_emptyCart_returnsZeroSummary" classname="com.example.foodapp.domain.usecase.CalculateCartTotalUseCaseTest" time="0.0"/>
+  <testcase name="invoke_sameFoodWithDifferentNotes_countsSeparateLinesAndAccurateTotals" classname="com.example.foodapp.domain.usecase.CalculateCartTotalUseCaseTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
+

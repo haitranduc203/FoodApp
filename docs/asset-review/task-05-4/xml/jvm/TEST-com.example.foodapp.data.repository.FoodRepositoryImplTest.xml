@@ -1,0 +1,382 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.data.repository.FoodRepositoryImplTest" tests="15" skipped="0" failures="0" errors="0" timestamp="2026-12-17T07:37:23.571Z" hostname="redacted" time="0.932">
+  <properties/>
+  <testcase name="foodsState_initialConnectionTimeout_emitsErrorRemovesListenerAndRecoversOnRetry" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.408"/>
+  <testcase name="p302_storeSettingsRetryHandlesBothConnectionAndSchemaErrorsWithoutDuplicatingListeners" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.022"/>
+  <testcase name="p201_connectionDropForegroundResumeAndUnchangedReconnect_verifiesFreshServerRoundTripWithoutStaleOverwrite" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.065"/>
+  <testcase name="foodsState_distinguishesEmptyNodeFromAllInvalidSchemaAndSkipsSingleCorruptChild" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.029"/>
+  <testcase name="task413_p202_verifyOrderableFoodForCart_invalidatedWhileQueuedOnMutex_abortsWithoutStartingNewResync_whileDistinctValidRequestsSucceed" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.057"/>
+  <testcase name="p301_storeSettingsRepository_stopsListenerAfter5sPreservesLastKnownPausedAndReattachesSingleListener" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.022"/>
+  <testcase name="categoriesAndStoreSettings_streamUpdatesHandleEmptyInvalidAndRemoveListener" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.03"/>
+  <testcase name="p301_dualCategoryAndFoodsError_singleRetryWhileStillInvalid_keepsSameGenerationRecoversInAllOrdersAndSurvivesPast10s" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.047"/>
+  <testcase name="p301_scalarMalformedCategoryAndFoodsNodesEmitSchemaErrorAndRecoverOnSameListener" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.031"/>
+  <testcase name="foodsState_multipleCollectorsShareSingleListenerAndRemoveExactInstanceAfterTimeout" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.016"/>
+  <testcase name="task412_p203_verificationContinuityAndZeroLagMenuSyncState_detectDisconnectOosAndPriceBounce" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.047"/>
+  <testcase name="p201_fractionalPricesAndFees_areRejectedWithoutTruncationAndRecoverOnSameListener" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.025"/>
+  <testcase name="p201_verifyOrderableFoodForCart_requiresFreshServerResponseAndRejectsStaleCacheTimeoutOrOutOfStock" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.044"/>
+  <testcase name="p201_halfOpenSilentDeadSocket_triggersSingleBoundedReconnectAndStopsWithoutInfiniteRetry" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.07"/>
+  <testcase name="foodsState_onCancelledError_removesExactListenerAndRetryResubscribesFreshListener" classname="com.example.foodapp.data.repository.FoodRepositoryImplTest" time="0.014"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Dec 17, 2026 2:37:23 PM com.example.foodapp.data.repository.FoodRepositoryImpl$observeNode$1$timeoutJob$1 invokeSuspend
+WARNING: Timed out waiting for Firebase snapshot at /Foods after 10000ms
+java.lang.IllegalStateException: Timed out waiting for Firebase snapshot at /Foods after 10000ms
+	at com.example.foodapp.data.repository.FoodRepositoryImpl$observeNode$1$timeoutJob$1.invokeSuspend(FoodRepositoryImpl.kt:864)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTaskKt.resume(DispatchedTask.kt:233)
+	at kotlinx.coroutines.DispatchedTaskKt.dispatch(DispatchedTask.kt:152)
+	at kotlinx.coroutines.CancellableContinuationImpl.dispatchResume(CancellableContinuationImpl.kt:470)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core(CancellableContinuationImpl.kt:504)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core$default(CancellableContinuationImpl.kt:493)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeUndispatched(CancellableContinuationImpl.kt:596)
+	at kotlinx.coroutines.test.CancellableContinuationRunnable.run(TestDispatcher.kt:60)
+	at kotlinx.coroutines.test.TestDispatcher.processEvent$kotlinx_coroutines_test(TestDispatcher.kt:24)
+	at kotlinx.coroutines.test.TestCoroutineScheduler.advanceTimeBy-LRDsOJo(TestCoroutineScheduler.kt:181)
+	at kotlinx.coroutines.test.TestCoroutineScheduler.advanceTimeBy(TestCoroutineScheduler.kt:153)
+	at kotlinx.coroutines.test.TestScopeKt.advanceTimeBy(TestScope.kt:117)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest$foodsState_initialConnectionTimeout_emitsErrorRemovesListenerAndRecoversOnRetry$1.invokeSuspend(FoodRepositoryImplTest.kt:757)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest$foodsState_initialConnectionTimeout_emitsErrorRemovesListenerAndRecoversOnRetry$1.invoke(FoodRepositoryImplTest.kt)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest$foodsState_initialConnectionTimeout_emitsErrorRemovesListenerAndRecoversOnRetry$1.invoke(FoodRepositoryImplTest.kt)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt$runTest$2$1$1.invokeSuspend(TestBuilders.kt:317)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.test.TestDispatcher.processEvent$kotlinx_coroutines_test(TestDispatcher.kt:24)
+	at kotlinx.coroutines.test.TestCoroutineScheduler.tryRunNextTaskUnless$kotlinx_coroutines_test(TestCoroutineScheduler.kt:99)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt$runTest$2$1$workRunner$1.invokeSuspend(TestBuilders.kt:326)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source)
+	at kotlinx.coroutines.test.TestBuildersJvmKt.createTestResult(TestBuildersJvm.kt:10)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt.runTest-8Mi8wO0(TestBuilders.kt:309)
+	at kotlinx.coroutines.test.TestBuildersKt.runTest-8Mi8wO0(Unknown Source)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt.runTest-8Mi8wO0(TestBuilders.kt:167)
+	at kotlinx.coroutines.test.TestBuildersKt.runTest-8Mi8wO0(Unknown Source)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt.runTest-8Mi8wO0$default(TestBuilders.kt:159)
+	at kotlinx.coroutines.test.TestBuildersKt.runTest-8Mi8wO0$default(Unknown Source)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest.foodsState_initialConnectionTimeout_emitsErrorRemovesListenerAndRecoversOnRetry(FoodRepositoryImplTest.kt:731)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(Unknown Source)
+	at java.base/java.lang.reflect.Method.invoke(Unknown Source)
+	at org.junit.runners.model.FrameworkMethod$1.runReflectiveCall(FrameworkMethod.java:59)
+	at org.junit.internal.runners.model.ReflectiveCallable.run(ReflectiveCallable.java:12)
+	at org.junit.runners.model.FrameworkMethod.invokeExplosively(FrameworkMethod.java:56)
+	at org.junit.internal.runners.statements.InvokeMethod.evaluate(InvokeMethod.java:17)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.BlockJUnit4ClassRunner$1.evaluate(BlockJUnit4ClassRunner.java:100)
+	at org.junit.runners.ParentRunner.runLeaf(ParentRunner.java:366)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:103)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:63)
+	at org.junit.runners.ParentRunner$4.run(ParentRunner.java:331)
+	at org.junit.runners.ParentRunner$1.schedule(ParentRunner.java:79)
+	at org.junit.runners.ParentRunner.runChildren(ParentRunner.java:329)
+	at org.junit.runners.ParentRunner.access$100(ParentRunner.java:66)
+	at org.junit.runners.ParentRunner$2.evaluate(ParentRunner.java:293)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.ParentRunner.run(ParentRunner.java:413)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:137)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:115)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.runRequest(JUnitTestExecutor.java:175)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.accept(JUnitTestExecutor.java:84)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.accept(JUnitTestExecutor.java:47)
+	at org.gradle.api.internal.tasks.testing.junit.AbstractJUnitTestDefinitionProcessor.processTestDefinition(AbstractJUnitTestDefinitionProcessor.java:65)
+	at org.gradle.api.internal.tasks.testing.SuiteTestDefinitionProcessor.processTestDefinition(SuiteTestDefinitionProcessor.java:53)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(Unknown Source)
+	at java.base/java.lang.reflect.Method.invoke(Unknown Source)
+	at org.gradle.internal.dispatch.MethodInvocation.invokeOn(MethodInvocation.java:77)
+	at org.gradle.internal.dispatch.ReflectionDispatch.dispatch(ReflectionDispatch.java:28)
+	at org.gradle.internal.dispatch.ReflectionDispatch.dispatch(ReflectionDispatch.java:19)
+	at org.gradle.internal.dispatch.ContextClassLoaderDispatch.dispatch(ContextClassLoaderDispatch.java:33)
+	at org.gradle.internal.dispatch.ProxyDispatchAdapter$DispatchingInvocationHandler.invoke(ProxyDispatchAdapter.java:88)
+	at jdk.proxy1/jdk.proxy1.$Proxy4.processTestDefinition(Unknown Source)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker$2.run(TestWorker.java:178)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker.executeAndMaintainThreadName(TestWorker.java:126)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker.execute(TestWorker.java:103)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker.execute(TestWorker.java:63)
+	at org.gradle.process.internal.worker.child.ActionExecutionWorker.execute(ActionExecutionWorker.java:56)
+	at org.gradle.process.internal.worker.child.SystemApplicationClassLoaderWorker.call(SystemApplicationClassLoaderWorker.java:122)
+	at org.gradle.process.internal.worker.child.SystemApplicationClassLoaderWorker.call(SystemApplicationClassLoaderWorker.java:72)
+	at worker.org.gradle.process.internal.worker.GradleWorkerMain.run(GradleWorkerMain.java:69)
+	at worker.org.gradle.process.internal.worker.GradleWorkerMain.main(GradleWorkerMain.java:74)
+
+Dec 17, 2026 2:37:23 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=2 reason=retry_foods preserveCategories=false preserveFoods=false
+Dec 17, 2026 2:37:23 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseStoreSettingsSnapshot
+WARNING: Failed strict raw validation at /StoreSettings
+Dec 17, 2026 2:37:23 PM com.example.foodapp.data.repository.FoodRepositoryImpl$observeNode$1$listener$1 onCancelled
+WARNING: Firebase listener cancelled at /StoreSettings
+com.google.firebase.database.DatabaseException: Firebase Database error: The operation had to be aborted due to a network disconnect
+	at com.google.firebase.database.DatabaseError.toException(DatabaseError.java:238)
+	at com.example.foodapp.data.repository.FoodRepositoryImpl$observeNode$1$listener$1.onCancelled(FoodRepositoryImpl.kt:927)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest$p302_storeSettingsRetryHandlesBothConnectionAndSchemaErrorsWithoutDuplicatingListeners$1.invokeSuspend(FoodRepositoryImplTest.kt:519)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest$p302_storeSettingsRetryHandlesBothConnectionAndSchemaErrorsWithoutDuplicatingListeners$1.invoke(FoodRepositoryImplTest.kt)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest$p302_storeSettingsRetryHandlesBothConnectionAndSchemaErrorsWithoutDuplicatingListeners$1.invoke(FoodRepositoryImplTest.kt)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt$runTest$2$1$1.invokeSuspend(TestBuilders.kt:317)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.test.TestDispatcher.processEvent$kotlinx_coroutines_test(TestDispatcher.kt:24)
+	at kotlinx.coroutines.test.TestCoroutineScheduler.tryRunNextTaskUnless$kotlinx_coroutines_test(TestCoroutineScheduler.kt:99)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt$runTest$2$1$workRunner$1.invokeSuspend(TestBuilders.kt:326)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source)
+	at kotlinx.coroutines.test.TestBuildersJvmKt.createTestResult(TestBuildersJvm.kt:10)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt.runTest-8Mi8wO0(TestBuilders.kt:309)
+	at kotlinx.coroutines.test.TestBuildersKt.runTest-8Mi8wO0(Unknown Source)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt.runTest-8Mi8wO0(TestBuilders.kt:167)
+	at kotlinx.coroutines.test.TestBuildersKt.runTest-8Mi8wO0(Unknown Source)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt.runTest-8Mi8wO0$default(TestBuilders.kt:159)
+	at kotlinx.coroutines.test.TestBuildersKt.runTest-8Mi8wO0$default(Unknown Source)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest.p302_storeSettingsRetryHandlesBothConnectionAndSchemaErrorsWithoutDuplicatingListeners(FoodRepositoryImplTest.kt:462)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(Unknown Source)
+	at java.base/java.lang.reflect.Method.invoke(Unknown Source)
+	at org.junit.runners.model.FrameworkMethod$1.runReflectiveCall(FrameworkMethod.java:59)
+	at org.junit.internal.runners.model.ReflectiveCallable.run(ReflectiveCallable.java:12)
+	at org.junit.runners.model.FrameworkMethod.invokeExplosively(FrameworkMethod.java:56)
+	at org.junit.internal.runners.statements.InvokeMethod.evaluate(InvokeMethod.java:17)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.BlockJUnit4ClassRunner$1.evaluate(BlockJUnit4ClassRunner.java:100)
+	at org.junit.runners.ParentRunner.runLeaf(ParentRunner.java:366)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:103)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:63)
+	at org.junit.runners.ParentRunner$4.run(ParentRunner.java:331)
+	at org.junit.runners.ParentRunner$1.schedule(ParentRunner.java:79)
+	at org.junit.runners.ParentRunner.runChildren(ParentRunner.java:329)
+	at org.junit.runners.ParentRunner.access$100(ParentRunner.java:66)
+	at org.junit.runners.ParentRunner$2.evaluate(ParentRunner.java:293)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.ParentRunner.run(ParentRunner.java:413)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:137)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:115)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.runRequest(JUnitTestExecutor.java:175)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.accept(JUnitTestExecutor.java:84)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.accept(JUnitTestExecutor.java:47)
+	at org.gradle.api.internal.tasks.testing.junit.AbstractJUnitTestDefinitionProcessor.processTestDefinition(AbstractJUnitTestDefinitionProcessor.java:65)
+	at org.gradle.api.internal.tasks.testing.SuiteTestDefinitionProcessor.processTestDefinition(SuiteTestDefinitionProcessor.java:53)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(Unknown Source)
+	at java.base/java.lang.reflect.Method.invoke(Unknown Source)
+	at org.gradle.internal.dispatch.MethodInvocation.invokeOn(MethodInvocation.java:77)
+	at org.gradle.internal.dispatch.ReflectionDispatch.dispatch(ReflectionDispatch.java:28)
+	at org.gradle.internal.dispatch.ReflectionDispatch.dispatch(ReflectionDispatch.java:19)
+	at org.gradle.internal.dispatch.ContextClassLoaderDispatch.dispatch(ContextClassLoaderDispatch.java:33)
+	at org.gradle.internal.dispatch.ProxyDispatchAdapter$DispatchingInvocationHandler.invoke(ProxyDispatchAdapter.java:88)
+	at jdk.proxy1/jdk.proxy1.$Proxy4.processTestDefinition(Unknown Source)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker$2.run(TestWorker.java:178)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker.executeAndMaintainThreadName(TestWorker.java:126)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker.execute(TestWorker.java:103)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker.execute(TestWorker.java:63)
+	at org.gradle.process.internal.worker.child.ActionExecutionWorker.execute(ActionExecutionWorker.java:56)
+	at org.gradle.process.internal.worker.child.SystemApplicationClassLoaderWorker.call(SystemApplicationClassLoaderWorker.java:122)
+	at org.gradle.process.internal.worker.child.SystemApplicationClassLoaderWorker.call(SystemApplicationClassLoaderWorker.java:72)
+	at worker.org.gradle.process.internal.worker.GradleWorkerMain.run(GradleWorkerMain.java:69)
+	at worker.org.gradle.process.internal.worker.GradleWorkerMain.main(GradleWorkerMain.java:74)
+
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=1
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseStoreSettingsSnapshot
+WARNING: Failed strict raw validation at /StoreSettings
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl handleConnectionStateChanged
+WARNING: RTDB .info/connected dropped to false (inForeground=false)
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl onAppForegrounded
+INFO: App returned to foreground (rtdbConnected=false); starting fresh menu verification
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=2 reason=foreground_resume preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl handleConnectionStateChanged
+INFO: RTDB .info/connected transitioned false -> true (alreadySyncing=true)
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=2
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Failed strict raw validation for Food child key=0
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Skipped 1/1 invalid records in /Foods
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Failed strict raw validation for Food child key=0
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Skipped 1/2 invalid records in /Foods
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=1
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=2 reason=cart_verify_food_001 preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl handleConnectionStateChanged
+WARNING: RTDB .info/connected dropped to false (inForeground=false)
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl onAppForegrounded
+INFO: App returned to foreground (rtdbConnected=false); starting fresh menu verification
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=3 reason=foreground_resume preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl handleConnectionStateChanged
+INFO: RTDB .info/connected transitioned false -> true (alreadySyncing=true)
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=3
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=4 reason=cart_verify_food_001 preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=4
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=5 reason=cart_verify_food_002 preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=5
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseStoreSettingsSnapshot
+WARNING: Failed strict raw validation at /StoreSettings
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseStoreSettingsSnapshot
+WARNING: Failed strict raw validation at /StoreSettings
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseStoreSettingsSnapshot
+WARNING: Failed strict raw validation at /StoreSettings
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=1
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=2 reason=manual_retry_menu_sync preserveCategories=false preserveFoods=false
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=2
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=3 reason=retry_categories preserveCategories=false preserveFoods=false
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=3
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=4 reason=retry_foods preserveCategories=false preserveFoods=false
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=4
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=1
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=1
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=1
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=2 reason=cart_verify_food_001 preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=2
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=3 reason=cart_verify_food_001 preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=3
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl handleConnectionStateChanged
+WARNING: RTDB .info/connected dropped to false (inForeground=false)
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl onAppForegrounded
+INFO: App returned to foreground (rtdbConnected=false); starting fresh menu verification
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=4 reason=foreground_resume preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl handleConnectionStateChanged
+INFO: RTDB .info/connected transitioned false -> true (alreadySyncing=true)
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=4
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Failed strict raw validation for Food child key=food_001
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Skipped 1/2 invalid records in /Foods
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Failed strict raw validation for Food child key=food_001
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Skipped 1/1 invalid records in /Foods
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseStoreSettingsSnapshot
+WARNING: Failed strict raw validation at /StoreSettings
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=1
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=2 reason=cart_verify_food_001 preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=3 reason=cart_verify_food_001 preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=3
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=4 reason=cart_verify_food_001 preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Failed strict raw validation for Food child key=food_001
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl parseFoodsSnapshot
+WARNING: Skipped 1/2 invalid records in /Foods
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=4
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl recomputeVerifiedIfReady
+INFO: Menu sync verified gen=1
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl onAppForegrounded
+INFO: App returned to foreground (rtdbConnected=true); starting fresh menu verification
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=2 reason=foreground_resume preserveCategories=true preserveFoods=true
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl$startBoundedMenuResync$watchdog$1 invokeSuspend
+WARNING: Menu sync gen=2 (foreground_resume) unconfirmed after 3000ms (connected=true); attempting single bounded reconnect
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl$startBoundedMenuResync$watchdog$1 invokeSuspend
+WARNING: Menu sync gen=2 (foreground_resume) timed out after 10000ms -> Unverified(SYNC_TIMEOUT)
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl$observeNode$1$listener$1 onCancelled
+WARNING: Firebase listener cancelled at /Foods
+com.google.firebase.database.DatabaseException: Firebase Database error: This client does not have permission to perform this operation
+	at com.google.firebase.database.DatabaseError.toException(DatabaseError.java:238)
+	at com.example.foodapp.data.repository.FoodRepositoryImpl$observeNode$1$listener$1.onCancelled(FoodRepositoryImpl.kt:927)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest$foodsState_onCancelledError_removesExactListenerAndRetryResubscribesFreshListener$1.invokeSuspend(FoodRepositoryImplTest.kt:153)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest$foodsState_onCancelledError_removesExactListenerAndRetryResubscribesFreshListener$1.invoke(FoodRepositoryImplTest.kt)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest$foodsState_onCancelledError_removesExactListenerAndRetryResubscribesFreshListener$1.invoke(FoodRepositoryImplTest.kt)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt$runTest$2$1$1.invokeSuspend(TestBuilders.kt:317)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.test.TestDispatcher.processEvent$kotlinx_coroutines_test(TestDispatcher.kt:24)
+	at kotlinx.coroutines.test.TestCoroutineScheduler.tryRunNextTaskUnless$kotlinx_coroutines_test(TestCoroutineScheduler.kt:99)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt$runTest$2$1$workRunner$1.invokeSuspend(TestBuilders.kt:326)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source)
+	at kotlinx.coroutines.test.TestBuildersJvmKt.createTestResult(TestBuildersJvm.kt:10)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt.runTest-8Mi8wO0(TestBuilders.kt:309)
+	at kotlinx.coroutines.test.TestBuildersKt.runTest-8Mi8wO0(Unknown Source)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt.runTest-8Mi8wO0(TestBuilders.kt:167)
+	at kotlinx.coroutines.test.TestBuildersKt.runTest-8Mi8wO0(Unknown Source)
+	at kotlinx.coroutines.test.TestBuildersKt__TestBuildersKt.runTest-8Mi8wO0$default(TestBuilders.kt:159)
+	at kotlinx.coroutines.test.TestBuildersKt.runTest-8Mi8wO0$default(Unknown Source)
+	at com.example.foodapp.data.repository.FoodRepositoryImplTest.foodsState_onCancelledError_removesExactListenerAndRetryResubscribesFreshListener(FoodRepositoryImplTest.kt:127)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(Unknown Source)
+	at java.base/java.lang.reflect.Method.invoke(Unknown Source)
+	at org.junit.runners.model.FrameworkMethod$1.runReflectiveCall(FrameworkMethod.java:59)
+	at org.junit.internal.runners.model.ReflectiveCallable.run(ReflectiveCallable.java:12)
+	at org.junit.runners.model.FrameworkMethod.invokeExplosively(FrameworkMethod.java:56)
+	at org.junit.internal.runners.statements.InvokeMethod.evaluate(InvokeMethod.java:17)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.BlockJUnit4ClassRunner$1.evaluate(BlockJUnit4ClassRunner.java:100)
+	at org.junit.runners.ParentRunner.runLeaf(ParentRunner.java:366)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:103)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:63)
+	at org.junit.runners.ParentRunner$4.run(ParentRunner.java:331)
+	at org.junit.runners.ParentRunner$1.schedule(ParentRunner.java:79)
+	at org.junit.runners.ParentRunner.runChildren(ParentRunner.java:329)
+	at org.junit.runners.ParentRunner.access$100(ParentRunner.java:66)
+	at org.junit.runners.ParentRunner$2.evaluate(ParentRunner.java:293)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.ParentRunner.run(ParentRunner.java:413)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:137)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:115)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.runRequest(JUnitTestExecutor.java:175)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.accept(JUnitTestExecutor.java:84)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.accept(JUnitTestExecutor.java:47)
+	at org.gradle.api.internal.tasks.testing.junit.AbstractJUnitTestDefinitionProcessor.processTestDefinition(AbstractJUnitTestDefinitionProcessor.java:65)
+	at org.gradle.api.internal.tasks.testing.SuiteTestDefinitionProcessor.processTestDefinition(SuiteTestDefinitionProcessor.java:53)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(Unknown Source)
+	at java.base/java.lang.reflect.Method.invoke(Unknown Source)
+	at org.gradle.internal.dispatch.MethodInvocation.invokeOn(MethodInvocation.java:77)
+	at org.gradle.internal.dispatch.ReflectionDispatch.dispatch(ReflectionDispatch.java:28)
+	at org.gradle.internal.dispatch.ReflectionDispatch.dispatch(ReflectionDispatch.java:19)
+	at org.gradle.internal.dispatch.ContextClassLoaderDispatch.dispatch(ContextClassLoaderDispatch.java:33)
+	at org.gradle.internal.dispatch.ProxyDispatchAdapter$DispatchingInvocationHandler.invoke(ProxyDispatchAdapter.java:88)
+	at jdk.proxy1/jdk.proxy1.$Proxy4.processTestDefinition(Unknown Source)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker$2.run(TestWorker.java:178)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker.executeAndMaintainThreadName(TestWorker.java:126)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker.execute(TestWorker.java:103)
+	at org.gradle.api.internal.tasks.testing.worker.TestWorker.execute(TestWorker.java:63)
+	at org.gradle.process.internal.worker.child.ActionExecutionWorker.execute(ActionExecutionWorker.java:56)
+	at org.gradle.process.internal.worker.child.SystemApplicationClassLoaderWorker.call(SystemApplicationClassLoaderWorker.java:122)
+	at org.gradle.process.internal.worker.child.SystemApplicationClassLoaderWorker.call(SystemApplicationClassLoaderWorker.java:72)
+	at worker.org.gradle.process.internal.worker.GradleWorkerMain.run(GradleWorkerMain.java:69)
+	at worker.org.gradle.process.internal.worker.GradleWorkerMain.main(GradleWorkerMain.java:74)
+
+Dec 17, 2026 2:37:24 PM com.example.foodapp.data.repository.FoodRepositoryImpl startBoundedMenuResync
+INFO: Menu resync gen=2 reason=retry_foods preserveCategories=false preserveFoods=false
+]]></system-err>
+</testsuite>
+

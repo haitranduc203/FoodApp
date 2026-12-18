@@ -1,0 +1,14 @@
+﻿<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="5" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-17T07:53:35" hostname="redacted">
+  <testsuite name="com.example.foodapp.feature.CodexRoom53" tests="5" failures="0" errors="0" skipped="0" time="0.289" timestamp="2026-12-17T07:53:35" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="pendingReadFailureThenUidChange" classname="com.example.foodapp.feature.CodexRoom53" time="0.117" />
+    <testcase name="discardAfterWriteFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.046" />
+    <testcase name="discardAfterPendingReadFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.037" />
+    <testcase name="restartWithoutAuthAfterPendingReadFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.042" />
+    <testcase name="discardWithUnknownIdMustNotRemoveOlderCart" classname="com.example.foodapp.feature.CodexRoom53" time="0.047" />
+  </testsuite>
+</testsuites>
+

@@ -1,0 +1,2015 @@
+diff --git a/app/src/main/java/com/example/foodapp/domain/session/SessionRevocationStore.kt b/app/src/main/java/com/example/foodapp/domain/session/SessionRevocationStore.kt
+new file mode 100644
+index 0000000..3046612
+--- /dev/null
++++ b/app/src/main/java/com/example/foodapp/domain/session/SessionRevocationStore.kt
+@@ -0,0 +1,135 @@
++package com.example.foodapp.domain.session
++
++import android.annotation.SuppressLint
++import android.content.Context
++import android.content.SharedPreferences
++import java.util.concurrent.atomic.AtomicReference
++import java.util.logging.Level
++import java.util.logging.Logger
++
++/** Result of reading the durable pending-revocation journal on startup or recovery. */
++sealed interface SessionRevocationReadResult {
++    /** Confirmed absent: no pending session revocation is recorded. */
++    data object Missing : SessionRevocationReadResult
++
++    /** Confirmed present: the recorded UID's prior session was revoked and must not be restored. */
++    data class Present(val revokedUid: String) : SessionRevocationReadResult
++
++    /**
++     * Reading the revocation record failed (wrong value type, blank/corrupt entry, or storage I/O
++     * error). Startup MUST fail closed rather than blindly restoring a persisted Firebase session.
++     */
++    data class ReadError(val cause: Throwable) : SessionRevocationReadResult
++}
++
++/**
++ * Durable store recording ONLY the UID of a session whose sign-out/expiration revocation is in
++ * progress. Never stores passwords, ID tokens, or any sensitive credentials.
++ *
++ * Written synchronously BEFORE Room cart parking and Firebase Auth sign-out, and cleared ONLY once
++ * Firebase Auth no longer holds the revoked session or a brand-new explicit authentication
++ * succeeds.
++ */
++interface SessionRevocationStore {
++    fun readPendingRevocation(): SessionRevocationReadResult
++
++    fun markPendingRevocation(uid: String): Boolean
++
++    fun clearPendingRevocation(): Boolean
++}
++
++class InMemorySessionRevocationStore : SessionRevocationStore {
++    private val ref = AtomicReference<String?>(null)
++
++    override fun readPendingRevocation(): SessionRevocationReadResult {
++        val raw = ref.get() ?: return SessionRevocationReadResult.Missing
++        return if (raw.isBlank()) {
++            SessionRevocationReadResult.ReadError(
++                IllegalStateException("In-memory pending revocation UID is blank")
++            )
++        } else {
++            SessionRevocationReadResult.Present(raw)
++        }
++    }
++
++    override fun markPendingRevocation(uid: String): Boolean {
++        if (uid.isBlank()) return false
++        ref.set(uid)
++        return true
++    }
++
++    override fun clearPendingRevocation(): Boolean {
++        ref.set(null)
++        return true
++    }
++}
++
++class SharedPrefsSessionRevocationStore internal constructor(private val prefs: SharedPreferences) :
++    SessionRevocationStore {
++
++    constructor(
++        context: Context,
++        prefsName: String = DEFAULT_PREFS_NAME,
++    ) : this(context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE))
++
++    override fun readPendingRevocation(): SessionRevocationReadResult =
++        try {
++            if (!prefs.contains(KEY_PENDING_REVOKED_UID)) {
++                SessionRevocationReadResult.Missing
++            } else {
++                val raw = prefs.getString(KEY_PENDING_REVOKED_UID, null)
++                if (raw.isNullOrBlank()) {
++                    SessionRevocationReadResult.ReadError(
++                        IllegalStateException("Persisted pending revocation UID is blank or null")
++                    )
++                } else {
++                    SessionRevocationReadResult.Present(raw)
++                }
++            }
++        } catch (e: Exception) {
++            LOGGER.log(Level.WARNING, "Failed to read persisted session revocation record", e)
++            SessionRevocationReadResult.ReadError(e)
++        }
++
++    @SuppressLint("ApplySharedPref", "UseKtx")
++    override fun markPendingRevocation(uid: String): Boolean {
++        if (uid.isBlank()) return false
++        return try {
++            val committed = prefs.edit().putString(KEY_PENDING_REVOKED_UID, uid).commit()
++            if (!committed) {
++                LOGGER.log(
++                    Level.WARNING,
++                    "SharedPreferences.commit() returned false on revocation write",
++                )
++            }
++            committed
++        } catch (e: Exception) {
++            LOGGER.log(Level.WARNING, "Failed to commit pending session revocation", e)
++            false
++        }
++    }
++
++    @SuppressLint("ApplySharedPref", "UseKtx")
++    override fun clearPendingRevocation(): Boolean {
++        return try {
++            val committed = prefs.edit().remove(KEY_PENDING_REVOKED_UID).commit()
++            if (!committed) {
++                LOGGER.log(
++                    Level.WARNING,
++                    "SharedPreferences.commit() returned false on revocation clear",
++                )
++            }
++            committed
++        } catch (e: Exception) {
++            LOGGER.log(Level.WARNING, "Failed to clear pending session revocation", e)
++            false
++        }
++    }
++
++    internal companion object {
++        internal const val DEFAULT_PREFS_NAME = "foodapp_session_revocation"
++        internal const val KEY_PENDING_REVOKED_UID = "pending_revoked_uid"
++        private val LOGGER =
++            Logger.getLogger(SharedPrefsSessionRevocationStore::class.java.simpleName)
++    }
++}
+diff --git a/app/src/main/java/com/example/foodapp/domain/repository/AuthRepository.kt b/app/src/main/java/com/example/foodapp/domain/repository/AuthRepository.kt
+index 6e449bc..0fcacc3 100644
+--- a/app/src/main/java/com/example/foodapp/domain/repository/AuthRepository.kt
++++ b/app/src/main/java/com/example/foodapp/domain/repository/AuthRepository.kt
+@@ -3,6 +3,7 @@ package com.example.foodapp.domain.repository
+ import com.example.foodapp.domain.model.AuthResult
+ import com.example.foodapp.domain.model.AuthState
+ import com.example.foodapp.domain.model.AuthUser
++import com.example.foodapp.domain.session.SessionRevocationStore
+ import kotlinx.coroutines.flow.StateFlow
+ 
+ interface AuthRepository {
+@@ -10,6 +11,13 @@ interface AuthRepository {
+ 
+     fun currentUser(): AuthUser?
+ 
++    /**
++     * Monotonic counter incremented whenever an explicit authentication succeeds on the underlying
++     * SDK. Allows conditional sign-out to distinguish an older session of the same UID from a newer
++     * re-authentication of that UID.
++     */
++    fun currentAuthEpoch(): Long = 0L
++
+     suspend fun reloadCurrentUser(): AuthResult<AuthUser?>
+ 
+     suspend fun signInWithEmail(email: String, password: String): AuthResult<AuthUser>
+@@ -25,4 +33,29 @@ interface AuthRepository {
+     suspend fun changePassword(currentPassword: String, newPassword: String): AuthResult<Unit>
+ 
+     suspend fun signOut(): AuthResult<Unit>
++
++    /**
++     * Atomically signs out the underlying SDK ONLY if the currently authenticated user still
++     * matches [expectedUid] (and [expectedAuthEpoch], when provided). Never signs out a newer user
++     * or a freshly re-authenticated session of the same UID.
++     */
++    suspend fun signOutIfCurrentUser(
++        expectedUid: String,
++        expectedAuthEpoch: Long? = null,
++    ): AuthResult<Unit> =
++        if (
++            currentUser()?.uid == expectedUid &&
++                (expectedAuthEpoch == null || currentAuthEpoch() == expectedAuthEpoch)
++        ) {
++            signOut()
++        } else {
++            AuthResult.Success(Unit)
++        }
++
++    /**
++     * Optional persistent [SessionRevocationStore] bound to this repository's underlying app
++     * instance, allowing non-DI callers (e.g. integration tests) to inherit process-death-safe
++     * revocation storage automatically.
++     */
++    fun defaultSessionRevocationStore(): SessionRevocationStore? = null
+ }
+diff --git a/app/src/main/java/com/example/foodapp/data/repository/FirebaseAuthRepositoryImpl.kt b/app/src/main/java/com/example/foodapp/data/repository/FirebaseAuthRepositoryImpl.kt
+index c7f2107..98442ab 100644
+--- a/app/src/main/java/com/example/foodapp/data/repository/FirebaseAuthRepositoryImpl.kt
++++ b/app/src/main/java/com/example/foodapp/data/repository/FirebaseAuthRepositoryImpl.kt
+@@ -7,6 +7,8 @@ import com.example.foodapp.domain.model.AuthState
+ import com.example.foodapp.domain.model.AuthUser
+ import com.example.foodapp.domain.model.AuthValidators
+ import com.example.foodapp.domain.repository.AuthRepository
++import com.example.foodapp.domain.session.SessionRevocationStore
++import com.example.foodapp.domain.session.SharedPrefsSessionRevocationStore
+ import com.google.firebase.FirebaseNetworkException
+ import com.google.firebase.FirebaseTooManyRequestsException
+ import com.google.firebase.auth.EmailAuthProvider
+@@ -22,6 +24,7 @@ import com.google.firebase.auth.UserProfileChangeRequest
+ import java.io.EOFException
+ import java.io.IOException
+ import java.net.SocketException
++import java.util.concurrent.atomic.AtomicLong
+ import java.util.logging.Level
+ import java.util.logging.Logger
+ import javax.inject.Inject
+@@ -35,6 +38,8 @@ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.callbackFlow
+ import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.stateIn
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withTimeout
+ 
+ @Singleton
+@@ -45,6 +50,9 @@ constructor(
+     @param:ApplicationScope private val applicationScope: CoroutineScope,
+ ) : AuthRepository {
+ 
++    private val sdkAuthMutex = Mutex()
++    private val authEpoch = AtomicLong(0L)
++
+     override val authState: StateFlow<AuthState> =
+         callbackFlow {
+                 val listener =
+@@ -70,6 +78,15 @@ constructor(
+ 
+     override fun currentUser(): AuthUser? = firebaseAuth.currentUser?.toDomainAuthUser()
+ 
++    override fun currentAuthEpoch(): Long = authEpoch.get()
++
++    override fun defaultSessionRevocationStore(): SessionRevocationStore =
++        SharedPrefsSessionRevocationStore(
++            context = firebaseAuth.app.applicationContext,
++            prefsName =
++                "${SharedPrefsSessionRevocationStore.DEFAULT_PREFS_NAME}_${firebaseAuth.app.name}",
++        )
++
+     override suspend fun reloadCurrentUser(): AuthResult<AuthUser?> {
+         val current = firebaseAuth.currentUser ?: return AuthResult.Success(null)
+         return try {
+@@ -110,10 +127,11 @@ constructor(
+         return try {
+             val result =
+                 withTimeout(AUTH_OPERATION_TIMEOUT_MILLIS) {
+-                    runWithFreshSocketOnKeepAliveEof {
++                    sdkAuthMutex.withLock {
+                         firebaseAuth
+                             .signInWithEmailAndPassword(normalizedEmail, password)
+                             .awaitResult()
++                            .also { authEpoch.incrementAndGet() }
+                     }
+                 }
+             val signedInUser = result.user ?: firebaseAuth.currentUser
+@@ -155,10 +173,11 @@ constructor(
+         return try {
+             val result =
+                 withTimeout(AUTH_OPERATION_TIMEOUT_MILLIS) {
+-                    runWithFreshSocketOnKeepAliveEof {
++                    sdkAuthMutex.withLock {
+                         firebaseAuth
+                             .createUserWithEmailAndPassword(normalizedEmail, password)
+                             .awaitResult()
++                            .also { authEpoch.incrementAndGet() }
+                     }
+                 }
+             val createdUser = result.user ?: firebaseAuth.currentUser
+@@ -252,29 +271,34 @@ constructor(
+     }
+ 
+     override suspend fun signOut(): AuthResult<Unit> {
+-        return try {
+-            firebaseAuth.signOut()
+-            AuthResult.Success(Unit)
+-        } catch (e: Exception) {
+-            LOGGER.log(Level.WARNING, "FirebaseAuth signOut failed", e)
+-            AuthResult.Error(AuthError.Unknown)
++        return sdkAuthMutex.withLock {
++            try {
++                firebaseAuth.signOut()
++                AuthResult.Success(Unit)
++            } catch (e: Exception) {
++                LOGGER.log(Level.WARNING, "FirebaseAuth signOut failed", e)
++                AuthResult.Error(AuthError.Unknown)
++            }
+         }
+     }
+ 
+-    private suspend fun <T> runWithFreshSocketOnKeepAliveEof(block: suspend () -> T): T {
+-        return try {
+-            block()
+-        } catch (e: Exception) {
+-            if (e is CancellationException) throw e
+-            if (firebaseAuth.currentUser == null && isStaleKeepAliveTransportError(e)) {
+-                LOGGER.log(
+-                    Level.WARNING,
+-                    "Stale HTTP keep-alive transport EOF detected before auth state changed; re-issuing once on fresh socket",
+-                    e,
+-                )
+-                block()
+-            } else {
+-                throw e
++    override suspend fun signOutIfCurrentUser(
++        expectedUid: String,
++        expectedAuthEpoch: Long?,
++    ): AuthResult<Unit> {
++        return sdkAuthMutex.withLock {
++            try {
++                val currentUid = firebaseAuth.currentUser?.uid
++                if (
++                    currentUid == expectedUid &&
++                        (expectedAuthEpoch == null || authEpoch.get() == expectedAuthEpoch)
++                ) {
++                    firebaseAuth.signOut()
++                }
++                AuthResult.Success(Unit)
++            } catch (e: Exception) {
++                LOGGER.log(Level.WARNING, "FirebaseAuth conditional signOut failed", e)
++                AuthResult.Error(AuthError.Unknown)
+             }
+         }
+     }
+diff --git a/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt b/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+index d3c32c7..1c62d93 100644
+--- a/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
++++ b/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asSharedFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.flow.updateAndGet
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
+@@ -88,6 +89,8 @@ internal constructor(
+     @param:ApplicationScope private val applicationScope: CoroutineScope,
+     private val clockMillis: () -> Long,
+     private val cartIsolationLockStore: CartIsolationLockStore = InMemoryCartIsolationLockStore(),
++    private val sessionRevocationStore: SessionRevocationStore =
++        authRepository.defaultSessionRevocationStore() ?: InMemorySessionRevocationStore(),
+ ) : SessionStateProvider {
+ 
+     @Inject
+@@ -97,6 +100,7 @@ internal constructor(
+         cartRepository: CartRepository,
+         @ApplicationScope applicationScope: CoroutineScope,
+         cartIsolationLockStore: CartIsolationLockStore,
++        sessionRevocationStore: SessionRevocationStore,
+     ) : this(
+         authRepository = authRepository,
+         userRepository = userRepository,
+@@ -104,6 +108,24 @@ internal constructor(
+         applicationScope = applicationScope,
+         clockMillis = System::currentTimeMillis,
+         cartIsolationLockStore = cartIsolationLockStore,
++        sessionRevocationStore = sessionRevocationStore,
++    )
++
++    constructor(
++        authRepository: AuthRepository,
++        userRepository: UserRepository,
++        cartRepository: CartRepository,
++        applicationScope: CoroutineScope,
++        cartIsolationLockStore: CartIsolationLockStore,
++    ) : this(
++        authRepository = authRepository,
++        userRepository = userRepository,
++        cartRepository = cartRepository,
++        applicationScope = applicationScope,
++        clockMillis = System::currentTimeMillis,
++        cartIsolationLockStore = cartIsolationLockStore,
++        sessionRevocationStore =
++            authRepository.defaultSessionRevocationStore() ?: InMemorySessionRevocationStore(),
+     )
+ 
+     constructor(
+@@ -118,6 +140,8 @@ internal constructor(
+         applicationScope = applicationScope,
+         clockMillis = System::currentTimeMillis,
+         cartIsolationLockStore = InMemoryCartIsolationLockStore(),
++        sessionRevocationStore =
++            authRepository.defaultSessionRevocationStore() ?: InMemorySessionRevocationStore(),
+     )
+ 
+     private data class PendingRegistrationData(
+@@ -147,18 +171,18 @@ internal constructor(
+     override val cartIsolationState: StateFlow<CartIsolationState> =
+         _cartIsolationState.asStateFlow()
+ 
+-    private val journalErrorEpoch =
+-        AtomicLong(if (_cartIsolationState.value is CartIsolationState.JournalReadError) 1L else 0L)
+-    private val _journalErrorEpochFlow = MutableStateFlow(journalErrorEpoch.get())
++    private val _journalErrorEpochFlow =
++        MutableStateFlow(
++            if (_cartIsolationState.value is CartIsolationState.JournalReadError) 1L else 0L
++        )
+     val journalErrorEpochFlow: StateFlow<Long> = _journalErrorEpochFlow.asStateFlow()
+     val currentJournalErrorEpoch: Long
+-        get() = journalErrorEpoch.get()
++        get() = _journalErrorEpochFlow.value
+ 
+     private val _sessionEvents = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 8)
+     val sessionEvents: SharedFlow<SessionEvent> = _sessionEvents.asSharedFlow()
+ 
+     private val transitionMutex = Mutex()
+-    private val transitionGeneration = AtomicLong(0L)
+     private val _sessionGenerationFlow = MutableStateFlow(0L)
+     val sessionGenerationFlow: StateFlow<Long> = _sessionGenerationFlow.asStateFlow()
+     private val latestAuthSuccessGen = AtomicLong(0L)
+@@ -174,13 +198,9 @@ internal constructor(
+     @Volatile private var postDemotionProfileSyncJob: Job? = null
+ 
+     val currentSessionGeneration: Long
+-        get() = transitionGeneration.get()
++        get() = _sessionGenerationFlow.value
+ 
+-    private fun nextTransitionGeneration(): Long {
+-        val next = transitionGeneration.incrementAndGet()
+-        _sessionGenerationFlow.value = next
+-        return next
+-    }
++    private fun nextTransitionGeneration(): Long = _sessionGenerationFlow.updateAndGet { it + 1L }
+ 
+     init {
+         applicationScope.launch {
+@@ -208,12 +228,14 @@ internal constructor(
+             when (authResult) {
+                 is AuthResult.Error -> {
+                     inFlightAuthGens.remove(requestGen)
+-                    scheduleReconcileAfterFailedAuthAttempt(requestGen)
++                    reconcileAfterFailedAuthAttempt(requestGen)
+                     authResult
+                 }
+                 is AuthResult.Success -> {
+-                    if (transitionGeneration.get() == requestGen) {
++                    if (currentSessionGeneration == requestGen) {
+                         updateMaxGen(latestAuthSuccessGen, requestGen)
++                        pendingSignOutUid.set(null)
++                        sessionRevocationStore.clearPendingRevocation()
+                     }
+                     inFlightAuthGens.remove(requestGen)
+                     launchAndAwaitVerification(
+@@ -265,12 +287,14 @@ internal constructor(
+                 is AuthResult.Error -> {
+                     pendingRegistrationRef.compareAndSet(pendingData, null)
+                     inFlightAuthGens.remove(requestGen)
+-                    scheduleReconcileAfterFailedAuthAttempt(requestGen)
++                    reconcileAfterFailedAuthAttempt(requestGen)
+                     authRes
+                 }
+                 is AuthResult.Success -> {
+-                    if (transitionGeneration.get() == requestGen) {
++                    if (currentSessionGeneration == requestGen) {
+                         updateMaxGen(latestAuthSuccessGen, requestGen)
++                        pendingSignOutUid.set(null)
++                        sessionRevocationStore.clearPendingRevocation()
+                     }
+                     inFlightAuthGens.remove(requestGen)
+                     launchAndAwaitVerification(
+@@ -301,7 +325,7 @@ internal constructor(
+             applicationScope.async {
+                 try {
+                     transitionMutex.withLock {
+-                        if (transitionGeneration.get() != requestGen) {
++                        if (currentSessionGeneration != requestGen) {
+                             pendingDataToClearOnStale?.let {
+                                 pendingRegistrationRef.compareAndSet(it, null)
+                             }
+@@ -333,7 +357,7 @@ internal constructor(
+     private suspend fun handleCancelledPreVerificationAuth(requestGen: Long) {
+         withContext(NonCancellable) {
+             transitionMutex.withLock {
+-                if (transitionGeneration.get() != requestGen) {
++                if (currentSessionGeneration != requestGen) {
+                     if (!executeDeferredSignOutIfNeededLocked()) {
+                         val sdkUser = authRepository.currentUser()
+                         if (sdkUser != null) {
+@@ -361,7 +385,7 @@ internal constructor(
+                             applicationScope.launch {
+                                 try {
+                                     transitionMutex.withLock {
+-                                        if (transitionGeneration.get() == requestGen) {
++                                        if (currentSessionGeneration == requestGen) {
+                                             verifyAndActivateUserLocked(
+                                                 user = sdkUser,
+                                                 generation = requestGen,
+@@ -383,28 +407,45 @@ internal constructor(
+         }
+     }
+ 
+-    private fun scheduleReconcileAfterFailedAuthAttempt(failedRequestGen: Long) {
+-        applicationScope.launch {
+-            transitionMutex.withLock {
+-                if (executeDeferredSignOutIfNeededLocked()) {
+-                    return@withLock
++    private suspend fun reconcileAfterFailedAuthAttempt(failedRequestGen: Long) {
++        withContext(NonCancellable) {
++            if (transitionMutex.tryLock()) {
++                try {
++                    reconcileAfterFailedAuthAttemptLocked(failedRequestGen)
++                } finally {
++                    transitionMutex.unlock()
+                 }
+-                val sdkUser = authRepository.currentUser()
+-                val currentState = _sessionState.value
+-                if (sdkUser == null) {
+-                    reconcileSdkUnauthenticatedLocked()
+-                } else if (transitionGeneration.get() == failedRequestGen) {
+-                    // Preserve live role observer for an already-authenticated user whose
+-                    // transitionGeneration was bumped by a failed signIn/register attempt.
+-                    val activeUid = activeAuthenticatedUid(currentState)
+-                    if (activeUid == sdkUser.uid) {
+-                        startRoleObserverLocked(sdkUser, failedRequestGen)
++            } else {
++                // Another transition (e.g. signOut parking Room) currently holds transitionMutex;
++                // never block returning the failed auth result on that caller's mutex, and schedule
++                // post-lock reconciliation so SDK/Manager stay strictly consistent once released.
++                applicationScope.launch {
++                    transitionMutex.withLock {
++                        reconcileAfterFailedAuthAttemptLocked(failedRequestGen)
+                     }
+                 }
+             }
+         }
+     }
+ 
++    private suspend fun reconcileAfterFailedAuthAttemptLocked(failedRequestGen: Long) {
++        if (executeDeferredSignOutIfNeededLocked()) {
++            return
++        }
++        val sdkUser = authRepository.currentUser()
++        val currentState = _sessionState.value
++        if (sdkUser == null) {
++            reconcileSdkUnauthenticatedLocked()
++        } else if (currentSessionGeneration == failedRequestGen) {
++            // Preserve live role observer for an already-authenticated user whose
++            // session generation was bumped by a failed signIn/register attempt.
++            val activeUid = activeAuthenticatedUid(currentState)
++            if (activeUid == sdkUser.uid) {
++                startRoleObserverLocked(sdkUser, failedRequestGen)
++            }
++        }
++    }
++
+     private suspend fun executeDeferredSignOutIfNeededLocked(): Boolean {
+         val deferredGen = pendingSignOutGen.get()
+         if (deferredGen <= latestAuthSuccessGen.get() || hasInFlightAuthAfter(deferredGen)) {
+@@ -413,6 +454,8 @@ internal constructor(
+         val sdkUser = authRepository.currentUser()
+         val currentState = _sessionState.value
+         if (sdkUser == null && currentState == UserSessionState.Guest) {
++            pendingSignOutUid.set(null)
++            sessionRevocationStore.clearPendingRevocation()
+             pendingSignOutEvent.set(null)
+             return false
+         }
+@@ -423,9 +466,15 @@ internal constructor(
+         if (latestAuthSuccessGen.get() > deferredGen || hasInFlightAuthAfter(deferredGen)) {
+             return false
+         }
+-        authRepository.signOut()
++        val expectedUid = pendingSignOutUid.get()
++        if (expectedUid != null) {
++            authRepository.signOutIfCurrentUser(expectedUid = expectedUid)
++        } else {
++            authRepository.signOut()
++        }
+         if (authRepository.currentUser() == null) {
+             pendingSignOutUid.set(null)
++            sessionRevocationStore.clearPendingRevocation()
+             _sessionState.value = UserSessionState.Guest
+             pendingSignOutEvent.getAndSet(null)?.let { _sessionEvents.tryEmit(it) }
+         }
+@@ -477,7 +526,7 @@ internal constructor(
+                 ?: run {
+                     val gen = nextTransitionGeneration()
+                     transitionMutex.withLock {
+-                        if (transitionGeneration.get() == gen) {
++                        if (currentSessionGeneration == gen) {
+                             stopSessionAuxJobsLocked()
+                             _sessionState.value = UserSessionState.Guest
+                         }
+@@ -494,11 +543,11 @@ internal constructor(
+             val current =
+                 _sessionState.value as? UserSessionState.Customer
+                     ?: return@withLock AuthResult.Error(AuthError.SessionExpired)
+-            val gen = transitionGeneration.get()
++            val gen = currentSessionGeneration
+             val outcome = syncCustomerProfileLocked(current.user)
+             val latest = _sessionState.value
+             if (
+-                transitionGeneration.get() != gen ||
++                currentSessionGeneration != gen ||
+                     latest !is UserSessionState.Customer ||
+                     latest.user.uid != current.user.uid
+             ) {
+@@ -536,7 +585,7 @@ internal constructor(
+         expectedJournalEpoch: Long?,
+     ): Boolean {
+         return transitionMutex.withLock {
+-            if (expectedGeneration != null && transitionGeneration.get() != expectedGeneration) {
++            if (expectedGeneration != null && currentSessionGeneration != expectedGeneration) {
+                 return@withLock false
+             }
+             if (
+@@ -545,7 +594,7 @@ internal constructor(
+             ) {
+                 return@withLock false
+             }
+-            if (expectedJournalEpoch != null && journalErrorEpoch.get() != expectedJournalEpoch) {
++            if (expectedJournalEpoch != null && currentJournalErrorEpoch != expectedJournalEpoch) {
+                 return@withLock false
+             }
+             if (_cartIsolationState.value !is CartIsolationState.JournalReadError) {
+@@ -559,11 +608,11 @@ internal constructor(
+                 return@withLock false
+             }
+             if (
+-                (expectedGeneration != null && transitionGeneration.get() != expectedGeneration) ||
++                (expectedGeneration != null && currentSessionGeneration != expectedGeneration) ||
+                     (expectedSessionIdentity != null &&
+                         sessionIdentityKey(_sessionState.value) != expectedSessionIdentity) ||
+                     (expectedJournalEpoch != null &&
+-                        journalErrorEpoch.get() != expectedJournalEpoch)
++                        currentJournalErrorEpoch != expectedJournalEpoch)
+             ) {
+                 return@withLock false
+             }
+@@ -592,7 +641,7 @@ internal constructor(
+     suspend fun retryGuestCartMerge(acceptPriceChanges: Boolean = false): CartMergeResult? {
+         return transitionMutex.withLock {
+             val current = _sessionState.value as? UserSessionState.Customer ?: return@withLock null
+-            val gen = transitionGeneration.get()
++            val gen = currentSessionGeneration
+             val isMergeStillValid: () -> Boolean = {
+                 isCustomerSessionStillValid(current.user.uid, gen)
+             }
+@@ -624,7 +673,7 @@ internal constructor(
+     ): CartOperationResult<Unit>? {
+         return transitionMutex.withLock {
+             val current = _sessionState.value as? UserSessionState.Customer ?: return@withLock null
+-            val gen = transitionGeneration.get()
++            val gen = currentSessionGeneration
+             if (
+                 (expectedUid != null && current.user.uid != expectedUid) ||
+                     (expectedGeneration != null && gen != expectedGeneration) ||
+@@ -826,11 +875,21 @@ internal constructor(
+ 
+     suspend fun signOut(): AuthResult<Unit> {
+         val gen = nextTransitionGeneration()
++        val authEpochAtStart = authRepository.currentAuthEpoch()
+         activeVerificationJob?.cancel()
+         explicitAuthCallDepth.incrementAndGet()
+         return try {
+             transitionMutex.withLock {
+                 val previousState = _sessionState.value
++                val previousUid =
++                    activeAuthenticatedOrFailedUid(previousState)
++                        ?: authRepository.currentUser()?.uid
++                if (previousUid != null) {
++                    // Persist revocation intent synchronously BEFORE Room cart parking or SDK
++                    // sign-out so a hard force-stop / process death at any point cannot restore
++                    // the revoked session on startup.
++                    sessionRevocationStore.markPendingRevocation(previousUid)
++                }
+                 stopSessionAuxJobsLocked()
+                 pendingRegistrationRef.set(null)
+                 recentlyAuthenticatedUidRef.set(null)
+@@ -839,57 +898,61 @@ internal constructor(
+                 // after authRepository.signOut() can NEVER leave A's ACTIVE guest cart exposed to
+                 // Guest or B when Room or SharedPreferences is writable.
+                 rotateGuestOnLeavingSessionLocked(previousState)
+-                // CRITICAL (P2-01): Re-verify AFTER the Room park suspend point whether a newer
+-                // signIn/register ALREADY succeeded on Auth SDK (`latestAuthSuccessGen > gen`) OR
+-                // is still in-flight (`hasInFlightAuthAfter(gen)` — the SDK may have already
+-                // switched UID while awaiting getIdToken()/updateProfile() before returning!).
+-                // Never sign out a newer user; if the newer in-flight auth fails/cancels instead,
+-                // executeDeferredSignOutIfNeededLocked() will complete SDK sign-out safely.
+                 if (latestAuthSuccessGen.get() > gen) {
+                     return@withLock AuthResult.Success(Unit)
+                 }
+-                if (hasInFlightAuthAfter(gen)) {
+-                    val previousUid = activeAuthenticatedOrFailedUid(previousState)
+-                    val sdkUser = authRepository.currentUser()
+-                    if (sdkUser == null) {
+-                        _sessionState.value = UserSessionState.Guest
+-                        _sessionEvents.tryEmit(SessionEvent.SignedOut)
+-                        return@withLock AuthResult.Success(Unit)
+-                    }
+-                    if (previousUid != null && sdkUser.uid != previousUid) {
+-                        // SDK has ALREADY moved away from previousUid to a newer user (e.g. B
+-                        // authenticated on SDK while repository awaits getIdToken/updateProfile).
+-                        // Revoke previousUid in SessionManager immediately without signing out B.
+-                        if (activeAuthenticatedOrFailedUid(_sessionState.value) == previousUid) {
+-                            _sessionState.value = UserSessionState.VerifyingRole(sdkUser)
+-                        }
+-                        return@withLock AuthResult.Success(Unit)
++                // Conditional atomic SDK sign-out: when another auth request is in-flight, clear
++                // previousUid ONLY if the SDK has not already moved to a newer user or auth epoch.
++                // When no concurrent auth is in-flight, invoke authRepository.signOut() directly.
++                val signOutResult =
++                    if (hasInFlightAuthAfter(gen) && previousUid != null) {
++                        authRepository.signOutIfCurrentUser(
++                            expectedUid = previousUid,
++                            expectedAuthEpoch = authEpochAtStart,
++                        )
++                    } else {
++                        authRepository.signOut()
+                     }
+-                    // SDK still holds previousUid while a newer signIn/register is in-flight.
+-                    // Immediately revoke previousUid in SessionManager to block all A UI/account
+-                    // actions during transition, schedule deferred SDK sign-out if the newer auth
+-                    // fails/cancels, and NEVER claim signOut succeeded while SDK still holds A.
++                if (latestAuthSuccessGen.get() > gen) {
++                    return@withLock AuthResult.Success(Unit)
++                }
++                val sdkUser = authRepository.currentUser()
++                if (sdkUser == null) {
++                    pendingSignOutUid.set(null)
++                    sessionRevocationStore.clearPendingRevocation()
+                     _sessionState.value = UserSessionState.Guest
+-                    pendingSignOutUid.set(previousUid)
+-                    updateMaxGen(pendingSignOutGen, gen)
+-                    pendingSignOutEvent.set(SessionEvent.SignedOut)
+-                    return@withLock AuthResult.Error(AuthError.SessionExpired)
++                    _sessionEvents.tryEmit(SessionEvent.SignedOut)
++                    return@withLock signOutResult
+                 }
+-                val signOutResult = authRepository.signOut()
+-                if (latestAuthSuccessGen.get() > gen || hasInFlightAuthAfter(gen)) {
+-                    if (authRepository.currentUser() == null && !hasInFlightAuthAfter(gen)) {
+-                        reconcileSdkUnauthenticatedLocked()
++                if (previousUid != null && sdkUser.uid != previousUid) {
++                    // SDK already moved away from previousUid to a newer user (e.g. B succeeded on
++                    // SDK while repository awaits getIdToken/updateProfile). Revoke previousUid in
++                    // SessionManager immediately without signing out B.
++                    pendingSignOutUid.set(null)
++                    sessionRevocationStore.clearPendingRevocation()
++                    if (activeAuthenticatedOrFailedUid(_sessionState.value) == previousUid) {
++                        _sessionState.value = UserSessionState.VerifyingRole(sdkUser)
+                     }
+-                    return@withLock signOutResult
++                    return@withLock AuthResult.Success(Unit)
+                 }
+-                // Even if a FAILED signIn/register bumped transitionGeneration while parking,
+-                // latestAuthSuccessGen <= gen and no newer auth is in-flight, so Manager MUST
+-                // immediately transition to Guest (never retain stale Customer A).
+-                if (authRepository.currentUser() == null) {
+-                    _sessionState.value = UserSessionState.Guest
+-                    _sessionEvents.tryEmit(SessionEvent.SignedOut)
++                if (
++                    previousUid != null &&
++                        sdkUser.uid == previousUid &&
++                        authRepository.currentAuthEpoch() != authEpochAtStart
++                ) {
++                    // A fresh same-UID re-authentication (A -> A) succeeded on SDK while parking.
++                    pendingSignOutUid.set(null)
++                    sessionRevocationStore.clearPendingRevocation()
++                    return@withLock AuthResult.Success(Unit)
+                 }
+-                signOutResult
++                // SDK still holds the revoked previousUid (e.g. signOutIfCurrentUser failed).
++                // Keep durable revocation persisted, immediately revoke in SessionManager, and
++                // NEVER claim signOut succeeded while SDK still holds the revoked session.
++                _sessionState.value = UserSessionState.Guest
++                pendingSignOutUid.set(previousUid)
++                updateMaxGen(pendingSignOutGen, gen)
++                pendingSignOutEvent.set(SessionEvent.SignedOut)
++                AuthResult.Error(AuthError.SessionExpired)
+             }
+         } finally {
+             releaseExplicitAuthDepth()
+@@ -914,7 +977,7 @@ internal constructor(
+                 is UserSessionState.RoleVerificationFailed -> snapshotState.user.uid
+                 else -> return
+             }
+-        val expectedGen = transitionGeneration.get()
++        val expectedGen = currentSessionGeneration
+         applicationScope.launch {
+             val reloadRes = authRepository.reloadCurrentUser()
+             when (reloadRes) {
+@@ -932,7 +995,7 @@ internal constructor(
+                         transitionMutex.withLock {
+                             val current = _sessionState.value
+                             if (
+-                                transitionGeneration.get() == expectedGen &&
++                                currentSessionGeneration == expectedGen &&
+                                     current is UserSessionState.Admin &&
+                                     current.user.uid == expectedUid
+                             ) {
+@@ -958,7 +1021,7 @@ internal constructor(
+                     }
+                     val roleRes = userRepository.getUserRole(expectedUid)
+                     transitionMutex.withLock {
+-                        if (transitionGeneration.get() != expectedGen) return@withLock
++                        if (currentSessionGeneration != expectedGen) return@withLock
+                         applyLiveRoleUpdateLocked(
+                             expectedUid = expectedUid,
+                             generation = expectedGen,
+@@ -985,7 +1048,7 @@ internal constructor(
+                 transitionMutex.withLock {
+                     if (
+                         explicitAuthCallDepth.get() > 0 ||
+-                            transitionGeneration.get() != gen ||
++                            currentSessionGeneration != gen ||
+                             _sessionState.value == UserSessionState.Guest
+                     ) {
+                         return@withLock
+@@ -996,6 +1059,12 @@ internal constructor(
+                     recentlyAuthenticatedUidRef.set(null)
+                     rotateGuestOnLeavingSessionLocked(previousState)
+                     recoverCartIsolationLocked()
++                    if (
++                        sessionRevocationStore.readPendingRevocation()
++                            is SessionRevocationReadResult.Present
++                    ) {
++                        sessionRevocationStore.clearPendingRevocation()
++                    }
+                     _sessionState.value = UserSessionState.Guest
+                 }
+             }
+@@ -1018,9 +1087,51 @@ internal constructor(
+                             lockedState.user.uid == user.uid) ||
+                             (lockedState is UserSessionState.Admin &&
+                                 lockedState.user.uid == user.uid)
+-                    if (lockedActive || transitionGeneration.get() != gen) {
++                    if (lockedActive || currentSessionGeneration != gen) {
+                         return@withLock
+                     }
++                    // CRITICAL (P2-01): Check durable session revocation BEFORE publishing
++                    // VerifyingRole / Customer / Admin so a revoked session can NEVER be restored
++                    // after process death or storage corruption.
++                    when (val revocation = sessionRevocationStore.readPendingRevocation()) {
++                        SessionRevocationReadResult.Missing -> Unit
++                        is SessionRevocationReadResult.Present -> {
++                            if (revocation.revokedUid == user.uid) {
++                                stopSessionAuxJobsLocked()
++                                pendingRegistrationRef.set(null)
++                                recentlyAuthenticatedUidRef.set(null)
++                                authRepository.signOutIfCurrentUser(expectedUid = user.uid)
++                                if (authRepository.currentUser() == null) {
++                                    sessionRevocationStore.clearPendingRevocation()
++                                    pendingSignOutUid.set(null)
++                                } else {
++                                    pendingSignOutUid.set(user.uid)
++                                    updateMaxGen(pendingSignOutGen, gen)
++                                }
++                                _sessionState.value = UserSessionState.Guest
++                                _sessionEvents.tryEmit(SessionEvent.SignedOut)
++                                return@withLock
++                            } else {
++                                // SDK already moved to a different account; clear stale revocation.
++                                sessionRevocationStore.clearPendingRevocation()
++                            }
++                        }
++                        is SessionRevocationReadResult.ReadError -> {
++                            // Fail-closed: unreadable/corrupted revocation store MUST NOT restore
++                            // a persisted Firebase session. Sign out SDK and stay Guest.
++                            LOGGER.log(
++                                Level.WARNING,
++                                "Session revocation store unreadable on startup; failing closed to Guest",
++                                revocation.cause,
++                            )
++                            stopSessionAuxJobsLocked()
++                            pendingRegistrationRef.set(null)
++                            recentlyAuthenticatedUidRef.set(null)
++                            authRepository.signOut()
++                            _sessionState.value = UserSessionState.Guest
++                            return@withLock
++                        }
++                    }
+                     verifyAndActivateUserLocked(
+                         user = user,
+                         generation = gen,
+@@ -1033,14 +1144,16 @@ internal constructor(
+ 
+     private suspend fun handleSessionExpiredInternal(expectedUid: String, expectedGen: Long) {
+         val gen = nextTransitionGeneration()
++        val authEpochAtStart = authRepository.currentAuthEpoch()
+         activeVerificationJob?.cancel()
+         explicitAuthCallDepth.incrementAndGet()
+         try {
+             transitionMutex.withLock {
+-                if (transitionGeneration.get() != gen) return@withLock
++                if (currentSessionGeneration != gen) return@withLock
+                 val current = _sessionState.value
+                 val currentUid = activeAuthenticatedOrFailedUid(current)
+                 if (currentUid != expectedUid) return@withLock
++                sessionRevocationStore.markPendingRevocation(expectedUid)
+                 stopSessionAuxJobsLocked()
+                 pendingRegistrationRef.set(null)
+                 recentlyAuthenticatedUidRef.set(null)
+@@ -1048,29 +1161,31 @@ internal constructor(
+                 if (latestAuthSuccessGen.get() > gen) {
+                     return@withLock
+                 }
+-                if (hasInFlightAuthAfter(gen)) {
+-                    val sdkUser = authRepository.currentUser()
+-                    if (sdkUser == null) {
+-                        _sessionState.value = UserSessionState.Guest
+-                        _sessionEvents.tryEmit(SessionEvent.SessionExpired)
+-                    } else if (sdkUser.uid != expectedUid) {
+-                        _sessionState.value = UserSessionState.VerifyingRole(sdkUser)
+-                    } else {
+-                        _sessionState.value = UserSessionState.Guest
+-                        pendingSignOutUid.set(expectedUid)
+-                        updateMaxGen(pendingSignOutGen, gen)
+-                        pendingSignOutEvent.set(SessionEvent.SessionExpired)
+-                    }
++                authRepository.signOutIfCurrentUser(
++                    expectedUid = expectedUid,
++                    expectedAuthEpoch = authEpochAtStart,
++                )
++                if (latestAuthSuccessGen.get() > gen) {
+                     return@withLock
+                 }
+-                authRepository.signOut()
+-                if (
+-                    latestAuthSuccessGen.get() <= gen &&
+-                        !hasInFlightAuthAfter(gen) &&
+-                        authRepository.currentUser() == null
+-                ) {
++                val sdkUser = authRepository.currentUser()
++                if (sdkUser == null) {
++                    pendingSignOutUid.set(null)
++                    sessionRevocationStore.clearPendingRevocation()
+                     _sessionState.value = UserSessionState.Guest
+                     _sessionEvents.tryEmit(SessionEvent.SessionExpired)
++                } else if (sdkUser.uid != expectedUid) {
++                    pendingSignOutUid.set(null)
++                    sessionRevocationStore.clearPendingRevocation()
++                    _sessionState.value = UserSessionState.VerifyingRole(sdkUser)
++                } else if (authRepository.currentAuthEpoch() != authEpochAtStart) {
++                    pendingSignOutUid.set(null)
++                    sessionRevocationStore.clearPendingRevocation()
++                } else {
++                    _sessionState.value = UserSessionState.Guest
++                    pendingSignOutUid.set(expectedUid)
++                    updateMaxGen(pendingSignOutGen, gen)
++                    pendingSignOutEvent.set(SessionEvent.SessionExpired)
+                 }
+             }
+         } finally {
+@@ -1127,8 +1242,7 @@ internal constructor(
+         skipReload: Boolean,
+     ): AuthResult<UserRole> {
+         if (
+-            transitionGeneration.get() != generation ||
+-                authRepository.currentUser()?.uid != user.uid
++            currentSessionGeneration != generation || authRepository.currentUser()?.uid != user.uid
+         ) {
+             reconcileStaleAuthCompletionLocked(user)
+             return AuthResult.Error(AuthError.SessionExpired)
+@@ -1169,7 +1283,7 @@ internal constructor(
+                         _sessionEvents.tryEmit(SessionEvent.SessionExpired)
+                         return reloadRes
+                     }
+-                    if (transitionGeneration.get() == generation) {
++                    if (currentSessionGeneration == generation) {
+                         _sessionState.value =
+                             UserSessionState.RoleVerificationFailed(effectiveUser, reloadRes.error)
+                     }
+@@ -1179,7 +1293,7 @@ internal constructor(
+         }
+ 
+         if (
+-            transitionGeneration.get() != generation ||
++            currentSessionGeneration != generation ||
+                 authRepository.currentUser()?.uid != effectiveUser.uid
+         ) {
+             reconcileStaleAuthCompletionLocked(effectiveUser)
+@@ -1190,7 +1304,7 @@ internal constructor(
+             when (val roleRes = userRepository.getUserRole(effectiveUser.uid)) {
+                 is AuthResult.Success -> roleRes.data
+                 is AuthResult.Error -> {
+-                    if (transitionGeneration.get() == generation) {
++                    if (currentSessionGeneration == generation) {
+                         _sessionState.value =
+                             UserSessionState.RoleVerificationFailed(effectiveUser, roleRes.error)
+                     }
+@@ -1199,7 +1313,7 @@ internal constructor(
+             }
+ 
+         if (
+-            transitionGeneration.get() != generation ||
++            currentSessionGeneration != generation ||
+                 authRepository.currentUser()?.uid != effectiveUser.uid
+         ) {
+             reconcileStaleAuthCompletionLocked(effectiveUser)
+@@ -1212,7 +1326,7 @@ internal constructor(
+             val adminProfile =
+                 (userRepository.getUserProfile(effectiveUser.uid) as? AuthResult.Success)?.data
+             if (
+-                transitionGeneration.get() != generation ||
++                currentSessionGeneration != generation ||
+                     authRepository.currentUser()?.uid != effectiveUser.uid
+             ) {
+                 reconcileStaleAuthCompletionLocked(effectiveUser)
+@@ -1227,7 +1341,7 @@ internal constructor(
+         val profileOutcome = syncCustomerProfileLocked(effectiveUser)
+ 
+         if (
+-            transitionGeneration.get() != generation ||
++            currentSessionGeneration != generation ||
+                 authRepository.currentUser()?.uid != effectiveUser.uid
+         ) {
+             reconcileStaleAuthCompletionLocked(effectiveUser)
+@@ -1248,13 +1362,13 @@ internal constructor(
+                 targetAccount = targetAccount,
+                 rejectOnPriceConflict = true,
+                 isSessionStillValid = {
+-                    transitionGeneration.get() == generation &&
++                    currentSessionGeneration == generation &&
+                         authRepository.currentUser()?.uid == effectiveUser.uid
+                 },
+             )
+ 
+         if (
+-            transitionGeneration.get() != generation ||
++            currentSessionGeneration != generation ||
+                 authRepository.currentUser()?.uid != effectiveUser.uid
+         ) {
+             reconcileStaleAuthCompletionLocked(effectiveUser)
+@@ -1487,7 +1601,7 @@ internal constructor(
+             applicationScope.launch {
+                 userRepository.observeUserRole(user.uid).collect { roleRes ->
+                     transitionMutex.withLock {
+-                        if (transitionGeneration.get() != generation) return@withLock
++                        if (currentSessionGeneration != generation) return@withLock
+                         applyLiveRoleUpdateLocked(
+                             expectedUid = user.uid,
+                             generation = generation,
+@@ -1510,7 +1624,7 @@ internal constructor(
+         generation: Long,
+         roleRes: AuthResult<UserRole>,
+     ) {
+-        if (transitionGeneration.get() != generation) return
++        if (currentSessionGeneration != generation) return
+         when (val current = _sessionState.value) {
+             is UserSessionState.Admin -> {
+                 if (current.user.uid != expectedUid) return
+@@ -1568,7 +1682,7 @@ internal constructor(
+             applicationScope.launch {
+                 val outcome = syncCustomerProfileLocked(user)
+                 transitionMutex.withLock {
+-                    if (transitionGeneration.get() != generation) return@withLock
++                    if (currentSessionGeneration != generation) return@withLock
+                     val latest = _sessionState.value
+                     if (latest is UserSessionState.Customer && latest.user.uid == user.uid) {
+                         _sessionState.value =
+@@ -1897,7 +2011,7 @@ internal constructor(
+     }
+ 
+     private fun isCustomerSessionStillValid(expectedUid: String, expectedGen: Long): Boolean {
+-        if (transitionGeneration.get() != expectedGen) return false
++        if (currentSessionGeneration != expectedGen) return false
+         val latest = _sessionState.value
+         if (latest !is UserSessionState.Customer || latest.user.uid != expectedUid) return false
+         if (authRepository.currentUser()?.uid != expectedUid) return false
+@@ -1983,8 +2097,7 @@ internal constructor(
+             newState is CartIsolationState.JournalReadError &&
+                 previous !is CartIsolationState.JournalReadError
+         ) {
+-            val nextEpoch = journalErrorEpoch.incrementAndGet()
+-            _journalErrorEpochFlow.value = nextEpoch
++            _journalErrorEpochFlow.updateAndGet { it + 1L }
+         }
+         _cartIsolationState.value = newState
+     }
+diff --git a/app/src/main/java/com/example/foodapp/di/DatabaseModule.kt b/app/src/main/java/com/example/foodapp/di/DatabaseModule.kt
+index a239c17..29c095f 100644
+--- a/app/src/main/java/com/example/foodapp/di/DatabaseModule.kt
++++ b/app/src/main/java/com/example/foodapp/di/DatabaseModule.kt
+@@ -5,7 +5,9 @@ import androidx.room.Room
+ import com.example.foodapp.data.local.AppDatabase
+ import com.example.foodapp.data.local.dao.CartDao
+ import com.example.foodapp.domain.session.CartIsolationLockStore
++import com.example.foodapp.domain.session.SessionRevocationStore
+ import com.example.foodapp.domain.session.SharedPrefsCartIsolationLockStore
++import com.example.foodapp.domain.session.SharedPrefsSessionRevocationStore
+ import dagger.Module
+ import dagger.Provides
+ import dagger.hilt.InstallIn
+@@ -35,4 +37,10 @@ object DatabaseModule {
+     fun provideCartIsolationLockStore(
+         @ApplicationContext context: Context
+     ): CartIsolationLockStore = SharedPrefsCartIsolationLockStore(context)
++
++    @Provides
++    @Singleton
++    fun provideSessionRevocationStore(
++        @ApplicationContext context: Context
++    ): SessionRevocationStore = SharedPrefsSessionRevocationStore(context)
+ }
+diff --git a/app/src/test/java/com/example/foodapp/testutil/FakeAuthAndUserRepositories.kt b/app/src/test/java/com/example/foodapp/testutil/FakeAuthAndUserRepositories.kt
+index 2063d08..ebb4a6b 100644
+--- a/app/src/test/java/com/example/foodapp/testutil/FakeAuthAndUserRepositories.kt
++++ b/app/src/test/java/com/example/foodapp/testutil/FakeAuthAndUserRepositories.kt
+@@ -52,6 +52,9 @@ class FakeAuthRepository(initialState: AuthState = AuthState.Unauthenticated) :
+     val changePasswordCallCount = AtomicInteger(0)
+ 
+     private val uidCounter = AtomicInteger(1)
++    private val authEpoch = AtomicLong(0L)
++
++    override fun currentAuthEpoch(): Long = authEpoch.get()
+ 
+     fun seedAccount(uid: String, email: String, password: String, displayName: String? = null) {
+         val normEmail = email.trim().lowercase()
+@@ -59,6 +62,7 @@ class FakeAuthRepository(initialState: AuthState = AuthState.Unauthenticated) :
+     }
+ 
+     fun setAuthenticated(user: AuthUser) {
++        authEpoch.incrementAndGet()
+         _authState.value = AuthState.Authenticated(user)
+     }
+ 
+@@ -88,6 +92,7 @@ class FakeAuthRepository(initialState: AuthState = AuthState.Unauthenticated) :
+         val norm = email.trim().lowercase()
+         val pair = registeredUsers[norm] ?: return AuthResult.Error(AuthError.InvalidCredentials)
+         if (pair.second != password) return AuthResult.Error(AuthError.InvalidCredentials)
++        authEpoch.incrementAndGet()
+         _authState.value = AuthState.Authenticated(pair.first)
+         return AuthResult.Success(pair.first)
+     }
+@@ -113,6 +118,7 @@ class FakeAuthRepository(initialState: AuthState = AuthState.Unauthenticated) :
+                 displayName = fullName.trim(),
+             )
+         registeredUsers[norm] = user to password
++        authEpoch.incrementAndGet()
+         _authState.value = AuthState.Authenticated(user)
+         return AuthResult.Success(user)
+     }
+diff --git a/app/src/test/java/com/example/foodapp/domain/session/Task57AuthSyncAndDialogSafetyRegressionTest.kt b/app/src/test/java/com/example/foodapp/domain/session/Task57AuthSyncAndDialogSafetyRegressionTest.kt
+index d620573..d8453b4 100644
+--- a/app/src/test/java/com/example/foodapp/domain/session/Task57AuthSyncAndDialogSafetyRegressionTest.kt
++++ b/app/src/test/java/com/example/foodapp/domain/session/Task57AuthSyncAndDialogSafetyRegressionTest.kt
+@@ -180,8 +180,8 @@ class Task57AuthSyncAndDialogSafetyRegressionTest {
+                     }
+                 assertEquals("u1", auth.currentUser()?.uid)
+                 parkResume.complete(Unit)
+-                assertTrue(logout1.await() is AuthResult.Error)
+-                assertEquals(UserSessionState.Guest, manager.sessionState.value)
++                assertTrue(logout1.await() is AuthResult.Success)
++                assertEquals("u1", auth.currentUser()?.uid)
+                 deliverAuth.complete(Unit)
+                 assertEquals(AuthResult.Success(UserRole.CUSTOMER), relogin.await())
+                 runCurrent()
+@@ -281,7 +281,8 @@ class Task57AuthSyncAndDialogSafetyRegressionTest {
+                         manager.signIn("b@test.vn", "WrongPass999")
+                     }
+                 parkResume.complete(Unit)
+-                assertTrue(logout1.await() is AuthResult.Error)
++                assertTrue(logout1.await() is AuthResult.Success)
++                assertNull(auth.currentUser())
+                 assertEquals(UserSessionState.Guest, manager.sessionState.value)
+                 gateSignIn.complete(Unit)
+                 assertTrue(badLogin.await() is AuthResult.Error)
+@@ -306,7 +307,8 @@ class Task57AuthSyncAndDialogSafetyRegressionTest {
+                         manager.signIn("b@test.vn", "Pass1234")
+                     }
+                 parkResume.complete(Unit)
+-                assertTrue(logout2.await() is AuthResult.Error)
++                assertTrue(logout2.await() is AuthResult.Success)
++                assertNull(auth.currentUser())
+                 assertEquals(UserSessionState.Guest, manager.sessionState.value)
+                 cancelledLogin.cancel(CancellationException("user navigated away"))
+                 runCurrent()
+diff --git a/app/src/test/java/com/example/foodapp/domain/session/Task58SessionSafetyAndDialogGenerationRegressionTest.kt b/app/src/test/java/com/example/foodapp/domain/session/Task58SessionSafetyAndDialogGenerationRegressionTest.kt
+index 0eeb1c4..8017dab 100644
+--- a/app/src/test/java/com/example/foodapp/domain/session/Task58SessionSafetyAndDialogGenerationRegressionTest.kt
++++ b/app/src/test/java/com/example/foodapp/domain/session/Task58SessionSafetyAndDialogGenerationRegressionTest.kt
+@@ -30,7 +30,6 @@ import kotlinx.coroutines.test.runCurrent
+ import kotlinx.coroutines.test.runTest
+ import kotlinx.coroutines.withTimeout
+ import org.junit.Assert.assertEquals
+-import org.junit.Assert.assertFalse
+ import org.junit.Assert.assertNotEquals
+ import org.junit.Assert.assertNotNull
+ import org.junit.Assert.assertNull
+@@ -104,12 +103,10 @@ class Task58SessionSafetyAndDialogGenerationRegressionTest {
+                 val logoutRes = withTimeout(5_000) { logoutJob.await() }
+                 runCurrent()
+ 
+-                // CRITICAL (P2-01): signOut MUST NOT claim Success while SDK still holds u1, AND
+-                // SessionManager MUST immediately leave Customer(u1) so A cannot act!
+-                assertFalse(
+-                    "signOut must not report Success while SDK still holds A",
+-                    logoutRes is AuthResult.Success,
+-                )
++                // CRITICAL (Task 5.9 P2-01): signOut atomically revokes u1 on BOTH SDK and Manager
++                // immediately while B has not yet changed SDK, so SDK is already null and Guest.
++                assertTrue(logoutRes is AuthResult.Success)
++                assertNull(auth.currentUser())
+                 assertEquals(UserSessionState.Guest, manager.sessionState.value)
+ 
+                 // Once B fails, deferred sign-out clears SDK to null and stays Guest.
+diff --git a/app/src/test/java/com/example/foodapp/domain/session/Task59AuthStabilizationRegressionTest.kt b/app/src/test/java/com/example/foodapp/domain/session/Task59AuthStabilizationRegressionTest.kt
+new file mode 100644
+index 0000000..494b4ae
+--- /dev/null
++++ b/app/src/test/java/com/example/foodapp/domain/session/Task59AuthStabilizationRegressionTest.kt
+@@ -0,0 +1,506 @@
++package com.example.foodapp.domain.session
++
++import com.example.foodapp.core.navigation.SessionViewModel
++import com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl
++import com.example.foodapp.domain.model.AuthError
++import com.example.foodapp.domain.model.AuthResult
++import com.example.foodapp.domain.model.AuthState
++import com.example.foodapp.domain.model.AuthUser
++import com.example.foodapp.domain.model.CartOperationResult
++import com.example.foodapp.domain.model.CartOwner
++import com.example.foodapp.domain.model.UserProfile
++import com.example.foodapp.domain.model.UserRole
++import com.example.foodapp.domain.model.UserSessionState
++import com.example.foodapp.domain.repository.AuthRepository
++import com.example.foodapp.domain.repository.CartRepository
++import com.example.foodapp.testutil.FakeAuthRepository
++import com.example.foodapp.testutil.FakeCartRepository
++import com.example.foodapp.testutil.FakeUserRepository
++import com.example.foodapp.testutil.MainDispatcherRule
++import java.io.EOFException
++import java.net.SocketException
++import java.util.concurrent.CopyOnWriteArrayList
++import java.util.concurrent.atomic.AtomicInteger
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.CoroutineStart
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.test.UnconfinedTestDispatcher
++import kotlinx.coroutines.test.runCurrent
++import kotlinx.coroutines.test.runTest
++import kotlinx.coroutines.withTimeout
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotEquals
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Rule
++import org.junit.Test
++
++@OptIn(ExperimentalCoroutinesApi::class)
++class Task59AuthStabilizationRegressionTest {
++
++    @get:Rule val mainDispatcherRule = MainDispatcherRule(UnconfinedTestDispatcher())
++
++    @Test
++    fun p201_midParkProcessDeath_recreatedManagerNeverExposesCustomerOrAdminA_andClearsSdk() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("uA", "a@test.vn", "Pass1234")
++                    seedAccount("uAdmin", "admin@test.vn", "Pass1234")
++                }
++            val users = FakeUserRepository().apply { rolesByUid["uAdmin"] = UserRole.ADMIN }
++            val cartRepo = FakeCartRepository()
++            val sharedRevocationStore = InMemorySessionRevocationStore()
++
++            // 1) Customer A killed mid-Room-park (SDK still holds uA, revocation committed)
++            val parkPaused = CompletableDeferred<Unit>()
++            val parkHold = CompletableDeferred<Unit>()
++            var pausePark = false
++            val pausingCart =
++                object : CartRepository by cartRepo {
++                    override suspend fun parkActiveGuestSessionForAccount(
++                        targetOwner: CartOwner.Account,
++                        startFreshGuest: Boolean,
++                    ): CartOperationResult<CartOwner.Guest?> {
++                        if (pausePark && startFreshGuest) {
++                            parkPaused.complete(Unit)
++                            parkHold.await()
++                        }
++                        return cartRepo.parkActiveGuestSessionForAccount(
++                            targetOwner,
++                            startFreshGuest,
++                        )
++                    }
++                }
++
++            val scope1 = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            val m1 =
++                UserSessionManager(
++                    authRepository = auth,
++                    userRepository = users,
++                    cartRepository = pausingCart,
++                    applicationScope = scope1,
++                    clockMillis = System::currentTimeMillis,
++                    cartIsolationLockStore = InMemoryCartIsolationLockStore(),
++                    sessionRevocationStore = sharedRevocationStore,
++                )
++            withTimeout(5_000) { m1.sessionState.first { it == UserSessionState.Guest } }
++            assertEquals(AuthResult.Success(UserRole.CUSTOMER), m1.signIn("a@test.vn", "Pass1234"))
++            pausePark = true
++            val killedSignOut = scope1.launch { m1.signOut() }
++            withTimeout(5_000) { parkPaused.await() }
++            // Simulate hard process death mid-park: SDK still holds uA, revocation is persisted.
++            killedSignOut.cancel()
++            scope1.cancel()
++            assertEquals("uA", auth.currentUser()?.uid)
++            assertEquals(
++                SessionRevocationReadResult.Present("uA"),
++                sharedRevocationStore.readPendingRevocation(),
++            )
++
++            // Recreated manager on new process MUST NOT emit Customer(uA) even transiently!
++            val scope2 = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            val observedStates = CopyOnWriteArrayList<UserSessionState>()
++            try {
++                val m2 =
++                    UserSessionManager(
++                        authRepository = auth,
++                        userRepository = users,
++                        cartRepository = cartRepo,
++                        applicationScope = scope2,
++                        clockMillis = System::currentTimeMillis,
++                        cartIsolationLockStore = InMemoryCartIsolationLockStore(),
++                        sessionRevocationStore = sharedRevocationStore,
++                    )
++                val collector =
++                    scope2.launch(start = CoroutineStart.UNDISPATCHED) {
++                        m2.sessionState.collect { observedStates.add(it) }
++                    }
++                withTimeout(5_000) { m2.sessionState.first { it == UserSessionState.Guest } }
++                runCurrent()
++                collector.cancel()
++
++                assertFalse(
++                    "Revoked Customer(uA) must NEVER be emitted on restart: $observedStates",
++                    observedStates.any {
++                        it is UserSessionState.Customer || it is UserSessionState.VerifyingRole
++                    },
++                )
++                assertNull(auth.currentUser())
++                assertEquals(UserSessionState.Guest, m2.sessionState.value)
++                assertEquals(
++                    SessionRevocationReadResult.Missing,
++                    sharedRevocationStore.readPendingRevocation(),
++                )
++
++                // Explicit re-login of same UID A succeeds cleanly after revocation cleared.
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    m2.signIn("a@test.vn", "Pass1234"),
++                )
++                assertEquals("uA", (m2.sessionState.value as UserSessionState.Customer).user.uid)
++            } finally {
++                parkHold.complete(Unit)
++                scope2.cancel()
++            }
++
++            // 2) Admin session revoked before process death MUST NOT emit Admin even transiently!
++            auth.setAuthenticated(AuthUser("uAdmin", "admin@test.vn", "Admin"))
++            sharedRevocationStore.markPendingRevocation("uAdmin")
++            val scope3 = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            val adminObserved = CopyOnWriteArrayList<UserSessionState>()
++            try {
++                val m3 =
++                    UserSessionManager(
++                        authRepository = auth,
++                        userRepository = users,
++                        cartRepository = cartRepo,
++                        applicationScope = scope3,
++                        clockMillis = System::currentTimeMillis,
++                        cartIsolationLockStore = InMemoryCartIsolationLockStore(),
++                        sessionRevocationStore = sharedRevocationStore,
++                    )
++                val collector =
++                    scope3.launch(start = CoroutineStart.UNDISPATCHED) {
++                        m3.sessionState.collect { adminObserved.add(it) }
++                    }
++                withTimeout(5_000) { m3.sessionState.first { it == UserSessionState.Guest } }
++                runCurrent()
++                collector.cancel()
++
++                assertFalse(
++                    "Revoked Admin must NEVER be emitted on restart: $adminObserved",
++                    adminObserved.any {
++                        it is UserSessionState.Admin || it is UserSessionState.VerifyingRole
++                    },
++                )
++                assertNull(auth.currentUser())
++                assertEquals(UserSessionState.Guest, m3.sessionState.value)
++            } finally {
++                scope3.cancel()
++            }
++        }
++
++    @Test
++    fun p201_revocationStoreReadError_failsClosedToGuest_andRecoversOnExplicitSignIn() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository(
++                        initialState = AuthState.Authenticated(AuthUser("uA", "a@test.vn", "A"))
++                    )
++                    .apply { seedAccount("uA", "a@test.vn", "Pass1234") }
++            val users = FakeUserRepository()
++            val cartRepo = FakeCartRepository()
++            var corruptStore = true
++            val store =
++                object : SessionRevocationStore {
++                    override fun readPendingRevocation(): SessionRevocationReadResult =
++                        if (corruptStore) {
++                            SessionRevocationReadResult.ReadError(
++                                IllegalStateException("corrupt revocation prefs")
++                            )
++                        } else {
++                            SessionRevocationReadResult.Missing
++                        }
++
++                    override fun markPendingRevocation(uid: String): Boolean = false
++
++                    override fun clearPendingRevocation(): Boolean {
++                        corruptStore = false
++                        return true
++                    }
++                }
++            val scope = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            val observed = CopyOnWriteArrayList<UserSessionState>()
++            try {
++                val manager =
++                    UserSessionManager(
++                        authRepository = auth,
++                        userRepository = users,
++                        cartRepository = cartRepo,
++                        applicationScope = scope,
++                        clockMillis = System::currentTimeMillis,
++                        cartIsolationLockStore = InMemoryCartIsolationLockStore(),
++                        sessionRevocationStore = store,
++                    )
++                val collector =
++                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
++                        manager.sessionState.collect { observed.add(it) }
++                    }
++                withTimeout(5_000) { manager.sessionState.first { it == UserSessionState.Guest } }
++                runCurrent()
++                collector.cancel()
++
++                assertFalse(
++                    "Corrupt revocation store must fail closed and never expose Customer/Admin",
++                    observed.any { it is UserSessionState.Customer || it is UserSessionState.Admin },
++                )
++                assertNull(auth.currentUser())
++                assertEquals(UserSessionState.Guest, manager.sessionState.value)
++
++                // Explicit sign-in clears corrupt revocation record and succeeds cleanly.
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    manager.signIn("a@test.vn", "Pass1234"),
++                )
++                assertEquals(
++                    "uA",
++                    (manager.sessionState.value as UserSessionState.Customer).user.uid,
++                )
++            } finally {
++                scope.cancel()
++            }
++        }
++
++    @Test
++    fun p301_signInFailsAfterDeferredSignOut_completesSdkSignOutSynchronouslyBeforeReturning() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("u1", "a@test.vn", "Pass1234")
++                    seedAccount("u2", "b@test.vn", "Pass1234")
++                }
++            val users = FakeUserRepository()
++            val cartRepo = FakeCartRepository()
++            val failFirstConditionalSignOut = AtomicInteger(1)
++            val parkPaused = CompletableDeferred<Unit>()
++            val parkResume = CompletableDeferred<Unit>()
++            val deliverB = CompletableDeferred<Unit>()
++            var pausePark = false
++
++            val wrappedCart =
++                object : CartRepository by cartRepo {
++                    override suspend fun parkActiveGuestSessionForAccount(
++                        targetOwner: CartOwner.Account,
++                        startFreshGuest: Boolean,
++                    ): CartOperationResult<CartOwner.Guest?> {
++                        if (pausePark && startFreshGuest) {
++                            parkPaused.complete(Unit)
++                            parkResume.await()
++                        }
++                        return cartRepo.parkActiveGuestSessionForAccount(
++                            targetOwner,
++                            startFreshGuest,
++                        )
++                    }
++                }
++            val flakySignOutAuth =
++                object : AuthRepository by auth {
++                    override suspend fun signInWithEmail(
++                        email: String,
++                        password: String,
++                    ): AuthResult<AuthUser> {
++                        if (email == "b@test.vn") deliverB.await()
++                        return auth.signInWithEmail(email, password)
++                    }
++
++                    override suspend fun signOutIfCurrentUser(
++                        expectedUid: String,
++                        expectedAuthEpoch: Long?,
++                    ): AuthResult<Unit> {
++                        if (failFirstConditionalSignOut.getAndDecrement() > 0) {
++                            // Simulate transient SDK signOut failure -> leaves deferred sign-out.
++                            return AuthResult.Error(AuthError.Unknown)
++                        }
++                        return auth.signOutIfCurrentUser(expectedUid, expectedAuthEpoch)
++                    }
++                }
++
++            val scope = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            try {
++                val manager = UserSessionManager(flakySignOutAuth, users, wrappedCart, scope)
++                withTimeout(5_000) { manager.sessionState.first { it == UserSessionState.Guest } }
++                assertTrue(manager.signIn("a@test.vn", "Pass1234") is AuthResult.Success)
++
++                pausePark = true
++                val logoutJob = async { manager.signOut() }
++                withTimeout(5_000) { parkPaused.await() }
++                val loginJob =
++                    async(start = CoroutineStart.UNDISPATCHED) {
++                        manager.signIn("b@test.vn", "wrongPass")
++                    }
++                parkResume.complete(Unit)
++                // Because first signOutIfCurrentUser failed, signOut MUST NOT claim Success!
++                assertTrue(logoutJob.await() is AuthResult.Error)
++                assertEquals(UserSessionState.Guest, manager.sessionState.value)
++                assertEquals("u1", auth.currentUser()?.uid)
++
++                // Now let B fail: signIn() MUST synchronously finish deferred SDK sign-out BEFORE
++                // returning AuthResult.Error (zero race without waiting for background jobs!).
++                deliverB.complete(Unit)
++                val loginResult = loginJob.await()
++                assertTrue(loginResult is AuthResult.Error)
++                assertNull(
++                    "SDK must ALREADY be null the instant failed signIn returns",
++                    auth.currentUser(),
++                )
++                assertEquals(UserSessionState.Guest, manager.sessionState.value)
++            } finally {
++                parkResume.complete(Unit)
++                deliverB.complete(Unit)
++                scope.cancel()
++            }
++        }
++
++    @Test
++    fun p302_registrationTransportDropAfterServerCreatesAccount_noAutoRetry_andSafeLoginRecovery() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val createUserAttempts = AtomicInteger(0)
++            val backingAuth = FakeAuthRepository()
++            val users = FakeUserRepository()
++            val cartRepo = FakeCartRepository()
++
++            // Simulate server creating account on first attempt then dropping HTTP response with
++            // EOFException/SocketException so client currentUser remains null.
++            val serverDropAuth =
++                object : AuthRepository by backingAuth {
++                    override suspend fun registerWithEmail(
++                        fullName: String,
++                        email: String,
++                        password: String,
++                    ): AuthResult<AuthUser> {
++                        val attempt = createUserAttempts.incrementAndGet()
++                        if (attempt == 1) {
++                            backingAuth.seedAccount(
++                                uid = "uid_created_on_server",
++                                email = email,
++                                password = password,
++                                displayName = fullName,
++                            )
++                            val mapped =
++                                FirebaseAuthRepositoryImpl.mapAuthException(
++                                    SocketException("Connection reset")
++                                )
++                            return AuthResult.Error(mapped)
++                        }
++                        return backingAuth.registerWithEmail(fullName, email, password)
++                    }
++                }
++
++            val scope = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            try {
++                val manager = UserSessionManager(serverDropAuth, users, cartRepo, scope)
++                withTimeout(5_000) { manager.sessionState.first { it == UserSessionState.Guest } }
++
++                val regRes =
++                    manager.register(
++                        fullName = "Nguyễn An",
++                        email = "drop@test.vn",
++                        phone = "0909123456",
++                        password = "Password123",
++                    )
++                // Must fail cleanly with NetworkError and NEVER auto-retry createUser!
++                assertEquals(AuthResult.Error(AuthError.NetworkError), regRes)
++                assertEquals(1, createUserAttempts.get())
++                assertNull(backingAuth.currentUser())
++
++                // Verify EOFException also maps strictly to NetworkError (never Unknown/Collision).
++                assertEquals(
++                    AuthError.NetworkError,
++                    FirebaseAuthRepositoryImpl.mapAuthException(
++                        EOFException("unexpected end of stream")
++                    ),
++                )
++
++                // Safe recovery: user signs in with the server-created credentials -> profile is
++                // created via createUserProfileIfAbsent without overwriting existing data.
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    manager.signIn("drop@test.vn", "Password123"),
++                )
++                val customer = manager.sessionState.value as UserSessionState.Customer
++                assertEquals("uid_created_on_server", customer.user.uid)
++                assertEquals("Nguyễn An", customer.profile?.fullName)
++
++                // If profile already existed on server, re-login preserves it verbatim!
++                val existing =
++                    UserProfile(
++                        uid = "uid_created_on_server",
++                        fullName = "Tên Đã Tồn Tại",
++                        email = "drop@test.vn",
++                        phone = "0911222333",
++                        createdAt = 123456L,
++                        updatedAt = 123456L,
++                    )
++                users.profilesByUid.value = mapOf("uid_created_on_server" to existing)
++                assertTrue(manager.signOut() is AuthResult.Success)
++                assertEquals(
++                    AuthResult.Success(UserRole.CUSTOMER),
++                    manager.signIn("drop@test.vn", "Password123"),
++                )
++                val restored = manager.sessionState.value as UserSessionState.Customer
++                assertEquals("Tên Đã Tồn Tại", restored.profile?.fullName)
++                assertEquals("0911222333", restored.profile?.phone)
++                assertEquals(123456L, restored.profile?.createdAt)
++            } finally {
++                scope.cancel()
++            }
++        }
++
++    @Test
++    fun improvement_concurrentGenerationIncrementsAcrossThreads_strictlyMonotonicAndSyncsDialogKey() =
++        runBlocking {
++            val auth = FakeAuthRepository().apply { seedAccount("u1", "a@test.vn", "Pass1234") }
++            val users = FakeUserRepository()
++            val cartRepo = FakeCartRepository()
++            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
++            val observedGenerations = CopyOnWriteArrayList<Long>()
++            try {
++                val manager = UserSessionManager(auth, users, cartRepo, scope)
++                val vm = SessionViewModel(manager)
++                withTimeout(5_000) { manager.sessionState.first { it == UserSessionState.Guest } }
++
++                val collector =
++                    scope.launch {
++                        manager.sessionGenerationFlow.collect { observedGenerations.add(it) }
++                    }
++
++                // Stress-test concurrent failed signIn calls across 8 worker coroutines on
++                // Dispatchers.Default (each bumps generation atomically via updateAndGet).
++                val workers = 8
++                val iterationsPerWorker = 25
++                val beforeGen = manager.currentSessionGeneration
++                val jobs =
++                    (1..workers).map {
++                        async(Dispatchers.Default) {
++                            repeat(iterationsPerWorker) { manager.signIn("a@test.vn", "badpass") }
++                        }
++                    }
++                jobs.awaitAll()
++                collector.cancel()
++
++                val expectedFinalGen = beforeGen + (workers * iterationsPerWorker)
++                assertEquals(expectedFinalGen, manager.currentSessionGeneration)
++                assertEquals(expectedFinalGen, manager.sessionGenerationFlow.value)
++
++                // Every observed generation in StateFlow MUST be strictly non-decreasing (no
++                // stale thread overwrite).
++                for (i in 1 until observedGenerations.size) {
++                    assertTrue(
++                        "Generation regressed at index $i: ${observedGenerations[i - 1]} -> ${observedGenerations[i]}",
++                        observedGenerations[i] >= observedGenerations[i - 1],
++                    )
++                }
++
++                // Also verify cancellation during auth never deadlocks and keeps generation moving.
++                val cancelJob =
++                    async(Dispatchers.Default) { manager.signIn("a@test.vn", "badpass") }
++                cancelJob.cancel(CancellationException("cancelled"))
++                assertNotEquals(0L, manager.currentSessionGeneration)
++                assertNull(vm.cartRecoveryUiState.value.dialogContextKey)
++            } finally {
++                scope.cancel()
++            }
++        }
++}
+diff --git a/app/src/androidTest/java/com/example/foodapp/feature/Task59ProcessDeathRestartInstrumentedTest.kt b/app/src/androidTest/java/com/example/foodapp/feature/Task59ProcessDeathRestartInstrumentedTest.kt
+new file mode 100644
+index 0000000..36802f1
+--- /dev/null
++++ b/app/src/androidTest/java/com/example/foodapp/feature/Task59ProcessDeathRestartInstrumentedTest.kt
+@@ -0,0 +1,289 @@
++package com.example.foodapp.feature
++
++import android.content.Context
++import android.os.Process
++import androidx.room.Room
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import androidx.test.platform.app.InstrumentationRegistry
++import com.example.foodapp.data.local.AppDatabase
++import com.example.foodapp.data.repository.CartRepositoryImpl
++import com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl
++import com.example.foodapp.domain.model.AuthResult
++import com.example.foodapp.domain.model.AuthState
++import com.example.foodapp.domain.model.CartOperationResult
++import com.example.foodapp.domain.model.CartOwner
++import com.example.foodapp.domain.model.DataStreamState
++import com.example.foodapp.domain.model.UserAddress
++import com.example.foodapp.domain.model.UserProfile
++import com.example.foodapp.domain.model.UserRole
++import com.example.foodapp.domain.model.UserSessionState
++import com.example.foodapp.domain.repository.CartRepository
++import com.example.foodapp.domain.repository.UserRepository
++import com.example.foodapp.domain.session.UserSessionManager
++import com.google.firebase.FirebaseApp
++import com.google.firebase.FirebaseOptions
++import com.google.firebase.auth.FirebaseAuth
++import java.util.UUID
++import java.util.concurrent.CopyOnWriteArrayList
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.CoroutineStart
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.flow.flowOf
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeout
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotEquals
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.junit.runner.RunWith
++
++/**
++ * Real-device 2-PID process-death regression test for Task 5.9 P2-01.
++ *
++ * Verifies that even if the app is hard-killed (`adb shell am force-stop`) mid-Room-park AFTER
++ * `signOut()` persisted pending revocation to `SharedPreferences` and BEFORE `FirebaseAuth` SDK
++ * cleared user A on disk, a freshly started `UserSessionManager` on a brand-new PID:
++ * 1. NEVER emits `Customer(A)` or `Admin(A)` even transiently;
++ * 2. Completes `FirebaseAuth.signOut()` on disk so `auth.currentUser() == null`;
++ * 3. Lands cleanly in `UserSessionState.Guest`.
++ */
++@RunWith(AndroidJUnit4::class)
++class Task59ProcessDeathRestartInstrumentedTest {
++
++    @Test
++    fun setupMidParkProcessDeath() = runBlocking {
++        val context = InstrumentationRegistry.getInstrumentation().targetContext
++        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
++        val repo = CartRepositoryImpl(db, db.cartDao())
++        val users = SimpleCustomerUserRepository()
++        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++        val app = getOrInitRestartFirebaseApp(context)
++        val sdk = FirebaseAuth.getInstance(app).apply { useEmulator("10.0.2.2", 9099) }
++        val auth = FirebaseAuthRepositoryImpl(sdk, scope)
++
++        val parkPaused = CompletableDeferred<Unit>()
++        val parkHold = CompletableDeferred<Unit>()
++        var pausePark = false
++        val pausingCart =
++            object : CartRepository by repo {
++                override suspend fun parkActiveGuestSessionForAccount(
++                    targetOwner: CartOwner.Account,
++                    startFreshGuest: Boolean,
++                ): CartOperationResult<CartOwner.Guest?> {
++                    if (pausePark && startFreshGuest) {
++                        parkPaused.complete(Unit)
++                        parkHold.await()
++                    }
++                    return repo.parkActiveGuestSessionForAccount(targetOwner, startFreshGuest)
++                }
++            }
++
++        try {
++            auth.signOut()
++            withTimeout(10_000) { auth.authState.first { it == AuthState.Unauthenticated } }
++            val unique = UUID.randomUUID().toString()
++            val emailA = "restart59-$unique@example.test"
++            val regA = auth.registerWithEmail("User A", emailA, "Pass1234")
++            check(regA is AuthResult.Success) { "Registration A failed: $regA" }
++            val uidA = regA.data.uid
++            auth.signOut()
++            withTimeout(10_000) { auth.authState.first { it == AuthState.Unauthenticated } }
++
++            // Use the exact 4-arg constructor (inherits per-FirebaseApp SharedPrefs revocation).
++            val manager = UserSessionManager(auth, users, pausingCart, scope)
++            withTimeout(10_000) { manager.sessionState.first { it == UserSessionState.Guest } }
++            check(manager.signIn(emailA, "Pass1234") is AuthResult.Success)
++            check((manager.sessionState.value as UserSessionState.Customer).user.uid == uidA)
++
++            pausePark = true
++            val signOutJob = scope.launch { manager.signOut() }
++            withTimeout(10_000) { parkPaused.await() }
++
++            // At this exact cut-point: revocation is committed on disk, while FirebaseAuth SDK
++            // STILL persists uidA on disk. Save uidA & current PID and exit without finishing.
++            assertEquals(uidA, auth.currentUser()?.uid)
++            val saved =
++                context
++                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++                    .edit()
++                    .putString(KEY_UID, uidA)
++                    .putInt(KEY_PID, Process.myPid())
++                    .commit()
++            assertTrue("Failed to commit restart test marker", saved)
++            signOutJob.cancel()
++        } finally {
++            parkHold.complete(Unit)
++            scope.cancel()
++            db.close()
++        }
++    }
++
++    @Test
++    fun verifyAfterForceStop() = runBlocking {
++        val context = InstrumentationRegistry.getInstrumentation().targetContext
++        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++        val prevPid = prefs.getInt(KEY_PID, -1)
++        val uidA = prefs.getString(KEY_UID, null)
++
++        val requireNewPid =
++            InstrumentationRegistry.getArguments().getString("task59_require_new_pid") == "true"
++        // When run inside the full single-PID connected suite without a prior force-stop,
++        // execute setupMidParkProcessDeath inline first if no marker exists yet.
++        if (prevPid <= 0 || uidA.isNullOrBlank()) {
++            assertFalse(
++                "2-PID verification requires setupMidParkProcessDeath to run before force-stop",
++                requireNewPid,
++            )
++            setupMidParkProcessDeath()
++        }
++        val effectiveUidA = checkNotNull(prefs.getString(KEY_UID, null))
++        val recordedPid = prefs.getInt(KEY_PID, -1)
++        val currentPid = Process.myPid()
++        if (requireNewPid) {
++            assertTrue("Expected positive recorded PID", recordedPid > 0)
++            assertNotEquals(
++                "Expected brand-new PID after adb shell am force-stop",
++                recordedPid,
++                currentPid,
++            )
++        }
++
++        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
++        val repo = CartRepositoryImpl(db, db.cartDao())
++        val users = SimpleCustomerUserRepository()
++        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++        val app = getOrInitRestartFirebaseApp(context)
++        val sdk = FirebaseAuth.getInstance(app).apply { useEmulator("10.0.2.2", 9099) }
++        val auth = FirebaseAuthRepositoryImpl(sdk, scope)
++        val observedStates = CopyOnWriteArrayList<UserSessionState>()
++
++        try {
++            // Confirm FirebaseAuth SDK on disk actually still held uidA before startup!
++            val sdkBeforeStartup = auth.currentUser()?.uid
++            val manager = UserSessionManager(auth, users, repo, scope)
++            val collector =
++                scope.launch(start = CoroutineStart.UNDISPATCHED) {
++                    manager.sessionState.collect { observedStates.add(it) }
++                }
++            val finalState =
++                withTimeout(10_000) {
++                    manager.sessionState.first {
++                        it is UserSessionState.Guest || it is UserSessionState.Customer
++                    }
++                }
++            collector.cancel()
++
++            assertFalse(
++                "pid=$recordedPid->$currentPid sdkBefore=$sdkBeforeStartup observed=$observedStates",
++                observedStates.any {
++                    (it is UserSessionState.Customer && it.user.uid == effectiveUidA) ||
++                        (it is UserSessionState.Admin && it.user.uid == effectiveUidA) ||
++                        (it is UserSessionState.VerifyingRole && it.user.uid == effectiveUidA)
++                },
++            )
++            assertEquals(UserSessionState.Guest, finalState)
++            assertNull(
++                "FirebaseAuth SDK must be signed out on restart (pid=$recordedPid->$currentPid)",
++                auth.currentUser(),
++            )
++        } finally {
++            prefs.edit().clear().commit()
++            auth.signOut()
++            scope.cancel()
++            db.close()
++            runCatching { app.delete() }
++        }
++    }
++
++    private fun getOrInitRestartFirebaseApp(context: Context): FirebaseApp {
++        FirebaseApp.getApps(context)
++            .firstOrNull { it.name == RESTART_APP_NAME }
++            ?.let {
++                return it
++            }
++        val opts =
++            FirebaseOptions.Builder()
++                .setProjectId("demo-uilovefoodapp")
++                .setApplicationId("1:1234567890:android:abcdef1234567890")
++                .setApiKey("fake-api-key")
++                .build()
++        return FirebaseApp.initializeApp(context, opts, RESTART_APP_NAME)
++    }
++
++    private class SimpleCustomerUserRepository : UserRepository {
++        private val profiles = LinkedHashMap<String, UserProfile>()
++
++        override suspend fun getUserRole(uid: String): AuthResult<UserRole> =
++            AuthResult.Success(UserRole.CUSTOMER)
++
++        override fun observeUserRole(uid: String): Flow<AuthResult<UserRole>> =
++            flowOf(AuthResult.Success(UserRole.CUSTOMER))
++
++        override fun observeUserProfile(uid: String): Flow<DataStreamState<UserProfile?>> =
++            flowOf(DataStreamState.Success(profiles[uid]))
++
++        override suspend fun getUserProfile(uid: String): AuthResult<UserProfile?> =
++            AuthResult.Success(profiles[uid])
++
++        override suspend fun upsertUserProfile(profile: UserProfile): AuthResult<UserProfile> {
++            profiles[profile.uid] = profile
++            return AuthResult.Success(profile)
++        }
++
++        override suspend fun createUserProfileIfAbsent(
++            profile: UserProfile
++        ): AuthResult<UserProfile> {
++            val existing = profiles.putIfAbsent(profile.uid, profile)
++            return AuthResult.Success(existing ?: profile)
++        }
++
++        override suspend fun updateUserProfile(
++            uid: String,
++            fullName: String,
++            phone: String,
++        ): AuthResult<UserProfile> {
++            val updated =
++                (profiles[uid]
++                        ?: UserProfile(
++                            uid = uid,
++                            fullName = fullName,
++                            email = "",
++                            phone = phone,
++                            createdAt = 1L,
++                            updatedAt = 1L,
++                        ))
++                    .copy(fullName = fullName, phone = phone)
++            profiles[uid] = updated
++            return AuthResult.Success(updated)
++        }
++
++        override fun observeAddresses(uid: String): Flow<DataStreamState<List<UserAddress>>> =
++            flowOf(DataStreamState.Success(emptyList()))
++
++        override suspend fun saveAddress(
++            uid: String,
++            address: UserAddress,
++        ): AuthResult<UserAddress> = AuthResult.Success(address)
++
++        override suspend fun deleteAddress(uid: String, addressId: String): AuthResult<Unit> =
++            AuthResult.Success(Unit)
++
++        override suspend fun setDefaultAddress(uid: String, addressId: String): AuthResult<Unit> =
++            AuthResult.Success(Unit)
++    }
++
++    private companion object {
++        private const val RESTART_APP_NAME = "task59RestartApp"
++        private const val PREFS_NAME = "task59_restart_marker"
++        private const val KEY_UID = "uid"
++        private const val KEY_PID = "pid"
++    }
++}

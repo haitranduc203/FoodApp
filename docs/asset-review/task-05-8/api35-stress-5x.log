@@ -1,0 +1,90 @@
+=== API35_STRESS_ROOM run=1 pass=True ===
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.171
+
+OK (1 test)
+
+
+=== API35_STRESS_ROOM run=2 pass=True ===
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.176
+
+OK (1 test)
+
+
+=== API35_STRESS_ROOM run=3 pass=True ===
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.187
+
+OK (1 test)
+
+
+=== API35_STRESS_ROOM run=4 pass=True ===
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.177
+
+OK (1 test)
+
+
+=== API35_STRESS_ROOM run=5 pass=True ===
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.178
+
+OK (1 test)
+
+
+=== API35_STRESS_P205 run=1 pass=True ===
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 4.511
+
+OK (1 test)
+
+
+=== API35_STRESS_P205 run=2 pass=True ===
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 3.942
+
+OK (1 test)
+
+
+=== API35_STRESS_P205 run=3 pass=True ===
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 4.2
+
+OK (1 test)
+
+
+=== API35_STRESS_P205 run=4 pass=True ===
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 3.987
+
+OK (1 test)
+
+
+=== API35_STRESS_P205 run=5 pass=True ===
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 4.335
+
+OK (1 test)
+
+

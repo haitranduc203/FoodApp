@@ -1,0 +1,1291 @@
+diff --git a/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt b/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+index b19007e..6962659 100644
+--- a/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
++++ b/app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+@@ -18,6 +18,7 @@ import com.example.foodapp.domain.model.UserSessionState
+ import com.example.foodapp.domain.repository.AuthRepository
+ import com.example.foodapp.domain.repository.CartRepository
+ import com.example.foodapp.domain.repository.UserRepository
++import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.atomic.AtomicInteger
+ import java.util.concurrent.atomic.AtomicLong
+ import java.util.concurrent.atomic.AtomicReference
+@@ -146,12 +147,20 @@ internal constructor(
+     override val cartIsolationState: StateFlow<CartIsolationState> =
+         _cartIsolationState.asStateFlow()
+ 
++    private val journalErrorEpoch =
++        AtomicLong(if (_cartIsolationState.value is CartIsolationState.JournalReadError) 1L else 0L)
++    val currentJournalErrorEpoch: Long
++        get() = journalErrorEpoch.get()
++
+     private val _sessionEvents = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 8)
+     val sessionEvents: SharedFlow<SessionEvent> = _sessionEvents.asSharedFlow()
+ 
+     private val transitionMutex = Mutex()
+     private val transitionGeneration = AtomicLong(0L)
+     private val latestAuthSuccessGen = AtomicLong(0L)
++    private val pendingSignOutGen = AtomicLong(0L)
++    private val pendingSignOutEvent = AtomicReference<SessionEvent?>(null)
++    private val inFlightAuthGens = ConcurrentHashMap<Long, Boolean>()
+     private val explicitAuthCallDepth = AtomicInteger(0)
+     private val pendingRegistrationRef = AtomicReference<PendingRegistrationData?>(null)
+     private val recentlyAuthenticatedUidRef = AtomicReference<String?>(null)
+@@ -173,18 +182,21 @@ internal constructor(
+     suspend fun signIn(email: String, password: String): AuthResult<UserRole> {
+         val requestGen = transitionGeneration.incrementAndGet()
+         activeVerificationJob?.cancel()
++        inFlightAuthGens[requestGen] = true
+         explicitAuthCallDepth.incrementAndGet()
+         return try {
+             val authResult =
+                 try {
+                     authRepository.signInWithEmail(email, password)
+                 } catch (e: CancellationException) {
++                    inFlightAuthGens.remove(requestGen)
+                     handleCancelledPreVerificationAuth(requestGen)
+                     throw e
+                 }
+ 
+             when (authResult) {
+                 is AuthResult.Error -> {
++                    inFlightAuthGens.remove(requestGen)
+                     scheduleReconcileAfterFailedAuthAttempt(requestGen)
+                     authResult
+                 }
+@@ -192,6 +204,7 @@ internal constructor(
+                     if (transitionGeneration.get() == requestGen) {
+                         updateMaxGen(latestAuthSuccessGen, requestGen)
+                     }
++                    inFlightAuthGens.remove(requestGen)
+                     launchAndAwaitVerification(
+                         user = authResult.data,
+                         requestGen = requestGen,
+@@ -200,6 +213,7 @@ internal constructor(
+                 }
+             }
+         } finally {
++            inFlightAuthGens.remove(requestGen)
+             releaseExplicitAuthDepth()
+         }
+     }
+@@ -223,6 +237,7 @@ internal constructor(
+                 phone = cleanPhone,
+             )
+         pendingRegistrationRef.set(pendingData)
++        inFlightAuthGens[requestGen] = true
+         explicitAuthCallDepth.incrementAndGet()
+         return try {
+             val authRes =
+@@ -230,6 +245,7 @@ internal constructor(
+                     authRepository.registerWithEmail(cleanName, cleanEmail, password)
+                 } catch (e: CancellationException) {
+                     pendingRegistrationRef.compareAndSet(pendingData, null)
++                    inFlightAuthGens.remove(requestGen)
+                     handleCancelledPreVerificationAuth(requestGen)
+                     throw e
+                 }
+@@ -237,6 +253,7 @@ internal constructor(
+             when (authRes) {
+                 is AuthResult.Error -> {
+                     pendingRegistrationRef.compareAndSet(pendingData, null)
++                    inFlightAuthGens.remove(requestGen)
+                     scheduleReconcileAfterFailedAuthAttempt(requestGen)
+                     authRes
+                 }
+@@ -244,6 +261,7 @@ internal constructor(
+                     if (transitionGeneration.get() == requestGen) {
+                         updateMaxGen(latestAuthSuccessGen, requestGen)
+                     }
++                    inFlightAuthGens.remove(requestGen)
+                     launchAndAwaitVerification(
+                         user = authRes.data,
+                         requestGen = requestGen,
+@@ -253,6 +271,7 @@ internal constructor(
+                 }
+             }
+         } finally {
++            inFlightAuthGens.remove(requestGen)
+             releaseExplicitAuthDepth()
+         }
+     }
+@@ -304,11 +323,13 @@ internal constructor(
+         withContext(NonCancellable) {
+             transitionMutex.withLock {
+                 if (transitionGeneration.get() != requestGen) {
+-                    val sdkUser = authRepository.currentUser()
+-                    if (sdkUser != null) {
+-                        reconcileStaleAuthCompletionLocked(staleUser = sdkUser)
+-                    } else {
+-                        reconcileSdkUnauthenticatedLocked()
++                    if (!executeDeferredSignOutIfNeededLocked()) {
++                        val sdkUser = authRepository.currentUser()
++                        if (sdkUser != null) {
++                            reconcileStaleAuthCompletionLocked(staleUser = sdkUser)
++                        } else {
++                            reconcileSdkUnauthenticatedLocked()
++                        }
+                     }
+                 } else {
+                     val sdkUser = authRepository.currentUser()
+@@ -338,7 +359,7 @@ internal constructor(
+                                     releaseExplicitAuthDepth()
+                                 }
+                             }
+-                    } else if (sdkUser == null) {
++                    } else if (!executeDeferredSignOutIfNeededLocked() && sdkUser == null) {
+                         reconcileSdkUnauthenticatedLocked()
+                     }
+                 }
+@@ -349,6 +370,9 @@ internal constructor(
+     private fun scheduleReconcileAfterFailedAuthAttempt(failedRequestGen: Long) {
+         applicationScope.launch {
+             transitionMutex.withLock {
++                if (executeDeferredSignOutIfNeededLocked()) {
++                    return@withLock
++                }
+                 val sdkUser = authRepository.currentUser()
+                 val currentState = _sessionState.value
+                 if (sdkUser == null) {
+@@ -365,19 +389,54 @@ internal constructor(
+         }
+     }
+ 
++    private suspend fun executeDeferredSignOutIfNeededLocked(): Boolean {
++        val deferredGen = pendingSignOutGen.get()
++        if (deferredGen <= latestAuthSuccessGen.get() || hasInFlightAuthAfter(deferredGen)) {
++            return false
++        }
++        val sdkUser = authRepository.currentUser()
++        val currentState = _sessionState.value
++        if (sdkUser == null && currentState == UserSessionState.Guest) {
++            pendingSignOutEvent.set(null)
++            return false
++        }
++        stopSessionAuxJobsLocked()
++        pendingRegistrationRef.set(null)
++        recentlyAuthenticatedUidRef.set(null)
++        rotateGuestOnLeavingSessionLocked(currentState)
++        if (latestAuthSuccessGen.get() > deferredGen || hasInFlightAuthAfter(deferredGen)) {
++            return false
++        }
++        authRepository.signOut()
++        if (authRepository.currentUser() == null) {
++            _sessionState.value = UserSessionState.Guest
++            pendingSignOutEvent.getAndSet(null)?.let { _sessionEvents.tryEmit(it) }
++        }
++        return true
++    }
++
++    private fun hasInFlightAuthAfter(gen: Long): Boolean = inFlightAuthGens.keys.any { it > gen }
++
+     private fun releaseExplicitAuthDepth() {
+         if (explicitAuthCallDepth.decrementAndGet() == 0) {
++            val deferredGen = pendingSignOutGen.get()
++            val hasDeferredSignOut =
++                deferredGen > latestAuthSuccessGen.get() && !hasInFlightAuthAfter(deferredGen)
+             val sdkUid = authRepository.currentUser()?.uid
+             val state = _sessionState.value
+             val stateUid = activeAuthenticatedOrFailedUid(state)
+             val desynced =
+-                (sdkUid == null &&
+-                    state != UserSessionState.Guest &&
+-                    state != UserSessionState.Initializing) ||
++                (hasDeferredSignOut && (sdkUid != null || state != UserSessionState.Guest)) ||
++                    (sdkUid == null &&
++                        state != UserSessionState.Guest &&
++                        state != UserSessionState.Initializing) ||
+                     (sdkUid != null && sdkUid != stateUid)
+             if (desynced) {
+                 applicationScope.launch {
+                     if (explicitAuthCallDepth.get() > 0) return@launch
++                    val handledDeferred =
++                        transitionMutex.withLock { executeDeferredSignOutIfNeededLocked() }
++                    if (handledDeferred || explicitAuthCallDepth.get() > 0) return@launch
+                     val currentAuthState =
+                         authRepository.currentUser()?.let { AuthState.Authenticated(it) }
+                             ?: AuthState.Unauthenticated
+@@ -447,8 +506,31 @@ internal constructor(
+         return transitionMutex.withLock { recoverCartIsolationLocked() }
+     }
+ 
+-    override suspend fun resetUnreadableCartIsolationLock(): Boolean {
++    override suspend fun resetUnreadableCartIsolationLock(): Boolean =
++        resetUnreadableCartIsolationLock(
++            expectedSessionIdentity = null,
++            expectedGeneration = null,
++            expectedJournalEpoch = null,
++        )
++
++    suspend fun resetUnreadableCartIsolationLock(
++        expectedSessionIdentity: String?,
++        expectedGeneration: Long?,
++        expectedJournalEpoch: Long?,
++    ): Boolean {
+         return transitionMutex.withLock {
++            if (expectedGeneration != null && transitionGeneration.get() != expectedGeneration) {
++                return@withLock false
++            }
++            if (
++                expectedSessionIdentity != null &&
++                    sessionIdentityKey(_sessionState.value) != expectedSessionIdentity
++            ) {
++                return@withLock false
++            }
++            if (expectedJournalEpoch != null && journalErrorEpoch.get() != expectedJournalEpoch) {
++                return@withLock false
++            }
+             if (_cartIsolationState.value !is CartIsolationState.JournalReadError) {
+                 return@withLock _cartIsolationState.value is CartIsolationState.Clear
+             }
+@@ -459,22 +541,32 @@ internal constructor(
+             if (_cartIsolationState.value !is CartIsolationState.JournalReadError) {
+                 return@withLock false
+             }
++            if (
++                (expectedGeneration != null && transitionGeneration.get() != expectedGeneration) ||
++                    (expectedSessionIdentity != null &&
++                        sessionIdentityKey(_sessionState.value) != expectedSessionIdentity) ||
++                    (expectedJournalEpoch != null &&
++                        journalErrorEpoch.get() != expectedJournalEpoch)
++            ) {
++                return@withLock false
++            }
+             val rotateRes = cartRepository.startNewGuestSession(clearPreviousItems = true)
+             if (rotateRes !is CartOperationResult.Success) {
+                 return@withLock false
+             }
+             val cleared = cartIsolationLockStore.clearPendingOwnerKey()
+             if (cleared) {
+-                _cartIsolationState.value = CartIsolationState.Clear
++                updateCartIsolationState(CartIsolationState.Clear)
+                 true
+             } else {
+-                _cartIsolationState.value =
++                updateCartIsolationState(
+                     CartIsolationState.JournalReadError(
+                         cause =
+                             IllegalStateException(
+                                 "Failed to clear corrupted cart isolation lock after quarantine"
+                             )
+                     )
++                )
+                 false
+             }
+         }
+@@ -731,21 +823,28 @@ internal constructor(
+                 // Guest or B when Room or SharedPreferences is writable.
+                 rotateGuestOnLeavingSessionLocked(previousState)
+                 // CRITICAL (P2-01): Re-verify AFTER the Room park suspend point whether a newer
+-                // signIn/register ALREADY succeeded on Auth SDK (`latestAuthSuccessGen > gen`).
+-                // If superseded by a newer successful auth transition, do NOT sign out the new user
+-                // or overwrite sessionState with Guest!
++                // signIn/register ALREADY succeeded on Auth SDK (`latestAuthSuccessGen > gen`) OR
++                // is still in-flight (`hasInFlightAuthAfter(gen)` — the SDK may have already
++                // switched UID while awaiting getIdToken()/updateProfile() before returning!).
++                // Never sign out a newer user; if the newer in-flight auth fails/cancels instead,
++                // executeDeferredSignOutIfNeededLocked() will complete SDK sign-out safely.
+                 if (latestAuthSuccessGen.get() > gen) {
+                     return@withLock AuthResult.Success(Unit)
+                 }
++                if (hasInFlightAuthAfter(gen)) {
++                    updateMaxGen(pendingSignOutGen, gen)
++                    pendingSignOutEvent.set(SessionEvent.SignedOut)
++                    return@withLock AuthResult.Success(Unit)
++                }
+                 val signOutResult = authRepository.signOut()
+-                if (latestAuthSuccessGen.get() > gen) {
+-                    if (authRepository.currentUser() == null) {
++                if (latestAuthSuccessGen.get() > gen || hasInFlightAuthAfter(gen)) {
++                    if (authRepository.currentUser() == null && !hasInFlightAuthAfter(gen)) {
+                         reconcileSdkUnauthenticatedLocked()
+                     }
+                     return@withLock signOutResult
+                 }
+                 // Even if a FAILED signIn/register bumped transitionGeneration while parking,
+-                // latestAuthSuccessGen <= gen and Auth SDK is now unauthenticated, so Manager MUST
++                // latestAuthSuccessGen <= gen and no newer auth is in-flight, so Manager MUST
+                 // immediately transition to Guest (never retain stale Customer A).
+                 if (authRepository.currentUser() == null) {
+                     _sessionState.value = UserSessionState.Guest
+@@ -910,8 +1009,17 @@ internal constructor(
+                 if (latestAuthSuccessGen.get() > gen) {
+                     return@withLock
+                 }
++                if (hasInFlightAuthAfter(gen)) {
++                    updateMaxGen(pendingSignOutGen, gen)
++                    pendingSignOutEvent.set(SessionEvent.SessionExpired)
++                    return@withLock
++                }
+                 authRepository.signOut()
+-                if (latestAuthSuccessGen.get() <= gen && authRepository.currentUser() == null) {
++                if (
++                    latestAuthSuccessGen.get() <= gen &&
++                        !hasInFlightAuthAfter(gen) &&
++                        authRepository.currentUser() == null
++                ) {
+                     _sessionState.value = UserSessionState.Guest
+                     _sessionEvents.tryEmit(SessionEvent.SessionExpired)
+                 }
+@@ -1568,13 +1676,13 @@ internal constructor(
+                 is CartIsolationState.RecoveryRequired -> inMemory
+                 is CartIsolationState.JournalReadError -> {
+                     val refreshed = restorePersistedCartIsolationState(cartIsolationLockStore)
+-                    _cartIsolationState.value = refreshed
++                    updateCartIsolationState(refreshed)
+                     refreshed
+                 }
+                 CartIsolationState.Clear -> {
+                     val persisted = restorePersistedCartIsolationState(cartIsolationLockStore)
+                     if (persisted !is CartIsolationState.Clear) {
+-                        _cartIsolationState.value = persisted
++                        updateCartIsolationState(persisted)
+                     }
+                     persisted
+                 }
+@@ -1609,16 +1717,17 @@ internal constructor(
+                     if (activeItems != null && activeItems.isEmpty()) {
+                         val cleared = cartIsolationLockStore.clearPendingOwnerKey()
+                         if (cleared) {
+-                            _cartIsolationState.value = CartIsolationState.Clear
++                            updateCartIsolationState(CartIsolationState.Clear)
+                             true
+                         } else {
+-                            _cartIsolationState.value =
++                            updateCartIsolationState(
+                                 CartIsolationState.JournalReadError(
+                                     cause =
+                                         IllegalStateException(
+                                             "Failed to clear corrupted cart isolation lock"
+                                         )
+                                 )
++                            )
+                             false
+                         }
+                     } else {
+@@ -1819,10 +1928,31 @@ internal constructor(
+         return result to status
+     }
+ 
+-    private companion object {
++    private fun updateCartIsolationState(newState: CartIsolationState) {
++        val previous = _cartIsolationState.value
++        if (
++            newState is CartIsolationState.JournalReadError &&
++                previous !is CartIsolationState.JournalReadError
++        ) {
++            journalErrorEpoch.incrementAndGet()
++        }
++        _cartIsolationState.value = newState
++    }
++
++    internal companion object {
+         private const val DEFAULT_CUSTOMER_NAME = "Khách hàng"
+         private val LOGGER = Logger.getLogger(UserSessionManager::class.java.simpleName)
+ 
++        internal fun sessionIdentityKey(state: UserSessionState): String =
++            when (state) {
++                UserSessionState.Initializing -> "init"
++                UserSessionState.Guest -> "guest"
++                is UserSessionState.VerifyingRole -> "verifying:${state.user.uid}"
++                is UserSessionState.RoleVerificationFailed -> "failed:${state.user.uid}"
++                is UserSessionState.Customer -> "customer:${state.user.uid}"
++                is UserSessionState.Admin -> "admin:${state.user.uid}"
++            }
++
+         private fun restorePersistedCartIsolationState(
+             lockStore: CartIsolationLockStore
+         ): CartIsolationState =
+diff --git a/app/src/main/java/com/example/foodapp/core/navigation/SessionViewModel.kt b/app/src/main/java/com/example/foodapp/core/navigation/SessionViewModel.kt
+index 59918b4..354ab7a 100644
+--- a/app/src/main/java/com/example/foodapp/core/navigation/SessionViewModel.kt
++++ b/app/src/main/java/com/example/foodapp/core/navigation/SessionViewModel.kt
+@@ -26,6 +26,7 @@ data class CartIsolationRecoveryUiState(
+     val isolationState: CartIsolationState = CartIsolationState.Clear,
+     val isInProgress: Boolean = false,
+     @param:StringRes val errorMessageResId: Int? = null,
++    val dialogContextKey: String? = null,
+ )
+ 
+ @HiltViewModel
+@@ -45,16 +46,28 @@ class SessionViewModel @Inject constructor(private val userSessionManager: UserS
+ 
+     val cartRecoveryUiState: StateFlow<CartIsolationRecoveryUiState> =
+         combine(
++                userSessionManager.sessionState,
+                 userSessionManager.cartIsolationState,
+                 _isCartRecoveryInProgress,
+                 _cartRecoveryErrorResId,
+-            ) { isolationState, inProgress, errorResId ->
++            ) { session, isolationState, inProgress, errorResId ->
++                val dialogContextKey =
++                    if (isolationState is CartIsolationState.JournalReadError) {
++                        buildCartRecoveryDialogContextKey(
++                            sessionIdentity = UserSessionManager.sessionIdentityKey(session),
++                            sessionGeneration = userSessionManager.currentSessionGeneration,
++                            journalErrorEpoch = userSessionManager.currentJournalErrorEpoch,
++                        )
++                    } else {
++                        null
++                    }
+                 CartIsolationRecoveryUiState(
+                     isolationState = isolationState,
+                     isInProgress = inProgress,
+                     errorMessageResId =
+                         if (isolationState is CartIsolationState.JournalReadError) errorResId
+                         else null,
++                    dialogContextKey = dialogContextKey,
+                 )
+             }
+             .stateIn(
+@@ -62,7 +75,23 @@ class SessionViewModel @Inject constructor(private val userSessionManager: UserS
+                 started = SharingStarted.Eagerly,
+                 initialValue =
+                     CartIsolationRecoveryUiState(
+-                        isolationState = userSessionManager.cartIsolationState.value
++                        isolationState = userSessionManager.cartIsolationState.value,
++                        dialogContextKey =
++                            if (
++                                userSessionManager.cartIsolationState.value
++                                    is CartIsolationState.JournalReadError
++                            ) {
++                                buildCartRecoveryDialogContextKey(
++                                    sessionIdentity =
++                                        UserSessionManager.sessionIdentityKey(
++                                            userSessionManager.sessionState.value
++                                        ),
++                                    sessionGeneration = userSessionManager.currentSessionGeneration,
++                                    journalErrorEpoch = userSessionManager.currentJournalErrorEpoch,
++                                )
++                            } else {
++                                null
++                            },
+                     ),
+             )
+ 
+@@ -142,23 +171,37 @@ class SessionViewModel @Inject constructor(private val userSessionManager: UserS
+      * guest cart, invoked ONLY after explicit user confirmation in the UI dialog. Preserves all
+      * Account and `PENDING_MERGE` carts.
+      */
+-    fun resetUnreadableCartIsolationLock() {
+-        val expectedGen = userSessionManager.currentSessionGeneration
++    fun resetUnreadableCartIsolationLock(expectedContextKey: String? = null) {
++        val parsedTarget =
++            if (expectedContextKey != null) {
++                parseCartRecoveryDialogContextKey(expectedContextKey) ?: return
++            } else {
++                CartRecoveryDialogTarget(
++                    sessionIdentity = UserSessionManager.sessionIdentityKey(sessionState.value),
++                    sessionGeneration = userSessionManager.currentSessionGeneration,
++                    journalErrorEpoch = userSessionManager.currentJournalErrorEpoch,
++                )
++            }
+         launchSerialized {
+             _isCartRecoveryInProgress.value = true
+             _cartRecoveryErrorResId.value = null
+             try {
+                 if (
+-                    userSessionManager.currentSessionGeneration != expectedGen ||
++                    !isResetTargetStillActive(parsedTarget) ||
+                         userSessionManager.cartIsolationState.value !is
+                             CartIsolationState.JournalReadError
+                 ) {
+                     return@launchSerialized
+                 }
+-                val resetOk = userSessionManager.resetUnreadableCartIsolationLock()
++                val resetOk =
++                    userSessionManager.resetUnreadableCartIsolationLock(
++                        expectedSessionIdentity = parsedTarget.sessionIdentity,
++                        expectedGeneration = parsedTarget.sessionGeneration,
++                        expectedJournalEpoch = parsedTarget.journalErrorEpoch,
++                    )
+                 if (
+                     !resetOk &&
+-                        userSessionManager.currentSessionGeneration == expectedGen &&
++                        isResetTargetStillActive(parsedTarget) &&
+                         userSessionManager.cartIsolationState.value is
+                             CartIsolationState.JournalReadError
+                 ) {
+@@ -170,6 +213,33 @@ class SessionViewModel @Inject constructor(private val userSessionManager: UserS
+         }
+     }
+ 
++    private fun isResetTargetStillActive(target: CartRecoveryDialogTarget): Boolean =
++        UserSessionManager.sessionIdentityKey(userSessionManager.sessionState.value) ==
++            target.sessionIdentity &&
++            userSessionManager.currentSessionGeneration == target.sessionGeneration &&
++            userSessionManager.currentJournalErrorEpoch == target.journalErrorEpoch
++
++    private data class CartRecoveryDialogTarget(
++        val sessionIdentity: String,
++        val sessionGeneration: Long,
++        val journalErrorEpoch: Long,
++    )
++
++    private fun buildCartRecoveryDialogContextKey(
++        sessionIdentity: String,
++        sessionGeneration: Long,
++        journalErrorEpoch: Long,
++    ): String = "$sessionIdentity|$sessionGeneration|$journalErrorEpoch"
++
++    private fun parseCartRecoveryDialogContextKey(key: String): CartRecoveryDialogTarget? {
++        val parts = key.split('|')
++        if (parts.size != 3) return null
++        val identity = parts[0].takeIf { it.isNotBlank() } ?: return null
++        val gen = parts[1].toLongOrNull() ?: return null
++        val epoch = parts[2].toLongOrNull() ?: return null
++        return CartRecoveryDialogTarget(identity, gen, epoch)
++    }
++
+     fun dismissCartRecoveryError() {
+         _cartRecoveryErrorResId.value = null
+     }
+diff --git a/app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt b/app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt
+index c6abca1..7f50e21 100644
+--- a/app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt
++++ b/app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt
+@@ -289,11 +289,15 @@ fun AppNavHost(
+                             onDiscardPendingGuestCart = sessionViewModel::discardPendingGuestCart,
+                             onDismissMergeNotice = sessionViewModel::dismissMergeNotice,
+                             cartIsolationState = cartRecoveryUiState.isolationState,
++                            cartRecoveryDialogContextKey = cartRecoveryUiState.dialogContextKey,
+                             isCartRecoveryInProgress = cartRecoveryUiState.isInProgress,
+                             cartRecoveryErrorResId = cartRecoveryUiState.errorMessageResId,
+                             onRetryCartIsolationRecovery =
+                                 sessionViewModel::retryCartIsolationRecovery,
+-                            onConfirmResetUnreadableCartLock =
++                            onConfirmResetUnreadableCartLock = {
++                                sessionViewModel.resetUnreadableCartIsolationLock()
++                            },
++                            onConfirmResetUnreadableCartLockWithContext =
+                                 sessionViewModel::resetUnreadableCartIsolationLock,
+                             onDismissCartRecoveryError = sessionViewModel::dismissCartRecoveryError,
+                         )
+diff --git a/app/src/main/java/com/example/foodapp/feature/cart/CartScreen.kt b/app/src/main/java/com/example/foodapp/feature/cart/CartScreen.kt
+index df871a4..d203ae7 100644
+--- a/app/src/main/java/com/example/foodapp/feature/cart/CartScreen.kt
++++ b/app/src/main/java/com/example/foodapp/feature/cart/CartScreen.kt
+@@ -101,10 +101,12 @@ fun CartRoute(
+     onDiscardPendingGuestCart: (guestSessionId: String) -> Unit = {},
+     onDismissMergeNotice: () -> Unit = {},
+     cartIsolationState: CartIsolationState = CartIsolationState.Clear,
++    cartRecoveryDialogContextKey: String? = null,
+     isCartRecoveryInProgress: Boolean = false,
+     @StringRes cartRecoveryErrorResId: Int? = null,
+     onRetryCartIsolationRecovery: (() -> Unit)? = null,
+     onConfirmResetUnreadableCartLock: () -> Unit = {},
++    onConfirmResetUnreadableCartLockWithContext: ((String) -> Unit)? = null,
+     onDismissCartRecoveryError: () -> Unit = {},
+     viewModel: CartViewModel = hiltViewModel(),
+ ) {
+@@ -142,9 +144,11 @@ fun CartRoute(
+         onDiscardPendingGuestCart = onDiscardPendingGuestCart,
+         onDismissMergeNotice = onDismissMergeNotice,
+         cartIsolationState = cartIsolationState,
++        cartRecoveryDialogContextKey = cartRecoveryDialogContextKey,
+         isCartRecoveryInProgress = isCartRecoveryInProgress,
+         cartRecoveryErrorResId = cartRecoveryErrorResId,
+         onConfirmResetUnreadableCartLock = onConfirmResetUnreadableCartLock,
++        onConfirmResetUnreadableCartLockWithContext = onConfirmResetUnreadableCartLockWithContext,
+         onDismissCartRecoveryError = onDismissCartRecoveryError,
+     )
+ }
+@@ -173,18 +177,34 @@ fun CartScreen(
+     onDiscardPendingGuestCart: (guestSessionId: String) -> Unit = {},
+     onDismissMergeNotice: () -> Unit = {},
+     cartIsolationState: CartIsolationState = CartIsolationState.Clear,
++    cartRecoveryDialogContextKey: String? = null,
+     isCartRecoveryInProgress: Boolean = false,
+     @StringRes cartRecoveryErrorResId: Int? = null,
+     onConfirmResetUnreadableCartLock: () -> Unit = {},
++    onConfirmResetUnreadableCartLockWithContext: ((String) -> Unit)? = null,
+     onDismissCartRecoveryError: () -> Unit = {},
+ ) {
+     val contentState = uiState.contentState
+     val isJournalReadError = cartIsolationState is CartIsolationState.JournalReadError
+-    var showResetJournalDialog by rememberSaveable { mutableStateOf(false) }
+-
+-    LaunchedEffect(isJournalReadError, uiState.isGuestSession) {
+-        if (!isJournalReadError) {
+-            showResetJournalDialog = false
++    val currentResetContextKey =
++        if (isJournalReadError) {
++            cartRecoveryDialogContextKey
++                ?: "guest:${uiState.isGuestSession}:${(contentState as? CartContentState.Content)?.activeOwner?.storageKey.orEmpty()}:journal"
++        } else {
++            null
++        }
++    var pendingResetDialogContextKey by rememberSaveable { mutableStateOf<String?>(null) }
++    val showResetJournalDialog =
++        isJournalReadError &&
++            currentResetContextKey != null &&
++            pendingResetDialogContextKey == currentResetContextKey
++
++    LaunchedEffect(currentResetContextKey) {
++        if (
++            pendingResetDialogContextKey != null &&
++                pendingResetDialogContextKey != currentResetContextKey
++        ) {
++            pendingResetDialogContextKey = null
+         }
+     }
+ 
+@@ -237,8 +257,8 @@ fun CartScreen(
+                             errorMessageResId = cartRecoveryErrorResId,
+                             onRetry = onRetryCartRead,
+                             onRequestCreateNewCart = {
+-                                if (!isCartRecoveryInProgress) {
+-                                    showResetJournalDialog = true
++                                if (!isCartRecoveryInProgress && currentResetContextKey != null) {
++                                    pendingResetDialogContextKey = currentResetContextKey
+                                 }
+                             },
+                             onDismissError = onDismissCartRecoveryError,
+@@ -269,8 +289,10 @@ fun CartScreen(
+                                 errorMessageResId = cartRecoveryErrorResId,
+                                 onRetry = onRetryCartRead,
+                                 onRequestCreateNewCart = {
+-                                    if (!isCartRecoveryInProgress) {
+-                                        showResetJournalDialog = true
++                                    if (
++                                        !isCartRecoveryInProgress && currentResetContextKey != null
++                                    ) {
++                                        pendingResetDialogContextKey = currentResetContextKey
+                                     }
+                                 },
+                                 onDismissError = onDismissCartRecoveryError,
+@@ -324,8 +346,12 @@ fun CartScreen(
+                                         errorMessageResId = cartRecoveryErrorResId,
+                                         onRetry = onRetryCartRead,
+                                         onRequestCreateNewCart = {
+-                                            if (!isCartRecoveryInProgress) {
+-                                                showResetJournalDialog = true
++                                            if (
++                                                !isCartRecoveryInProgress &&
++                                                    currentResetContextKey != null
++                                            ) {
++                                                pendingResetDialogContextKey =
++                                                    currentResetContextKey
+                                             }
+                                         },
+                                         onDismissError = onDismissCartRecoveryError,
+@@ -446,18 +472,29 @@ fun CartScreen(
+         }
+     }
+ 
+-    if (showResetJournalDialog && isJournalReadError) {
++    if (showResetJournalDialog) {
++        val dialogContextKeyAtRender = pendingResetDialogContextKey
+         ResetCorruptedCartConfirmDialog(
+             isInProgress = isCartRecoveryInProgress,
+             onConfirm = {
+-                if (!isCartRecoveryInProgress) {
+-                    showResetJournalDialog = false
+-                    onConfirmResetUnreadableCartLock()
++                if (
++                    !isCartRecoveryInProgress &&
++                        dialogContextKeyAtRender != null &&
++                        dialogContextKeyAtRender == currentResetContextKey
++                ) {
++                    pendingResetDialogContextKey = null
++                    if (onConfirmResetUnreadableCartLockWithContext != null) {
++                        onConfirmResetUnreadableCartLockWithContext(dialogContextKeyAtRender)
++                    } else {
++                        onConfirmResetUnreadableCartLock()
++                    }
++                } else {
++                    pendingResetDialogContextKey = null
+                 }
+             },
+             onDismiss = {
+                 if (!isCartRecoveryInProgress) {
+-                    showResetJournalDialog = false
++                    pendingResetDialogContextKey = null
+                 }
+             },
+         )
+diff --git a/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt b/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt
+index 444f988..3c90c95 100644
+--- a/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt
++++ b/app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt
+@@ -1,14 +1,18 @@
+ package com.example.foodapp.feature
+ 
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.size
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableIntStateOf
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
+ import androidx.compose.ui.test.DeviceConfigurationOverride
+ import androidx.compose.ui.test.FontScale
+ import androidx.compose.ui.test.ForcedSize
+ import androidx.compose.ui.test.assertIsDisplayed
+ import androidx.compose.ui.test.assertIsEnabled
++import androidx.compose.ui.test.assertIsNotEnabled
+ import androidx.compose.ui.test.junit4.createComposeRule
+ import androidx.compose.ui.test.onAllNodesWithTag
+ import androidx.compose.ui.test.onAllNodesWithText
+@@ -2325,6 +2329,125 @@ class AuthSessionAndCartMergeInstrumentedTest {
+         return body
+     }
+ 
++    @Test
++    fun task57_p301_composeResetDialog_autoClosesOnSessionSwitchAndJournalChange_survivesSameSessionRecompose_andRejectsStaleConfirmInLandscape15x() {
++        val isGuestState = androidx.compose.runtime.mutableStateOf(true)
++        val contextKeyState = androidx.compose.runtime.mutableStateOf<String?>("guest|1|1")
++        val isInProgressState = androidx.compose.runtime.mutableStateOf(false)
++        val recomposeTick = androidx.compose.runtime.mutableStateOf(0)
++        val journalError = CartIsolationState.JournalReadError(IllegalStateException("corrupt"))
++        val confirmedContexts = mutableListOf<String>()
++
++        composeTestRule.setContent {
++            val tick = recomposeTick.value
++            androidx.compose.runtime.CompositionLocalProvider(
++                androidx.compose.ui.platform.LocalDensity provides
++                    androidx.compose.ui.unit.Density(
++                        density = androidx.compose.ui.platform.LocalDensity.current.density,
++                        fontScale = 1.5f,
++                    )
++            ) {
++                Box(modifier = Modifier.size(width = 800.dp, height = 360.dp)) {
++                    CartScreen(
++                        uiState =
++                            CartScreenUiState(
++                                contentState = CartContentState.Empty,
++                                isGuestSession = isGuestState.value,
++                            ),
++                        onBackClick = { if (tick < 0) Unit },
++                        onBackToMenu = {},
++                        onIncrementQuantity = {},
++                        onDecrementQuantity = {},
++                        onRemoveItem = {},
++                        onEditNoteClick = {},
++                        onDraftNoteChange = {},
++                        onSaveNote = {},
++                        onConfirmUpdatePrice = {},
++                        onRequestClearAll = {},
++                        onConfirmClearAll = {},
++                        onDismissDialog = {},
++                        onDismissMessage = {},
++                        onRetryCartRead = {},
++                        onRetryMenuSync = {},
++                        onRetryStoreSettings = {},
++                        cartIsolationState = journalError,
++                        cartRecoveryDialogContextKey = contextKeyState.value,
++                        isCartRecoveryInProgress = isInProgressState.value,
++                        onConfirmResetUnreadableCartLockWithContext = { ctx ->
++                            confirmedContexts += ctx
++                        },
++                    )
++                }
++            }
++        }
++
++        // 1. Open dialog on Guest -> same-session recompose keeps dialog open!
++        composeTestRule
++            .onNodeWithTag("cart_journal_create_new_button")
++            .performScrollTo()
++            .performClick()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertIsDisplayed()
++        composeTestRule.runOnIdle { recomposeTick.value = 1 }
++        composeTestRule.waitForIdle()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertIsDisplayed()
++
++        // 2. Guest -> Customer session change closes dialog immediately!
++        composeTestRule.runOnIdle {
++            isGuestState.value = false
++            contextKeyState.value = "customer:uA|2|1"
++        }
++        composeTestRule.waitForIdle()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertDoesNotExist()
++        assertTrue(confirmedContexts.isEmpty())
++
++        // 3. Re-open on Customer A, then switch Customer A -> Customer B -> closes immediately!
++        composeTestRule
++            .onNodeWithTag("cart_journal_create_new_button")
++            .performScrollTo()
++            .performClick()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertIsDisplayed()
++        composeTestRule.runOnIdle { contextKeyState.value = "customer:uB|3|1" }
++        composeTestRule.waitForIdle()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertDoesNotExist()
++
++        // 4. Re-open on Customer B, then journal epoch changes -> closes immediately!
++        composeTestRule
++            .onNodeWithTag("cart_journal_create_new_button")
++            .performScrollTo()
++            .performClick()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertIsDisplayed()
++        composeTestRule.runOnIdle { contextKeyState.value = "customer:uB|3|2" }
++        composeTestRule.waitForIdle()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertDoesNotExist()
++
++        // 5. Cancel closes without confirming
++        composeTestRule
++            .onNodeWithTag("cart_journal_create_new_button")
++            .performScrollTo()
++            .performClick()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertIsDisplayed()
++        composeTestRule.onNodeWithTag("cart_journal_reset_cancel_button").performClick()
++        composeTestRule.waitForIdle()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertDoesNotExist()
++        assertTrue(confirmedContexts.isEmpty())
++
++        // 6. Valid confirm passes exact current context key once (and is blocked while inProgress)
++        composeTestRule
++            .onNodeWithTag("cart_journal_create_new_button")
++            .performScrollTo()
++            .performClick()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertIsDisplayed()
++        composeTestRule.runOnIdle { isInProgressState.value = true }
++        composeTestRule.waitForIdle()
++        composeTestRule.onNodeWithTag("cart_journal_reset_confirm_button").assertIsNotEnabled()
++        composeTestRule.runOnIdle { isInProgressState.value = false }
++        composeTestRule.waitForIdle()
++        composeTestRule.onNodeWithTag("cart_journal_reset_confirm_button").performClick()
++        composeTestRule.waitForIdle()
++        composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertDoesNotExist()
++        assertEquals(listOf("customer:uB|3|2"), confirmedContexts)
++    }
++
+     private fun rtdbAdminDelete(path: String) {
+         val url =
+             URL(
+diff --git a/app/src/test/java/com/example/foodapp/domain/session/Task57AuthSyncAndDialogSafetyRegressionTest.kt b/app/src/test/java/com/example/foodapp/domain/session/Task57AuthSyncAndDialogSafetyRegressionTest.kt
+new file mode 100644
+index 0000000..cdcb72d
+--- /dev/null
++++ b/app/src/test/java/com/example/foodapp/domain/session/Task57AuthSyncAndDialogSafetyRegressionTest.kt
+@@ -0,0 +1,430 @@
++package com.example.foodapp.domain.session
++
++import com.example.foodapp.core.navigation.SessionViewModel
++import com.example.foodapp.domain.model.AuthResult
++import com.example.foodapp.domain.model.AuthUser
++import com.example.foodapp.domain.model.CartOperationResult
++import com.example.foodapp.domain.model.CartOwner
++import com.example.foodapp.domain.model.UserRole
++import com.example.foodapp.domain.model.UserSessionState
++import com.example.foodapp.domain.repository.AuthRepository
++import com.example.foodapp.domain.repository.CartRepository
++import com.example.foodapp.testutil.FakeAuthRepository
++import com.example.foodapp.testutil.FakeCartRepository
++import com.example.foodapp.testutil.FakeUserRepository
++import com.example.foodapp.testutil.MainDispatcherRule
++import com.example.foodapp.testutil.TestMenuFixtures
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.CoroutineStart
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.async
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.test.UnconfinedTestDispatcher
++import kotlinx.coroutines.test.runCurrent
++import kotlinx.coroutines.test.runTest
++import kotlinx.coroutines.withTimeout
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Rule
++import org.junit.Test
++
++@OptIn(ExperimentalCoroutinesApi::class)
++class Task57AuthSyncAndDialogSafetyRegressionTest {
++
++    @get:Rule val mainDispatcherRule = MainDispatcherRule(UnconfinedTestDispatcher())
++
++    @Test
++    fun p201_signInDifferentUid_sdkChangedBeforeRepoReturns_whileSignOutParksRoom_preservesNewSession() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("u1", "a@test.vn", "Pass1234")
++                    seedAccount("u2", "b@test.vn", "Pass1234")
++                }
++            val users = FakeUserRepository()
++            val cartRepo = FakeCartRepository()
++            val scope = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            val parkPaused = CompletableDeferred<Unit>()
++            val parkResume = CompletableDeferred<Unit>()
++            val deliverSignIn = CompletableDeferred<Unit>()
++            var pausePark = false
++
++            val wrappedCart =
++                object : CartRepository by cartRepo {
++                    override suspend fun parkActiveGuestSessionForAccount(
++                        targetOwner: CartOwner.Account,
++                        startFreshGuest: Boolean,
++                    ): CartOperationResult<CartOwner.Guest?> {
++                        if (pausePark && startFreshGuest) {
++                            parkPaused.complete(Unit)
++                            parkResume.await()
++                        }
++                        return cartRepo.parkActiveGuestSessionForAccount(
++                            targetOwner,
++                            startFreshGuest,
++                        )
++                    }
++                }
++            val delayedAuth =
++                object : AuthRepository by auth {
++                    override suspend fun signInWithEmail(
++                        email: String,
++                        password: String,
++                    ): AuthResult<AuthUser> {
++                        val res = auth.signInWithEmail(email, password)
++                        if (email == "b@test.vn") deliverSignIn.await()
++                        return res
++                    }
++                }
++            try {
++                val manager = UserSessionManager(delayedAuth, users, wrappedCart, scope)
++                withTimeout(5_000) { manager.sessionState.first { it == UserSessionState.Guest } }
++                assertTrue(manager.signIn("a@test.vn", "Pass1234") is AuthResult.Success)
++
++                pausePark = true
++                val logoutJob = async { manager.signOut() }
++                withTimeout(5_000) { parkPaused.await() }
++
++                val loginJob =
++                    async(start = CoroutineStart.UNDISPATCHED) {
++                        manager.signIn("b@test.vn", "Pass1234")
++                    }
++                assertEquals("u2", auth.currentUser()?.uid)
++
++                parkResume.complete(Unit)
++                assertTrue(logoutJob.await() is AuthResult.Success)
++                deliverSignIn.complete(Unit)
++                assertEquals(AuthResult.Success(UserRole.CUSTOMER), loginJob.await())
++                runCurrent()
++
++                assertEquals("u2", auth.currentUser()?.uid)
++                val finalState = manager.sessionState.value as UserSessionState.Customer
++                assertEquals("u2", finalState.user.uid)
++            } finally {
++                parkResume.complete(Unit)
++                deliverSignIn.complete(Unit)
++                scope.cancel()
++            }
++        }
++
++    @Test
++    fun p201_signInSameUid_andRegisterDuringSignOut_sdkChangedBeforeRepoReturns_preserveNewSession() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth = FakeAuthRepository().apply { seedAccount("u1", "a@test.vn", "Pass1234") }
++            val users = FakeUserRepository()
++            val cartRepo = FakeCartRepository()
++            val scope = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            var parkPaused = CompletableDeferred<Unit>()
++            var parkResume = CompletableDeferred<Unit>()
++            var deliverAuth = CompletableDeferred<Unit>()
++            var pausePark = false
++            var delayAuthReturn = false
++
++            val wrappedCart =
++                object : CartRepository by cartRepo {
++                    override suspend fun parkActiveGuestSessionForAccount(
++                        targetOwner: CartOwner.Account,
++                        startFreshGuest: Boolean,
++                    ): CartOperationResult<CartOwner.Guest?> {
++                        if (pausePark && startFreshGuest) {
++                            parkPaused.complete(Unit)
++                            parkResume.await()
++                        }
++                        return cartRepo.parkActiveGuestSessionForAccount(
++                            targetOwner,
++                            startFreshGuest,
++                        )
++                    }
++                }
++            val delayedAuth =
++                object : AuthRepository by auth {
++                    override suspend fun signInWithEmail(
++                        email: String,
++                        password: String,
++                    ): AuthResult<AuthUser> {
++                        val res = auth.signInWithEmail(email, password)
++                        if (delayAuthReturn) deliverAuth.await()
++                        return res
++                    }
++
++                    override suspend fun registerWithEmail(
++                        fullName: String,
++                        email: String,
++                        password: String,
++                    ): AuthResult<AuthUser> {
++                        val res = auth.registerWithEmail(fullName, email, password)
++                        if (delayAuthReturn) deliverAuth.await()
++                        return res
++                    }
++                }
++            try {
++                val manager = UserSessionManager(delayedAuth, users, wrappedCart, scope)
++                withTimeout(5_000) { manager.sessionState.first { it == UserSessionState.Guest } }
++                assertTrue(manager.signIn("a@test.vn", "Pass1234") is AuthResult.Success)
++
++                // 1) Same-UID re-login while signOut parks Room
++                pausePark = true
++                delayAuthReturn = true
++                val logout1 = async { manager.signOut() }
++                withTimeout(5_000) { parkPaused.await() }
++                val relogin =
++                    async(start = CoroutineStart.UNDISPATCHED) {
++                        manager.signIn("a@test.vn", "Pass1234")
++                    }
++                assertEquals("u1", auth.currentUser()?.uid)
++                parkResume.complete(Unit)
++                assertTrue(logout1.await() is AuthResult.Success)
++                deliverAuth.complete(Unit)
++                assertEquals(AuthResult.Success(UserRole.CUSTOMER), relogin.await())
++                runCurrent()
++                assertEquals("u1", auth.currentUser()?.uid)
++                assertEquals(
++                    "u1",
++                    (manager.sessionState.value as UserSessionState.Customer).user.uid,
++                )
++
++                // 2) Register new account while signOut parks Room (simulating
++                // updateProfile/getIdToken delay)
++                parkPaused = CompletableDeferred()
++                parkResume = CompletableDeferred()
++                deliverAuth = CompletableDeferred()
++                val logout2 = async { manager.signOut() }
++                withTimeout(5_000) { parkPaused.await() }
++                val regJob =
++                    async(start = CoroutineStart.UNDISPATCHED) {
++                        manager.register("Người Dùng Mới", "new@test.vn", "0901234567", "Pass1234")
++                    }
++                val newUid = auth.currentUser()?.uid
++                assertNotNull(newUid)
++                assertNotEquals("u1", newUid)
++                parkResume.complete(Unit)
++                assertTrue(logout2.await() is AuthResult.Success)
++                deliverAuth.complete(Unit)
++                assertEquals(AuthResult.Success(UserRole.CUSTOMER), regJob.await())
++                runCurrent()
++                assertEquals(newUid, auth.currentUser()?.uid)
++                assertEquals(
++                    newUid,
++                    (manager.sessionState.value as UserSessionState.Customer).user.uid,
++                )
++            } finally {
++                parkResume.complete(Unit)
++                deliverAuth.complete(Unit)
++                scope.cancel()
++            }
++        }
++
++    @Test
++    fun p201_delayedFailedAndCancelledSignInAfterSignOutDeferred_completeSignOutToGuest() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("u1", "a@test.vn", "Pass1234")
++                    seedAccount("u2", "b@test.vn", "Pass1234")
++                }
++            val users = FakeUserRepository()
++            val cartRepo = FakeCartRepository()
++            val scope = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            var parkPaused = CompletableDeferred<Unit>()
++            var parkResume = CompletableDeferred<Unit>()
++            var gateSignIn = CompletableDeferred<Unit>()
++            var pausePark = false
++            var holdSignIn = false
++
++            val wrappedCart =
++                object : CartRepository by cartRepo {
++                    override suspend fun parkActiveGuestSessionForAccount(
++                        targetOwner: CartOwner.Account,
++                        startFreshGuest: Boolean,
++                    ): CartOperationResult<CartOwner.Guest?> {
++                        if (pausePark && startFreshGuest) {
++                            parkPaused.complete(Unit)
++                            parkResume.await()
++                        }
++                        return cartRepo.parkActiveGuestSessionForAccount(
++                            targetOwner,
++                            startFreshGuest,
++                        )
++                    }
++                }
++            val delayedAuth =
++                object : AuthRepository by auth {
++                    override suspend fun signInWithEmail(
++                        email: String,
++                        password: String,
++                    ): AuthResult<AuthUser> {
++                        if (holdSignIn) gateSignIn.await()
++                        return auth.signInWithEmail(email, password)
++                    }
++                }
++            try {
++                val manager = UserSessionManager(delayedAuth, users, wrappedCart, scope)
++                withTimeout(5_000) { manager.sessionState.first { it == UserSessionState.Guest } }
++
++                // Case A: signOut finishes Room park WHILE signIn(wrongPass) is still in-flight ->
++                // signOut defers -> signIn returns Error -> deferred signOut executes cleanly!
++                assertTrue(manager.signIn("a@test.vn", "Pass1234") is AuthResult.Success)
++                pausePark = true
++                holdSignIn = true
++                val logout1 = async { manager.signOut() }
++                withTimeout(5_000) { parkPaused.await() }
++                val badLogin =
++                    async(start = CoroutineStart.UNDISPATCHED) {
++                        manager.signIn("b@test.vn", "WrongPass999")
++                    }
++                parkResume.complete(Unit)
++                assertTrue(logout1.await() is AuthResult.Success)
++                gateSignIn.complete(Unit)
++                assertTrue(badLogin.await() is AuthResult.Error)
++                runCurrent()
++                assertNull(auth.currentUser())
++                assertEquals(UserSessionState.Guest, manager.sessionState.value)
++
++                // Case B: signOut defers to in-flight signIn(B), then signIn(B) is CANCELLED before
++                // SDK changes -> deferred signOut completes so A is NOT retained!
++                pausePark = false
++                holdSignIn = false
++                assertTrue(manager.signIn("a@test.vn", "Pass1234") is AuthResult.Success)
++                parkPaused = CompletableDeferred()
++                parkResume = CompletableDeferred()
++                gateSignIn = CompletableDeferred()
++                pausePark = true
++                holdSignIn = true
++                val logout2 = async { manager.signOut() }
++                withTimeout(5_000) { parkPaused.await() }
++                val cancelledLogin =
++                    async(start = CoroutineStart.UNDISPATCHED) {
++                        manager.signIn("b@test.vn", "Pass1234")
++                    }
++                parkResume.complete(Unit)
++                assertTrue(logout2.await() is AuthResult.Success)
++                cancelledLogin.cancel(CancellationException("user navigated away"))
++                runCurrent()
++                assertNull(auth.currentUser())
++                assertEquals(UserSessionState.Guest, manager.sessionState.value)
++            } finally {
++                parkResume.complete(Unit)
++                gateSignIn.complete(Unit)
++                scope.cancel()
++            }
++        }
++
++    @Test
++    fun p301_staleDialogContextKey_rejectedOnSessionAndJournalChange_preservesCarts() =
++        runTest(mainDispatcherRule.testDispatcher) {
++            val auth =
++                FakeAuthRepository().apply {
++                    seedAccount("uA", "a@test.vn", "Pass1234")
++                    seedAccount("uB", "b@test.vn", "Pass1234")
++                }
++            val users = FakeUserRepository()
++            val cartRepo = FakeCartRepository()
++            val guest = (cartRepo.startNewGuestSession(false) as CartOperationResult.Success).value
++            cartRepo.addItem(
++                owner = guest,
++                food = TestMenuFixtures.food(id = "f1", priceVnd = 50_000L),
++                quantity = 2,
++                note = "KEEP_GUEST",
++            )
++            cartRepo.addItem(
++                owner = CartOwner.Account("uA"),
++                food = TestMenuFixtures.food(id = "f2", priceVnd = 70_000L),
++                quantity = 1,
++                note = "ACCOUNT_A",
++            )
++
++            var corruptReads = true
++            val lockStore =
++                object : CartIsolationLockStore {
++                    override fun getPendingOwnerKey(): String? = null
++
++                    override fun readPendingOwnerKey(): CartIsolationLockReadResult =
++                        if (corruptReads) {
++                            CartIsolationLockReadResult.ReadError(
++                                IllegalStateException("corrupt prefs")
++                            )
++                        } else {
++                            CartIsolationLockReadResult.Missing
++                        }
++
++                    override fun setPendingOwnerKey(ownerKey: String): Boolean = true
++
++                    override fun clearPendingOwnerKey(): Boolean {
++                        corruptReads = false
++                        return true
++                    }
++                }
++
++            val scope = CoroutineScope(SupervisorJob() + mainDispatcherRule.testDispatcher)
++            try {
++                val manager =
++                    UserSessionManager(
++                        auth,
++                        users,
++                        cartRepo,
++                        scope,
++                        cartIsolationLockStore = lockStore,
++                    )
++                val vm = SessionViewModel(manager)
++                withTimeout(5_000) { manager.sessionState.first { it == UserSessionState.Guest } }
++                runCurrent()
++
++                val guestDialogKey = vm.cartRecoveryUiState.value.dialogContextKey
++                assertNotNull(guestDialogKey)
++                assertTrue(guestDialogKey!!.startsWith("guest|"))
++
++                // Retry is non-destructive and keeps JournalReadError + guest items intact
++                vm.retryCartIsolationRecovery()
++                runCurrent()
++                assertTrue(manager.cartIsolationState.value is CartIsolationState.JournalReadError)
++                assertEquals(1, cartRepo.getCartSnapshot(guest).size)
++
++                // Switch Guest -> Customer A: dialogContextKey MUST change and stale Guest key MUST
++                // be rejected!
++                assertTrue(manager.signIn("a@test.vn", "Pass1234") is AuthResult.Success)
++                runCurrent()
++                val customerADialogKey = vm.cartRecoveryUiState.value.dialogContextKey
++                assertNotNull(customerADialogKey)
++                assertNotEquals(guestDialogKey, customerADialogKey)
++
++                vm.resetUnreadableCartIsolationLock(expectedContextKey = guestDialogKey)
++                runCurrent()
++                // Stale guest confirmation was rejected -> journal stays locked, guest items NOT
++                // wiped!
++                assertTrue(manager.cartIsolationState.value is CartIsolationState.JournalReadError)
++                assertEquals(1, cartRepo.getCartSnapshot(guest).size)
++
++                // Malformed context key is also rejected safely
++                vm.resetUnreadableCartIsolationLock(expectedContextKey = "malformed")
++                runCurrent()
++                assertTrue(manager.cartIsolationState.value is CartIsolationState.JournalReadError)
++
++                // Switch Customer A -> Customer B: stale A key MUST be rejected!
++                assertTrue(manager.signIn("b@test.vn", "Pass1234") is AuthResult.Success)
++                runCurrent()
++                val customerBDialogKey = vm.cartRecoveryUiState.value.dialogContextKey
++                assertNotNull(customerBDialogKey)
++                assertNotEquals(customerADialogKey, customerBDialogKey)
++
++                vm.resetUnreadableCartIsolationLock(expectedContextKey = customerADialogKey)
++                runCurrent()
++                assertTrue(manager.cartIsolationState.value is CartIsolationState.JournalReadError)
++
++                // Valid current Customer B key unlocks journal AND preserves Account A's cart!
++                vm.resetUnreadableCartIsolationLock(expectedContextKey = customerBDialogKey)
++                runCurrent()
++                assertEquals(CartIsolationState.Clear, manager.cartIsolationState.value)
++                assertNull(vm.cartRecoveryUiState.value.dialogContextKey)
++                assertEquals(1, cartRepo.getCartSnapshot(CartOwner.Account("uA")).size)
++            } finally {
++                scope.cancel()
++            }
++        }
++}

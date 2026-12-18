@@ -1,0 +1,43 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="15" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-18T01:33:47" hostname="redacted">
+  <testsuite name="com.example.foodapp.feature.CodexRoom52" tests="3" failures="0" errors="0" skipped="0" time="0.189" timestamp="2026-12-18T01:33:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="failedParkAndLogout" classname="com.example.foodapp.feature.CodexRoom52" time="0.044" />
+    <testcase name="discardAsBRevised" classname="com.example.foodapp.feature.CodexRoom52" time="0.056" />
+    <testcase name="secondGuestAfterDiscard" classname="com.example.foodapp.feature.CodexRoom52" time="0.089" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom53" tests="5" failures="0" errors="0" skipped="0" time="0.190" timestamp="2026-12-18T01:33:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="pendingReadFailureThenUidChange" classname="com.example.foodapp.feature.CodexRoom53" time="0.048" />
+    <testcase name="discardAfterWriteFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.040" />
+    <testcase name="discardAfterPendingReadFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.029" />
+    <testcase name="restartWithoutAuthAfterPendingReadFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.035" />
+    <testcase name="discardWithUnknownIdMustNotRemoveOlderCart" classname="com.example.foodapp.feature.CodexRoom53" time="0.038" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom54Findings" tests="3" failures="0" errors="0" skipped="0" time="0.111" timestamp="2026-12-18T01:33:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="unreadableJournalIsNotMissing" classname="com.example.foodapp.feature.CodexRoom54Findings" time="0.033" />
+    <testcase name="discardWhileUidChanges" classname="com.example.foodapp.feature.CodexRoom54Findings" time="0.038" />
+    <testcase name="authClearedBeforeRecoveryIsDurable" classname="com.example.foodapp.feature.CodexRoom54Findings" time="0.040" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom55" tests="2" failures="0" errors="0" skipped="0" time="0.026" timestamp="2026-12-18T01:33:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="validSignInDuringSignOut" classname="com.example.foodapp.feature.CodexRoom55" time="0.014" />
+    <testcase name="failedSignInDuringSignOut" classname="com.example.foodapp.feature.CodexRoom55" time="0.012" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom55Delayed" tests="2" failures="0" errors="0" skipped="0" time="6.040" timestamp="2026-12-18T01:33:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="validSignInDuringSignOut" classname="com.example.foodapp.feature.CodexRoom55Delayed" time="3.022" />
+    <testcase name="failedSignInDuringSignOut" classname="com.example.foodapp.feature.CodexRoom55Delayed" time="3.018" />
+  </testsuite>
+</testsuites>

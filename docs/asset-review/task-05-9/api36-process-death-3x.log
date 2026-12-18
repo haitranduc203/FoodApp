@@ -1,0 +1,64 @@
+=== API 36 (Pixel_8_Pro) 3x Real 2-PID Process-Death Tests ===
+--- 2-PID Process Death run 1/3 pidBefore=6559 PASS=True ---
+[SETUP]
+
+com.example.foodapp.feature.Task59ProcessDeathRestartInstrumentedTest:.
+
+Time: 0.747
+
+OK (1 test)
+
+
+
+[VERIFY]
+
+com.example.foodapp.feature.Task59ProcessDeathRestartInstrumentedTest:.
+
+Time: 0.087
+
+OK (1 test)
+
+
+
+--- 2-PID Process Death run 2/3 pidBefore=6666 PASS=True ---
+[SETUP]
+
+com.example.foodapp.feature.Task59ProcessDeathRestartInstrumentedTest:.
+
+Time: 0.735
+
+OK (1 test)
+
+
+
+[VERIFY]
+
+com.example.foodapp.feature.Task59ProcessDeathRestartInstrumentedTest:.
+
+Time: 0.072
+
+OK (1 test)
+
+
+
+--- 2-PID Process Death run 3/3 pidBefore=6771 PASS=True ---
+[SETUP]
+
+com.example.foodapp.feature.Task59ProcessDeathRestartInstrumentedTest:.
+
+Time: 0.736
+
+OK (1 test)
+
+
+
+[VERIFY]
+
+com.example.foodapp.feature.Task59ProcessDeathRestartInstrumentedTest:.
+
+Time: 0.029
+
+OK (1 test)
+
+
+

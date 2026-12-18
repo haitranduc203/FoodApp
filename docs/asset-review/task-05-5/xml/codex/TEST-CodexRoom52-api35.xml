@@ -1,0 +1,12 @@
+﻿<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="3" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-17T09:08:42" hostname="redacted">
+  <testsuite name="com.example.foodapp.feature.CodexRoom52" tests="3" failures="0" errors="0" skipped="0" time="0.230" timestamp="2026-12-17T09:08:42" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="failedParkAndLogout" classname="com.example.foodapp.feature.CodexRoom52" time="0.079" />
+    <testcase name="discardAsBRevised" classname="com.example.foodapp.feature.CodexRoom52" time="0.091" />
+    <testcase name="secondGuestAfterDiscard" classname="com.example.foodapp.feature.CodexRoom52" time="0.060" />
+  </testsuite>
+</testsuites>
+

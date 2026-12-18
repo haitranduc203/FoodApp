@@ -1,0 +1,8 @@
+﻿# Task 5.4 Pre-Edit Baseline SHA-256 (HEAD = a6f02e0)
+
+5C17D6C473CC2C2B566DC53D9E1253DCAFF17800021C16F34E92F5845BB4219C  app/src/main/java/com/example/foodapp/domain/session/CartIsolationLockStore.kt
+C4D68C80D43BE8FC2D76F07141C611AC1675F87A2DA043BABA041C9F5FC0F661  app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt
+5EF5950ADD3DA042DCB59EAF3D03D49469E82049683BC4345191C233AA420F44  app/src/main/java/com/example/foodapp/core/navigation/SessionViewModel.kt
+D50F09115EAD6A61CEE2D7270A2CC109D4308DC87F4051300C9EAEACD8722793  app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt
+1DB18CA804FF263AE07EB80506548E2AC9754A6D4579F84F2197752196FC3FBC  app/src/main/java/com/example/foodapp/feature/cart/CartScreen.kt
+776DCBDA34120980CCD8E58E24DEE1DEAC6E89D9FD6A8CBE2D18E2ED89600571  app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt

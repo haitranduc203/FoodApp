@@ -1,0 +1,61 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="18" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-18T02:47:47" hostname="redacted">
+  <testsuite name="com.example.foodapp.feature.CodexRoom52" tests="3" failures="0" errors="0" skipped="0" time="0.278" timestamp="2026-12-18T02:47:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="failedParkAndLogout" classname="com.example.foodapp.feature.CodexRoom52" time="0.118" />
+    <testcase name="discardAsBRevised" classname="com.example.foodapp.feature.CodexRoom52" time="0.064" />
+    <testcase name="secondGuestAfterDiscard" classname="com.example.foodapp.feature.CodexRoom52" time="0.096" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom53" tests="5" failures="0" errors="0" skipped="0" time="0.228" timestamp="2026-12-18T02:47:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="pendingReadFailureThenUidChange" classname="com.example.foodapp.feature.CodexRoom53" time="0.059" />
+    <testcase name="discardAfterWriteFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.047" />
+    <testcase name="discardAfterPendingReadFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.038" />
+    <testcase name="restartWithoutAuthAfterPendingReadFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.040" />
+    <testcase name="discardWithUnknownIdMustNotRemoveOlderCart" classname="com.example.foodapp.feature.CodexRoom53" time="0.044" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom54Findings" tests="3" failures="0" errors="0" skipped="0" time="0.154" timestamp="2026-12-18T02:47:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="unreadableJournalIsNotMissing" classname="com.example.foodapp.feature.CodexRoom54Findings" time="0.030" />
+    <testcase name="discardWhileUidChanges" classname="com.example.foodapp.feature.CodexRoom54Findings" time="0.041" />
+    <testcase name="authClearedBeforeRecoveryIsDurable" classname="com.example.foodapp.feature.CodexRoom54Findings" time="0.083" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom55" tests="2" failures="0" errors="0" skipped="0" time="0.035" timestamp="2026-12-18T02:47:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="validSignInDuringSignOut" classname="com.example.foodapp.feature.CodexRoom55" time="0.021" />
+    <testcase name="failedSignInDuringSignOut" classname="com.example.foodapp.feature.CodexRoom55" time="0.014" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom55Delayed" tests="2" failures="0" errors="0" skipped="0" time="6.053" timestamp="2026-12-18T02:47:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="validSignInDuringSignOut" classname="com.example.foodapp.feature.CodexRoom55Delayed" time="3.027" />
+    <testcase name="failedSignInDuringSignOut" classname="com.example.foodapp.feature.CodexRoom55Delayed" time="3.026" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom56" tests="1" failures="0" errors="0" skipped="0" time="0.044" timestamp="2026-12-18T02:47:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="sdkUidChangedBeforeSignInReturns" classname="com.example.foodapp.feature.CodexRoom56" time="0.044" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexSdk56" tests="1" failures="0" errors="0" skipped="0" time="1.152" timestamp="2026-12-18T02:47:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="sdkUidChangedBeforeSignInReturns" classname="com.example.foodapp.feature.CodexSdk56" time="1.152" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRecovery56" tests="1" failures="0" errors="0" skipped="0" time="4.922" timestamp="2026-12-18T02:47:47" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="confirmationMustCloseWhenSessionChanges" classname="com.example.foodapp.feature.CodexRecovery56" time="4.922" />
+  </testsuite>
+</testsuites>

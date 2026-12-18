@@ -1,0 +1,10 @@
+﻿Basic info:
+ - Package Name: com.example.foodapp
+ - Version Name: 1.0
+ - Version Code: 1
+
+Optimization info:
+ - AGP Version: 9.4.1
+ - Uncompressed Dex Size: 9646020 bytes (9.20 MB)
+ - Dex Marker Metadata: R8 Enabled=false, D8 Enabled=false, Full Mode=false
+ - Dex Heuristic Obfuscation: 47.26%

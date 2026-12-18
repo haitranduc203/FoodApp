@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.data.mapper.FoodMenuMapperTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-18T02:18:11.571Z" hostname="redacted" time="0.014">
+  <properties/>
+  <testcase name="normalizeSafeImagePath_handlesCaseEncodingSpecialCharsAndBlocksUnsafePaths" classname="com.example.foodapp.data.mapper.FoodMenuMapperTest" time="0.003"/>
+  <testcase name="normalizeSafeImagePath_rejectsHttpsUrlsWithUserInfoAndAbnormalAuthorities_whilePreservingValidUrls" classname="com.example.foodapp.data.mapper.FoodMenuMapperTest" time="0.003"/>
+  <testcase name="mapCategory_validAndKeyFallback_andConflictRejected" classname="com.example.foodapp.data.mapper.FoodMenuMapperTest" time="0.001"/>
+  <testcase name="mapFood_distinguishesMissingOptionalFromZeroAndRejectsInvalidRanges" classname="com.example.foodapp.data.mapper.FoodMenuMapperTest" time="0.001"/>
+  <testcase name="mapStoreSettings_preservesZeroAndFalseAndRejectsInvalidFields" classname="com.example.foodapp.data.mapper.FoodMenuMapperTest" time="0.001"/>
+  <testcase name="mapFood_preservesBooleanTrueFalseAndRejectsMissingBooleans" classname="com.example.foodapp.data.mapper.FoodMenuMapperTest" time="0.0"/>
+  <testcase name="mapFood_rejectsZeroPriceNegativePriceTimestampInversionAndForbiddenKeys" classname="com.example.foodapp.data.mapper.FoodMenuMapperTest" time="0.001"/>
+  <testcase name="mapFoods_skipsInvalidRecordsWithoutCrashingOrDroppingValidOnes" classname="com.example.foodapp.data.mapper.FoodMenuMapperTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

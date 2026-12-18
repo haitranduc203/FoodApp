@@ -1,0 +1,21 @@
+﻿=== ACCEPTANCE TEST RESULTS (SEED-01 .. SEED-18 | ns=demo-uilovefoodapp-test-default-rtdb) ===
+[PASS] SEED-01 | Parse JSON => JSON.parse thành công (41626 bytes)
+[PASS] SEED-02 | Kiểm tra danh mục => 9 danh mục (cat_001..cat_009), mảng=false
+[PASS] SEED-03 | Kiểm tra món ăn => 64 món (food_001..food_064), mảng=false
+[PASS] SEED-04 | Kiểm tra quan hệ => 64/64 món trỏ tới danh mục tồn tại (0 món mồ côi)
+[PASS] SEED-05 | Kiểm tra giá => 64/64 giá nguyên dương VNĐ (25000..289000 VNĐ), 0 field Price USD
+[PASS] SEED-06 | Kiểm tra asset => 9 ảnh danh mục + 64 ảnh món tồn tại chính xác hoa/thường (+10 ảnh legacy được bảo toàn, 0 cảnh báo)
+[PASS] SEED-07 | Kiểm tra trạng thái => Đang bán=56, Nổi bật=12, Hết hàng=5, Bị ẩn=3
+[PASS] SEED-08 | Kiểm tra StoreSettings => shippingFeeVnd=15000, freeShippingThresholdVnd=150000, timezone=Asia/Ho_Chi_Minh
+[PASS] SEED-09 | Import Emulator => Import nguyên tử (1 PATCH) vào http://127.0.0.1:9000 (ns=demo-uilovefoodapp-test-default-rtdb): 9 Category, 64 Foods, StoreSettings
+[PASS] SEED-10 | Import lần thứ hai => Import lần 2 giữ nguyên đúng 9 Category, 64 Foods, 12 field StoreSettings
+[PASS] SEED-11 | Đọc lại dữ liệu => Deep-equal 100% trên toàn bộ Category, Foods và StoreSettings
+[PASS] SEED-12 | Khách đọc thực đơn => Guest GET Category/Foods/StoreSettings/BestSelling = 200; GET root & Orders = 401/401 (chặn node riêng tư)
+[PASS] SEED-13 | Khách ghi thực đơn => Guest PUT Foods=401, Category=401; Customer PUT Foods=401, tự cấp Roles=401; priceVnd vẫn=89000
+[PASS] SEED-14 | Khách sửa StoreSettings => Guest PUT StoreSettings=401, Customer PATCH StoreSettings=401; shippingFeeVnd vẫn=15000
+[PASS] SEED-15 | Dữ liệu sai schema => Đạt 23/23 mẫu negative & boundary (NEG-01..NEG-23)
+[PASS] SEED-16 | Script nhận URL production => Chặn 100% (5/5) đích không an toàn & development namespace trước khi gọi fetch: TargetGuard REJECTED: Only plain local HTTP protocol ("http:") is allowed for Emulator import (received "https:").
+[PASS] SEED-17 | Tiếng Việt => Đọc lại từ Emulator khớp dấu tiếng Việt & ký tự Unicode ("Burger bò cay ớt Jalapeño", "Gà rán & Cánh gà"), 0 ký tự U+FFFD
+[PASS] SEED-18 | Ảnh có ký tự đặc biệt => Giải mã URI khớp chính xác file thực tế trên đĩa cho cả dấu "ñ", khoảng trắng "%20", gạch nối "-" và chữ hoa/thường (file:///android_asset/food/Spicy%20Jalape%C3%B1o%20Burger.jpg, file:///android_asset/food/Meat%20Feast%20pizza.jpg, file:///android_asset/food/Pan-Seared%20Garlic%20Butter%20Sirloin.jpg)
+
+TOTAL: 18 | PASS: 18 | FAIL: 0

@@ -1,0 +1,10 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.domain.model.AuthValidatorsTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-17T07:37:24.504Z" hostname="redacted" time="0.002">
+  <properties/>
+  <testcase name="namePhoneAddressNoteValidation_coversVietnameseAndBoundaries" classname="com.example.foodapp.domain.model.AuthValidatorsTest" time="0.001"/>
+  <testcase name="emailValidation_handlesTrimLowercaseAndInvalidCases" classname="com.example.foodapp.domain.model.AuthValidatorsTest" time="0.0"/>
+  <testcase name="passwordValidation_enforcesMinLengthAndRejectsControlChars" classname="com.example.foodapp.domain.model.AuthValidatorsTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
+

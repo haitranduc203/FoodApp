@@ -1,0 +1,22 @@
+﻿<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="8" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-17T09:08:01" hostname="redacted">
+  <testsuite name="com.example.foodapp.feature.CodexRoom53" tests="5" failures="0" errors="0" skipped="0" time="0.236" timestamp="2026-12-17T09:08:01" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="pendingReadFailureThenUidChange" classname="com.example.foodapp.feature.CodexRoom53" time="0.072" />
+    <testcase name="discardAfterWriteFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.066" />
+    <testcase name="discardAfterPendingReadFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.034" />
+    <testcase name="restartWithoutAuthAfterPendingReadFailure" classname="com.example.foodapp.feature.CodexRoom53" time="0.034" />
+    <testcase name="discardWithUnknownIdMustNotRemoveOlderCart" classname="com.example.foodapp.feature.CodexRoom53" time="0.030" />
+  </testsuite>
+  <testsuite name="com.example.foodapp.feature.CodexRoom54Findings" tests="3" failures="0" errors="0" skipped="0" time="0.105" timestamp="2026-12-17T09:08:01" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="unreadableJournalIsNotMissing" classname="com.example.foodapp.feature.CodexRoom54Findings" time="0.029" />
+    <testcase name="discardWhileUidChanges" classname="com.example.foodapp.feature.CodexRoom54Findings" time="0.035" />
+    <testcase name="authClearedBeforeRecoveryIsDurable" classname="com.example.foodapp.feature.CodexRoom54Findings" time="0.041" />
+  </testsuite>
+</testsuites>
+

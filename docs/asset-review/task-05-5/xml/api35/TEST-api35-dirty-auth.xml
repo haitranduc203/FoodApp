@@ -1,0 +1,22 @@
+﻿<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="13" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-17T09:07:23" hostname="redacted">
+  <testsuite name="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" tests="13" failures="0" errors="0" skipped="0" time="41.288" timestamp="2026-12-17T09:07:23" hostname="redacted">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="task54_composeCartScreen_hidesDiscardWhenSessionIdBlank_andPassesExplicitIdWhenKnown" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="3.563" />
+    <testcase name="realFirebaseAuthAndRtdbEmulator_fullLifecycleProfileAddressPasswordAndSecurityRules" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="5.473" />
+    <testcase name="task53_p101_and_p201_realRoomSqlite_storageErrorRecoveryCrashJournalAndMultiPendingQueue" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="3.710" />
+    <testcase name="composeUi_adminDashboardProfileAddressAndCartMergeConflict_renderAndHandleActions" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="2.268" />
+    <testcase name="task52_p101_realRoomSqliteAndAuthEmulator_pendingGuestCartIsolationAcrossDbReopenAndRecovery" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="5.017" />
+    <testcase name="composeUi_roleVerificationError_rendersCleanlyInLandscapeAndFontScale15x" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="1.478" />
+    <testcase name="debugBuildConfig_configuresFirebaseAuthEmulatorPort" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="1.137" />
+    <testcase name="task51_p206_realRtdbEmulator_twoConcurrentClientsSameUid_maintainSingleDefaultAddress" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="3.357" />
+    <testcase name="task54_p101_p201_p301_realRoomSqliteAndAuthEmulator_pendingReadFailureExplicitDiscardAndLockStore" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="3.977" />
+    <testcase name="task55_p101_p201_p301_realRoomSqlite_preSignOutIsolationAtomicDiscardGuardAndCorruptedPrefs" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="3.843" />
+    <testcase name="composeUi_loginScreen_rendersCleanlyInLandscapeAndFontScale15x" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="1.453" />
+    <testcase name="task51_p205_realRtdbEmulator_adminRoleRevokedLiveAndCorrupted_revokesAdminImmediately" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="2.394" />
+    <testcase name="realRoomSqliteAndAuthEmulator_tc17_tc27_multiAccountCartIsolationAndPriceConflictMerge" classname="com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest" time="3.618" />
+  </testsuite>
+</testsuites>
+

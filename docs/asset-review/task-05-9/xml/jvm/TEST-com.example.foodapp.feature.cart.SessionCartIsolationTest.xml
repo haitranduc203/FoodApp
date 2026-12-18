@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.feature.cart.SessionCartIsolationTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-18T06:57:26.331Z" hostname="D-DU11-CUONGBV1" time="0.101">
+  <properties/>
+  <testcase name="cartRepositoryImpl_mergeRejectsPriceConflictAtomicallyWithoutDeletingGuestRows" classname="com.example.foodapp.feature.cart.SessionCartIsolationTest" time="0.048"/>
+  <testcase name="switchingGuestToCustomerAToCustomerBToAdmin_isolatesBadgeDraftSavedStateAndBlocksInFlightWrites" classname="com.example.foodapp.feature.cart.SessionCartIsolationTest" time="0.051"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

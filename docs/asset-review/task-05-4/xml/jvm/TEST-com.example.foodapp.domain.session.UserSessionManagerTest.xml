@@ -1,0 +1,14 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.domain.session.UserSessionManagerTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-17T07:37:24.752Z" hostname="redacted" time="0.042">
+  <properties/>
+  <testcase name="startupReloadSessionExpired_signsOutRotatesGuestAndEmitsExpiredEvent" classname="com.example.foodapp.domain.session.UserSessionManagerTest" time="0.007"/>
+  <testcase name="concurrentSignOutWhileRoleVerificationInFlight_neverLeavesStaleCustomerActive" classname="com.example.foodapp.domain.session.UserSessionManagerTest" time="0.007"/>
+  <testcase name="registrationProfileWriteFailure_marksProfileSyncPendingAndHealsOnRetry" classname="com.example.foodapp.domain.session.UserSessionManagerTest" time="0.004"/>
+  <testcase name="roleVerificationFailure_neverGrantsAdminAndBlocksMergeUntilRetrySucceeds" classname="com.example.foodapp.domain.session.UserSessionManagerTest" time="0.005"/>
+  <testcase name="guestMerge_handlesPriceConflictQuantityLimitAndStorageErrorWithoutSilentLoss" classname="com.example.foodapp.domain.session.UserSessionManagerTest" time="0.007"/>
+  <testcase name="tc01_adminSignIn_entersAdminAndNeverMergesGuestCart" classname="com.example.foodapp.domain.session.UserSessionManagerTest" time="0.004"/>
+  <testcase name="tc17_tc27_guestToCustomerA_logout_customerB_backToCustomerA_mergesOnceAndIsolatesCarts" classname="com.example.foodapp.domain.session.UserSessionManagerTest" time="0.006"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
+

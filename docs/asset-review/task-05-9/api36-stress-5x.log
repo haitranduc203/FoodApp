@@ -1,0 +1,101 @@
+=== API 36 (Pixel_8_Pro) 5x Consecutive Stress Tests ===
+--- RoomCartInstrumentedTest run 1/5 PASS=True ---
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.132
+
+OK (1 test)
+
+
+
+--- RoomCartInstrumentedTest run 2/5 PASS=True ---
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.137
+
+OK (1 test)
+
+
+
+--- RoomCartInstrumentedTest run 3/5 PASS=True ---
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.126
+
+OK (1 test)
+
+
+
+--- RoomCartInstrumentedTest run 4/5 PASS=True ---
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.12
+
+OK (1 test)
+
+
+
+--- RoomCartInstrumentedTest run 5/5 PASS=True ---
+
+com.example.foodapp.data.local.RoomCartInstrumentedTest:.
+
+Time: 0.129
+
+OK (1 test)
+
+
+
+--- task51_p205 run 1/5 PASS=True ---
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 4.266
+
+OK (1 test)
+
+
+
+--- task51_p205 run 2/5 PASS=True ---
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 4.299
+
+OK (1 test)
+
+
+
+--- task51_p205 run 3/5 PASS=True ---
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 4.399
+
+OK (1 test)
+
+
+
+--- task51_p205 run 4/5 PASS=True ---
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 4.127
+
+OK (1 test)
+
+
+
+--- task51_p205 run 5/5 PASS=True ---
+
+com.example.foodapp.feature.AuthSessionAndCartMergeInstrumentedTest:.
+
+Time: 4.08
+
+OK (1 test)
+
+
+

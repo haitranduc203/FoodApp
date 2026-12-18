@@ -1,0 +1,11 @@
+﻿E2E_ACCOUNTS_READY: customer=ok admin=ok
+CAPTURED: 01_customer_cart_after_process_death.png (209245 bytes)
+SECOND_CLIENT_DEFAULT_SWITCHED: defaultAddressId=addr_e2e_client2
+LIVE_ADDRESS_DEFAULT_BADGE_COUNT=1
+CAPTURED: 02_two_client_address_single_default.png (113896 bytes)
+CAPTURED: 03_guest_clean_cart_after_logout.png (68811 bytes)
+CAPTURED: 04_admin_dashboard_active.png (135220 bytes)
+ADMIN_ROLE_REVOKED_TO_CUSTOMER
+CAPTURED: 05_admin_revoked_live_to_home.png (1011166 bytes)
+CAPTURED: 06_account_b_isolated_empty_cart.png (68368 bytes)
+TASK55_LIVE_E2E_PASS: docs/asset-review/task-05-5/screenshots/pixel7a_api35

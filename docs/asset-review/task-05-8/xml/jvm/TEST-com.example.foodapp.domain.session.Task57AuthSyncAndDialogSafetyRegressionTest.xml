@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.domain.session.Task57AuthSyncAndDialogSafetyRegressionTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-18T03:51:40.281Z" hostname="D-DU11-CUONGBV1" time="0.951">
+  <properties/>
+  <testcase name="p201_signInSameUid_andRegisterDuringSignOut_sdkChangedBeforeRepoReturns_preserveNewSession" classname="com.example.foodapp.domain.session.Task57AuthSyncAndDialogSafetyRegressionTest" time="0.241"/>
+  <testcase name="p301_staleDialogContextKey_rejectedOnSessionAndJournalChange_preservesCarts" classname="com.example.foodapp.domain.session.Task57AuthSyncAndDialogSafetyRegressionTest" time="0.155"/>
+  <testcase name="p201_signInDifferentUid_sdkChangedBeforeRepoReturns_whileSignOutParksRoom_preservesNewSession" classname="com.example.foodapp.domain.session.Task57AuthSyncAndDialogSafetyRegressionTest" time="0.169"/>
+  <testcase name="p201_delayedFailedAndCancelledSignInAfterSignOutDeferred_completeSignOutToGuest" classname="com.example.foodapp.domain.session.Task57AuthSyncAndDialogSafetyRegressionTest" time="0.375"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

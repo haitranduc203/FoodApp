@@ -1,0 +1,8 @@
+﻿=== FIREBASE EMULATOR ATOMIC SEED IMPORT SUCCESS ===
+Target Emulator : http://127.0.0.1:9000
+Namespace       : demo-uilovefoodapp-default-rtdb
+Write Mode      : Single atomic root PATCH (1 request, 3 seed nodes only)
+Categories      : 9
+Foods           : 64
+StoreSettings   : 12 fields
+[PASS] Verified Emulator, applied Security Rules, atomically updated 3 seed nodes, and verified 100% deep-equal read-back.

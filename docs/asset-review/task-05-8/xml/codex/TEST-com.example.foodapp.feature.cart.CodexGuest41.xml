@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.foodapp.feature.cart.CodexGuest41" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-18T03:52:51.997Z" hostname="D-DU11-CUONGBV1" time="0.088">
+  <properties/>
+  <testcase name="detailLostVerificationAfterAwait" classname="com.example.foodapp.feature.cart.CodexGuest41" time="0.053"/>
+  <testcase name="staleIncrement" classname="com.example.foodapp.feature.cart.CodexGuest41" time="0.018"/>
+  <testcase name="replayAfterOwnerSwitch" classname="com.example.foodapp.feature.cart.CodexGuest41" time="0.017"/>
+  <system-out><![CDATA[DETAIL reads=2 gen=Unverified(reason=DISCONNECTED) qty=0
+STALE qty=1 verifyCalls=0
+FIRST badge=0 dialog=None settled=1
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

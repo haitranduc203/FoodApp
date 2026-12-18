@@ -1,0 +1,11 @@
+﻿=== INDEPENDENT VERIFICATION HARNESS RESULTS (OWNED EMULATOR dbPort=64693, hubPort=64694, dbPid=2724) ===
+[PASS] DEV-01 => Empty dev DB stayed null; devRequests={"total":8,"GET":8,"PUT":0,"PATCH":0,"POST":0,"DELETE":0,"rulesWrites":0}
+[PASS] REVIEW-01 (DEV-02) => Task311IsolationProbe survived untouched; devRequests={"total":8,"GET":8,"PUT":0,"PATCH":0,"POST":0,"DELETE":0,"rulesWrites":0}
+[PASS] DEV-03 & DEV-04 => All 6 dev root nodes survived 2 consecutive full runs; devRequests={"total":16,"GET":16,"PUT":0,"PATCH":0,"POST":0,"DELETE":0,"rulesWrites":0}
+[PASS] REVIEW-02 => CLI exit=1 (TEST_NAMESPACE_GUARD_ERROR), proxyRequests=0, dev data 100% intact
+[PASS] REVIEW-03 => Confirmed Emulator honors string ".write":"true" (guest PUT=200 on proof ns), while importer rejected exit=1 (RULES_ERROR) with 0 requests and target guest PUT stayed 401
+[PASS] REVIEW-04 => Fake HTML 200 rejected exit=1 (EMULATOR_VERIFICATION_ERROR); totalRequests=1 (GET only), writeRequests=0
+[PASS] REVIEW-05 => Proxy observed PATCH=200 then dropped GET /Category.json; CLI exit=1 (READBACK_CONNECTION_ERROR, seedWriteState=committed_patch_succeeded); independent GET confirmed Foods.food_001.priceVnd=89000
+[PASS] NS-12 (LIVE) => Standard importer deliberately imported 64 foods into demo-uilovefoodapp-default-rtdb on owned dbPort=64693 (exit=0) while preserving Task311IsolationProbe
+
+TOTAL: 8 | PASS: 8 | FAIL: 0
