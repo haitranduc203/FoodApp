@@ -1,5 +1,7 @@
 package com.example.foodapp.feature.cart
 
+import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -40,8 +43,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -81,6 +88,7 @@ import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.GuestCartMergeStatus
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
+import com.example.foodapp.domain.session.CartIsolationState
 import com.example.foodapp.domain.usecase.CartEstimateSummary
 import com.example.foodapp.domain.usecase.CartShippingEstimateStatus
 
@@ -90,8 +98,16 @@ fun CartRoute(
     onBackToMenu: () -> Unit,
     onLoginForCheckout: (() -> Unit)? = null,
     onRetryGuestCartMerge: (acceptPriceChanges: Boolean) -> Unit = {},
-    onDiscardPendingGuestCart: () -> Unit = {},
+    onDiscardPendingGuestCart: (guestSessionId: String) -> Unit = {},
     onDismissMergeNotice: () -> Unit = {},
+    cartIsolationState: CartIsolationState = CartIsolationState.Clear,
+    cartRecoveryDialogContextKey: String? = null,
+    isCartRecoveryInProgress: Boolean = false,
+    @StringRes cartRecoveryErrorResId: Int? = null,
+    onRetryCartIsolationRecovery: (() -> Unit)? = null,
+    onConfirmResetUnreadableCartLock: () -> Unit = {},
+    onConfirmResetUnreadableCartLockWithContext: ((String) -> Unit)? = null,
+    onDismissCartRecoveryError: () -> Unit = {},
     viewModel: CartViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -111,13 +127,29 @@ fun CartRoute(
         onConfirmClearAll = viewModel::confirmClearAll,
         onDismissDialog = viewModel::dismissDialog,
         onDismissMessage = viewModel::dismissMessage,
-        onRetryCartRead = viewModel::retryCartRead,
+        onRetryCartRead = {
+            if (
+                cartIsolationState is CartIsolationState.JournalReadError &&
+                    onRetryCartIsolationRecovery != null
+            ) {
+                onRetryCartIsolationRecovery()
+            } else {
+                viewModel.retryCartRead()
+            }
+        },
         onRetryMenuSync = viewModel::retryMenuSync,
         onRetryStoreSettings = viewModel::retryStoreSettings,
         onLoginForCheckout = onLoginForCheckout,
         onRetryGuestCartMerge = onRetryGuestCartMerge,
         onDiscardPendingGuestCart = onDiscardPendingGuestCart,
         onDismissMergeNotice = onDismissMergeNotice,
+        cartIsolationState = cartIsolationState,
+        cartRecoveryDialogContextKey = cartRecoveryDialogContextKey,
+        isCartRecoveryInProgress = isCartRecoveryInProgress,
+        cartRecoveryErrorResId = cartRecoveryErrorResId,
+        onConfirmResetUnreadableCartLock = onConfirmResetUnreadableCartLock,
+        onConfirmResetUnreadableCartLockWithContext = onConfirmResetUnreadableCartLockWithContext,
+        onDismissCartRecoveryError = onDismissCartRecoveryError,
     )
 }
 
@@ -142,10 +174,40 @@ fun CartScreen(
     onRetryStoreSettings: () -> Unit,
     onLoginForCheckout: (() -> Unit)? = null,
     onRetryGuestCartMerge: (acceptPriceChanges: Boolean) -> Unit = {},
-    onDiscardPendingGuestCart: () -> Unit = {},
+    onDiscardPendingGuestCart: (guestSessionId: String) -> Unit = {},
     onDismissMergeNotice: () -> Unit = {},
+    cartIsolationState: CartIsolationState = CartIsolationState.Clear,
+    cartRecoveryDialogContextKey: String? = null,
+    isCartRecoveryInProgress: Boolean = false,
+    @StringRes cartRecoveryErrorResId: Int? = null,
+    onConfirmResetUnreadableCartLock: () -> Unit = {},
+    onConfirmResetUnreadableCartLockWithContext: ((String) -> Unit)? = null,
+    onDismissCartRecoveryError: () -> Unit = {},
 ) {
     val contentState = uiState.contentState
+    val isJournalReadError = cartIsolationState is CartIsolationState.JournalReadError
+    val currentResetContextKey =
+        if (isJournalReadError) {
+            cartRecoveryDialogContextKey
+                ?: "guest:${uiState.isGuestSession}:${(contentState as? CartContentState.Content)?.activeOwner?.storageKey.orEmpty()}:journal"
+        } else {
+            null
+        }
+    var pendingResetDialogContextKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val showResetJournalDialog =
+        isJournalReadError &&
+            currentResetContextKey != null &&
+            pendingResetDialogContextKey == currentResetContextKey
+
+    LaunchedEffect(currentResetContextKey) {
+        if (
+            pendingResetDialogContextKey != null &&
+                pendingResetDialogContextKey != currentResetContextKey
+        ) {
+            pendingResetDialogContextKey = null
+        }
+    }
+
     val canClearAll =
         contentState is CartContentState.Content &&
             contentState.items.isNotEmpty() &&
@@ -189,11 +251,26 @@ fun CartScreen(
                 }
 
                 is CartContentState.ReadError -> {
-                    ErrorStateView(
-                        message = stringResource(contentState.messageResId),
-                        onRetry = onRetryCartRead,
-                        modifier = Modifier.fillMaxSize().padding(innerPadding),
-                    )
+                    if (isJournalReadError) {
+                        CartJournalRecoveryView(
+                            isInProgress = isCartRecoveryInProgress,
+                            errorMessageResId = cartRecoveryErrorResId,
+                            onRetry = onRetryCartRead,
+                            onRequestCreateNewCart = {
+                                if (!isCartRecoveryInProgress && currentResetContextKey != null) {
+                                    pendingResetDialogContextKey = currentResetContextKey
+                                }
+                            },
+                            onDismissError = onDismissCartRecoveryError,
+                            modifier = Modifier.fillMaxSize().padding(innerPadding),
+                        )
+                    } else {
+                        ErrorStateView(
+                            message = stringResource(contentState.messageResId),
+                            onRetry = onRetryCartRead,
+                            modifier = Modifier.fillMaxSize().padding(innerPadding),
+                        )
+                    }
                 }
 
                 is CartContentState.Empty -> {
@@ -206,6 +283,21 @@ fun CartScreen(
                                 .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        if (isJournalReadError) {
+                            CartJournalRecoveryBanner(
+                                isInProgress = isCartRecoveryInProgress,
+                                errorMessageResId = cartRecoveryErrorResId,
+                                onRetry = onRetryCartRead,
+                                onRequestCreateNewCart = {
+                                    if (
+                                        !isCartRecoveryInProgress && currentResetContextKey != null
+                                    ) {
+                                        pendingResetDialogContextKey = currentResetContextKey
+                                    }
+                                },
+                                onDismissError = onDismissCartRecoveryError,
+                            )
+                        }
                         GuestCartMergeBanner(
                             mergeStatus = uiState.guestCartMergeStatus,
                             onRetryMerge = onRetryGuestCartMerge,
@@ -243,6 +335,26 @@ fun CartScreen(
                                     CartActionNoticeBanner(
                                         text = messageText,
                                         onDismiss = onDismissMessage,
+                                    )
+                                }
+                            }
+
+                            if (isJournalReadError) {
+                                item(key = "cart_journal_recovery_banner", contentType = "banner") {
+                                    CartJournalRecoveryBanner(
+                                        isInProgress = isCartRecoveryInProgress,
+                                        errorMessageResId = cartRecoveryErrorResId,
+                                        onRetry = onRetryCartRead,
+                                        onRequestCreateNewCart = {
+                                            if (
+                                                !isCartRecoveryInProgress &&
+                                                    currentResetContextKey != null
+                                            ) {
+                                                pendingResetDialogContextKey =
+                                                    currentResetContextKey
+                                            }
+                                        },
+                                        onDismissError = onDismissCartRecoveryError,
                                     )
                                 }
                             }
@@ -358,6 +470,34 @@ fun CartScreen(
         is CartDialogState.ConfirmClearAll -> {
             ClearCartConfirmDialog(onConfirm = onConfirmClearAll, onDismiss = onDismissDialog)
         }
+    }
+
+    if (showResetJournalDialog) {
+        val dialogContextKeyAtRender = pendingResetDialogContextKey
+        ResetCorruptedCartConfirmDialog(
+            isInProgress = isCartRecoveryInProgress,
+            onConfirm = {
+                if (
+                    !isCartRecoveryInProgress &&
+                        dialogContextKeyAtRender != null &&
+                        dialogContextKeyAtRender == currentResetContextKey
+                ) {
+                    pendingResetDialogContextKey = null
+                    if (onConfirmResetUnreadableCartLockWithContext != null) {
+                        onConfirmResetUnreadableCartLockWithContext(dialogContextKeyAtRender)
+                    } else {
+                        onConfirmResetUnreadableCartLock()
+                    }
+                } else {
+                    pendingResetDialogContextKey = null
+                }
+            },
+            onDismiss = {
+                if (!isCartRecoveryInProgress) {
+                    pendingResetDialogContextKey = null
+                }
+            },
+        )
     }
 }
 
@@ -1031,7 +1171,7 @@ private fun SummaryRow(
 private fun GuestCartMergeBanner(
     mergeStatus: GuestCartMergeStatus,
     onRetryMerge: (acceptPriceChanges: Boolean) -> Unit,
-    onDiscardGuest: () -> Unit,
+    onDiscardGuest: (guestSessionId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     when (mergeStatus) {
@@ -1135,16 +1275,18 @@ private fun GuestCartMergeBanner(
                             )
                         }
                     }
-                    OutlinedButton(
-                        onClick = onDiscardGuest,
-                        modifier = Modifier.weight(1f).testTag("cart_merge_discard_button"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.cart_merge_action_discard_guest),
-                            color = Color.Black,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    if (mergeStatus.guestSessionId.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onDiscardGuest(mergeStatus.guestSessionId) },
+                            modifier = Modifier.weight(1f).testTag("cart_merge_discard_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cart_merge_action_discard_guest),
+                                color = Color.Black,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
@@ -1184,16 +1326,18 @@ private fun GuestCartMergeBanner(
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    OutlinedButton(
-                        onClick = onDiscardGuest,
-                        modifier = Modifier.weight(1f).testTag("cart_merge_discard_button"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.cart_merge_action_discard_guest),
-                            color = Color.Black,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    if (mergeStatus.guestSessionId.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onDiscardGuest(mergeStatus.guestSessionId) },
+                            modifier = Modifier.weight(1f).testTag("cart_merge_discard_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cart_merge_action_discard_guest),
+                                color = Color.Black,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
@@ -1362,6 +1506,263 @@ private fun ClearCartConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit)
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("cart_cancel_clear_button"),
+            ) {
+                Text(text = stringResource(R.string.cart_dialog_cancel), color = Color.White)
+            }
+        },
+    )
+}
+
+@Composable
+private fun CartJournalRecoveryView(
+    isInProgress: Boolean,
+    @StringRes errorMessageResId: Int?,
+    onRetry: () -> Unit,
+    onRequestCreateNewCart: () -> Unit,
+    onDismissError: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier =
+            modifier
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 20.dp)
+                .testTag("cart_journal_recovery_view"),
+        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .background(colorResource(R.color.black3), RoundedCornerShape(16.dp))
+                    .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.cart_journal_error_title),
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = stringResource(R.string.cart_journal_error_message),
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+            )
+
+            if (errorMessageResId != null) {
+                CartActionNoticeBanner(
+                    text = stringResource(errorMessageResId),
+                    onDismiss = onDismissError,
+                )
+            }
+
+            if (isInProgress) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag("cart_journal_recovery_loading"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = colorResource(R.color.green),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.cart_journal_action_processing),
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+
+            Button(
+                onClick = onRetry,
+                enabled = !isInProgress,
+                shape = RoundedCornerShape(24.dp),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = colorResource(R.color.green),
+                        contentColor = Color.White,
+                    ),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("cart_journal_retry_button"),
+            ) {
+                Text(
+                    text = stringResource(R.string.cart_journal_action_retry),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onRequestCreateNewCart,
+                enabled = !isInProgress,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, colorResource(R.color.orange)),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("cart_journal_create_new_button"),
+            ) {
+                Text(
+                    text = stringResource(R.string.cart_journal_action_create_new),
+                    color = colorResource(R.color.orange),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CartJournalRecoveryBanner(
+    isInProgress: Boolean,
+    @StringRes errorMessageResId: Int?,
+    onRetry: () -> Unit,
+    onRequestCreateNewCart: () -> Unit,
+    onDismissError: () -> Unit,
+) {
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .background(colorResource(R.color.black3), RoundedCornerShape(12.dp))
+                .padding(14.dp)
+                .testTag("cart_journal_recovery_banner"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.cart_journal_error_title),
+            color = colorResource(R.color.orange),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = stringResource(R.string.cart_journal_error_message),
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+        )
+        if (errorMessageResId != null) {
+            CartActionNoticeBanner(
+                text = stringResource(errorMessageResId),
+                onDismiss = onDismissError,
+            )
+        }
+        if (isInProgress) {
+            Row(
+                modifier = Modifier.fillMaxWidth().testTag("cart_journal_recovery_loading"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(
+                    color = colorResource(R.color.green),
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.cart_journal_action_processing),
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                )
+            }
+        }
+        Button(
+            onClick = onRetry,
+            enabled = !isInProgress,
+            shape = RoundedCornerShape(20.dp),
+            colors =
+                ButtonDefaults.buttonColors(
+                    containerColor = colorResource(R.color.green),
+                    contentColor = Color.White,
+                ),
+            modifier =
+                Modifier.fillMaxWidth()
+                    .defaultMinSize(minHeight = 44.dp)
+                    .testTag("cart_journal_retry_button"),
+        ) {
+            Text(
+                text = stringResource(R.string.cart_journal_action_retry),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        OutlinedButton(
+            onClick = onRequestCreateNewCart,
+            enabled = !isInProgress,
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, colorResource(R.color.orange)),
+            modifier =
+                Modifier.fillMaxWidth()
+                    .defaultMinSize(minHeight = 44.dp)
+                    .testTag("cart_journal_create_new_button"),
+        ) {
+            Text(
+                text = stringResource(R.string.cart_journal_action_create_new),
+                color = colorResource(R.color.orange),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ResetCorruptedCartConfirmDialog(
+    isInProgress: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colorResource(R.color.black3),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        modifier = Modifier.testTag("cart_journal_reset_dialog"),
+        title = {
+            Text(
+                text = stringResource(R.string.cart_journal_reset_dialog_title),
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = stringResource(R.string.cart_journal_reset_dialog_message),
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !isInProgress,
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = colorResource(R.color.orange),
+                        contentColor = Color.Black,
+                    ),
+                modifier = Modifier.testTag("cart_journal_reset_confirm_button"),
+            ) {
+                Text(
+                    text = stringResource(R.string.cart_journal_reset_dialog_confirm),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isInProgress,
+                modifier = Modifier.testTag("cart_journal_reset_cancel_button"),
             ) {
                 Text(text = stringResource(R.string.cart_dialog_cancel), color = Color.White)
             }

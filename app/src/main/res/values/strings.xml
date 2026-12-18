@@ -260,6 +260,16 @@
     <string name="cart_merge_action_retry">Thử lại gộp giỏ</string>
     <string name="cart_merge_action_discard_guest">Bỏ qua giỏ khách</string>
     <string name="cart_merge_action_dismiss">Đóng</string>
+    <string name="cart_journal_error_title">Không thể xác minh trạng thái giỏ hàng</string>
+    <string name="cart_journal_error_message">Dữ liệu khóa bảo vệ giỏ hàng trên thiết bị đang bị lỗi nên ứng dụng tạm khóa giỏ khách để tránh lẫn dữ liệu giữa các tài khoản. Các món đã lưu trong tài khoản của bạn vẫn an toàn.</string>
+    <string name="cart_journal_action_retry">Thử lại</string>
+    <string name="cart_journal_action_create_new">Tạo giỏ hàng mới</string>
+    <string name="cart_journal_action_processing">Đang xử lý…</string>
+    <string name="cart_journal_retry_failed">Vẫn chưa thể đọc dữ liệu khóa giỏ hàng. Vui lòng thử lại hoặc tạo giỏ hàng mới.</string>
+    <string name="cart_journal_reset_failed">Không thể tạo giỏ hàng mới lúc này. Dữ liệu khóa chưa thay đổi — vui lòng thử lại.</string>
+    <string name="cart_journal_reset_dialog_title">Tạo giỏ hàng mới?</string>
+    <string name="cart_journal_reset_dialog_message">Thao tác này sẽ xóa giỏ hàng khách chưa xác minh trên thiết bị và mở khóa giỏ hàng mới trống. Các món đã lưu trong tài khoản và giỏ chờ gộp hợp lệ sẽ vẫn được giữ nguyên.</string>
+    <string name="cart_journal_reset_dialog_confirm">Tạo giỏ hàng mới</string>
 
     <string name="auth_required_favorite">Vui lòng đăng nhập để quản lý món yêu thích.</string>
     <string name="auth_required_order">Vui lòng đăng nhập để xem và theo dõi đơn hàng.</string>

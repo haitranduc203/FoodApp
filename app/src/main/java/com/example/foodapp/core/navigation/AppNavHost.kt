@@ -266,6 +266,8 @@ fun AppNavHost(
                     }
 
                     composable(route = Screen.Cart.route) {
+                        val cartRecoveryUiState by
+                            sessionViewModel.cartRecoveryUiState.collectAsStateWithLifecycle()
                         CartRoute(
                             onBackClick = { navController.navigateUp() },
                             onBackToMenu = {
@@ -286,6 +288,18 @@ fun AppNavHost(
                             onRetryGuestCartMerge = sessionViewModel::retryGuestCartMerge,
                             onDiscardPendingGuestCart = sessionViewModel::discardPendingGuestCart,
                             onDismissMergeNotice = sessionViewModel::dismissMergeNotice,
+                            cartIsolationState = cartRecoveryUiState.isolationState,
+                            cartRecoveryDialogContextKey = cartRecoveryUiState.dialogContextKey,
+                            isCartRecoveryInProgress = cartRecoveryUiState.isInProgress,
+                            cartRecoveryErrorResId = cartRecoveryUiState.errorMessageResId,
+                            onRetryCartIsolationRecovery =
+                                sessionViewModel::retryCartIsolationRecovery,
+                            onConfirmResetUnreadableCartLock = {
+                                sessionViewModel.resetUnreadableCartIsolationLock()
+                            },
+                            onConfirmResetUnreadableCartLockWithContext =
+                                sessionViewModel::resetUnreadableCartIsolationLock,
+                            onDismissCartRecoveryError = sessionViewModel::dismissCartRecoveryError,
                         )
                     }
 
