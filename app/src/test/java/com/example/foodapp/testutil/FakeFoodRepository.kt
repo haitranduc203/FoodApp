@@ -47,6 +47,20 @@ class FakeFoodRepository : FoodRepository {
     private val _isAppInForeground = MutableStateFlow(true)
     override val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
 
+    private val _isRtdbConnected = MutableStateFlow(true)
+    override val isRtdbConnected: StateFlow<Boolean> = _isRtdbConnected.asStateFlow()
+
+    private val _serverTimeOffsetMillis = MutableStateFlow<Long?>(0L)
+    override val serverTimeOffsetMillis: StateFlow<Long?> = _serverTimeOffsetMillis.asStateFlow()
+
+    fun setRtdbConnected(connected: Boolean) {
+        _isRtdbConnected.value = connected
+    }
+
+    fun setServerTimeOffsetMillis(offsetMillis: Long?) {
+        _serverTimeOffsetMillis.value = offsetMillis
+    }
+
     private val _verificationEpoch = AtomicLong(0L)
     override val verificationEpoch: Long
         get() = _verificationEpoch.get()

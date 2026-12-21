@@ -585,7 +585,19 @@ open class FakeCartRepository : CartRepository {
         guestSessionId: String,
         targetOwner: CartOwner.Account,
         rejectOnPriceConflict: Boolean,
-    ): CartMergeResult = CartMergeResult.InvalidInput("Not used in FakeCartRepository")
+    ): CartMergeResult {
+        val guestItems = itemsByOwner.value[CartOwner.Guest(guestSessionId).storageKey].orEmpty()
+        return if (guestItems.isEmpty()) {
+            CartMergeResult.Merged(
+                guestSessionId = guestSessionId,
+                targetOwner = targetOwner,
+                mergedLineCount = 0,
+                mergedTotalQuantity = 0,
+            )
+        } else {
+            CartMergeResult.InvalidInput("Not used in FakeCartRepository")
+        }
+    }
 
     private fun requireActiveIfGuest(owner: CartOwner): CartOperationResult.SessionInactive? {
         if (owner !is CartOwner.Guest) return null
