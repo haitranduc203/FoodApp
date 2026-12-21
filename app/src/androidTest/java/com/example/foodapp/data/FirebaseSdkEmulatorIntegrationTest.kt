@@ -768,8 +768,26 @@ class FirebaseSdkEmulatorIntegrationTest {
                     assertFalse(detailVm.canAddCurrentFoodToCart())
 
                     // 2. Tap Retry EXACTLY ONCE while data on RTDB is STILL invalid!
+                    // Observe the actual retry Loading transition BEFORE calling retryFoodDetail()
+                    // so we wait for the post-retry Error settlement rather than matching the
+                    // pre-retry cached Error immediately and racing PUT /Category against Loading.
+                    val retryStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+                    val retryWatcher =
+                        launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                            repository.foodsState.collect { state ->
+                                if (state is DataStreamState.Loading) {
+                                    retryStarted.complete(Unit)
+                                }
+                            }
+                        }
                     detailVm.retryFoodDetail()
-                    kotlinx.coroutines.delay(500L)
+                    withTimeout(15_000L) { retryStarted.await() }
+                    retryWatcher.cancel()
+                    withTimeout(15_000L) {
+                        repository.categoriesState.filterIsInstance<DataStreamState.Error>().first()
+                        repository.foodsState.filterIsInstance<DataStreamState.Error>().first()
+                        detailVm.foodDetailState.filterIsInstance<FoodDetailUiState.Error>().first()
+                    }
                     assertTrue(detailVm.foodDetailState.value is FoodDetailUiState.Error)
 
                     // 3. Restore Category first, then Foods (NO second retry!) -> must recover &

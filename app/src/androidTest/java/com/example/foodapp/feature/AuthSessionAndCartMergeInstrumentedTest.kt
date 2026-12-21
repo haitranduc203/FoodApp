@@ -712,7 +712,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
 
             db1 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val cartRepo1 = CartRepositoryImpl(db1, db1.cartDao())
             scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -782,7 +782,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
 
             db2 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val cartRepo2 = CartRepositoryImpl(db2, db2.cartDao())
             scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -880,7 +880,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
 
             db1 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val realRepo1 = CartRepositoryImpl(db1, db1.cartDao())
             var simulateStorageFailure = false
@@ -990,7 +990,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
 
             db2 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val realRepo2 = CartRepositoryImpl(db2, db2.cartDao())
             scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1363,7 +1363,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
 
             db1 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val realRepo1 = CartRepositoryImpl(db1, db1.cartDao())
             var failPendingReads = false
@@ -1505,7 +1505,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
 
             db2 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val realRepo2 = CartRepositoryImpl(db2, db2.cartDao())
             scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1702,7 +1702,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
 
             db1 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val realRepo1 = CartRepositoryImpl(db1, db1.cartDao())
             var failWrites = false
@@ -1897,7 +1897,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
             // recovers once
             db2 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val realRepo2 = CartRepositoryImpl(db2, db2.cartDao())
             scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -2035,7 +2035,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
 
             db1 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val realRepo1 = CartRepositoryImpl(db1, db1.cartDao())
             var failRotate = false
@@ -2249,7 +2249,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
 
             db2 =
                 Room.databaseBuilder(appContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             val realRepo2 = CartRepositoryImpl(db2, db2.cartDao())
             scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)

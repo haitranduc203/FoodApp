@@ -353,7 +353,7 @@ class RoomCartInstrumentedTest {
                 // Part A: Scenario 2.1 with full file DB close & reopen BEFORE stale retry
                 val db1 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                        .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                         .build()
                 try {
                     val repo1 =
@@ -385,7 +385,7 @@ class RoomCartInstrumentedTest {
                 // Reopen brand-new AppDatabase & CartRepositoryImpl on the SAME SQLite file
                 val db2 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                        .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                         .build()
                 try {
                     val repo2 =
@@ -466,7 +466,7 @@ class RoomCartInstrumentedTest {
                 // rejected
                 val db3 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                        .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                         .build()
                 try {
                     val repo3 = CartRepositoryImpl(db3, db3.cartDao())
@@ -1066,7 +1066,7 @@ class RoomCartInstrumentedTest {
                 // Open real Room v2 AppDatabase & CartRepositoryImpl on the migrated DB
                 val v2Db =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbNameWithLegacy)
-                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                        .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                         .build()
                 try {
                     val repo =
@@ -1638,7 +1638,7 @@ class RoomCartInstrumentedTest {
                 // session 2, close DB completely
                 val db1 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                        .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                         .build()
                 try {
                     val repo1 =
@@ -1677,7 +1677,7 @@ class RoomCartInstrumentedTest {
                 // Phase 2: reopen brand-new AppDatabase & CartRepositoryImpl on the SAME file DB
                 val db2 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                        .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                         .build()
                 try {
                     val repo2 = CartRepositoryImpl(db2, db2.cartDao())
@@ -1941,7 +1941,7 @@ class RoomCartInstrumentedTest {
                 //    the other receives SessionInactive(ALREADY_ACTIVE), single active guest row!
                 val db1 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                        .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                         .build()
                 val winnerOwner: CartOwner.Guest
                 try {
@@ -2007,7 +2007,7 @@ class RoomCartInstrumentedTest {
                 //    first-add on fresh empty DB creates zero orphan sessions
                 val db2 =
                     Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                        .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                         .build()
                 try {
                     val repo2 = CartRepositoryImpl(db2, db2.cartDao())
@@ -2127,7 +2127,7 @@ class RoomCartInstrumentedTest {
             // works
             val migratedDb =
                 Room.databaseBuilder(targetContext, AppDatabase::class.java, dbName)
-                    .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                     .build()
             try {
                 val repo = CartRepositoryImpl(migratedDb, migratedDb.cartDao())
