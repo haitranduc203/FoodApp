@@ -3,6 +3,7 @@ package com.example.foodapp.di
 import android.util.Log
 import com.example.foodapp.BuildConfig
 import com.example.foodapp.data.repository.FirebaseConnectionController
+import com.example.foodapp.data.repository.OrderServerRestConfig
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.Logger
@@ -10,6 +11,7 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import java.net.URI
 import java.util.logging.Level
 import java.util.logging.Logger as JulLogger
 import javax.inject.Singleton
@@ -67,6 +69,21 @@ object FirebaseModule {
                     cachedEmulatorDatabase = db
                 }
         }
+    }
+
+    @Provides
+    @Singleton
+    fun provideOrderServerRestConfig(): OrderServerRestConfig {
+        val namespace =
+            runCatching { URI(BuildConfig.FIREBASE_DATABASE_URL).host }
+                .getOrNull()
+                ?.substringBefore('.')
+                ?.takeIf { it.isNotBlank() }
+        return OrderServerRestConfig(
+            baseUrl =
+                "http://${BuildConfig.FIREBASE_EMULATOR_HOST}:${BuildConfig.FIREBASE_EMULATOR_PORT}",
+            namespace = namespace,
+        )
     }
 
     @Provides

@@ -32,6 +32,21 @@ interface FoodRepository {
         get() = MutableStateFlow(true)
 
     /**
+     * Live Firebase Realtime Database `.info/connected` state. Fakes default to `true` unless they
+     * explicitly simulate offline behavior.
+     */
+    val isRtdbConnected: StateFlow<Boolean>
+        get() = MutableStateFlow(true)
+
+    /**
+     * Live Firebase Realtime Database `.info/serverTimeOffset` offset in milliseconds, or `null`
+     * when not yet verified from the server. Used with device clock to estimate server time for
+     * store operating hours validation in `StoreSettings.timezone`.
+     */
+    val serverTimeOffsetMillis: StateFlow<Long?>
+        get() = MutableStateFlow(0L)
+
+    /**
      * Monotonically increasing counter incremented whenever menu verification continuity breaks
      * (app backgrounded, RTDB disconnected, sync entering Unverified/Error, or foreground/manual
      * resync). Any verification captured at an earlier epoch is permanently invalidated even if

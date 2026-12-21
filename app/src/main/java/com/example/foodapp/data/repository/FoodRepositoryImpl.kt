@@ -40,10 +40,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -132,6 +132,8 @@ internal constructor(
     private val completedCategoriesGen = AtomicLong(0L)
     private val completedFoodsGen = AtomicLong(0L)
     private val rtdbConnected = AtomicBoolean(!observeConnectionStatus)
+    private val _isRtdbConnected = MutableStateFlow(!observeConnectionStatus)
+    override val isRtdbConnected: StateFlow<Boolean> = _isRtdbConnected.asStateFlow()
     private val hasEverConnected = AtomicBoolean(false)
     private val isAppInForegroundFlag = AtomicBoolean(true)
     private val _isAppInForeground = MutableStateFlow(true)
@@ -194,6 +196,39 @@ internal constructor(
             }
         }
 
+    override val serverTimeOffsetMillis: StateFlow<Long?> =
+        if (!observeConnectionStatus) {
+            MutableStateFlow(0L)
+        } else {
+            callbackFlow<Long?> {
+                    val ref = firebaseDatabase.getReference(NODE_INFO_SERVER_TIME_OFFSET)
+                    val listener =
+                        object : ValueEventListener {
+                            override fun onDataChange(snapshot: DataSnapshot) {
+                                val offset =
+                                    StrictSnapshotValueParser.parseExactLong(snapshot.value)
+                                trySend(offset)
+                            }
+
+                            override fun onCancelled(error: DatabaseError) {
+                                LOGGER.log(
+                                    Level.WARNING,
+                                    "Firebase .info/serverTimeOffset listener cancelled",
+                                    error.toException(),
+                                )
+                                trySend(null)
+                            }
+                        }
+                    ref.addValueEventListener(listener)
+                    awaitClose { ref.removeEventListener(listener) }
+                }
+                .stateIn(
+                    scope = applicationScope,
+                    started = SharingStarted.WhileSubscribed(stopTimeoutMillis),
+                    initialValue = null,
+                )
+        }
+
     override val menuSyncState: StateFlow<MenuSyncState> = _menuSyncState.asStateFlow()
 
     init {
@@ -201,8 +236,11 @@ internal constructor(
             applicationScope.launch {
                 var connectionJob: Job? = null
                 var stopJob: Job? = null
-                _menuSyncState.subscriptionCount
-                    .map { it > 0 }
+                combine(_menuSyncState.subscriptionCount, _isRtdbConnected.subscriptionCount) {
+                        menuCount,
+                        connCount ->
+                        menuCount > 0 || connCount > 0
+                    }
                     .distinctUntilChanged()
                     .collect { hasSubscribers ->
                         if (hasSubscribers) {
@@ -530,6 +568,7 @@ internal constructor(
 
     private fun handleConnectionStateChanged(connected: Boolean) {
         val previouslyConnected = rtdbConnected.getAndSet(connected)
+        _isRtdbConnected.value = connected
         if (connected) {
             val hadConnectedBefore = hasEverConnected.getAndSet(true)
             val currentGen = syncGenerationCounter.get()
@@ -1071,6 +1110,7 @@ internal constructor(
         const val NODE_FOODS = "Foods"
         const val NODE_STORE_SETTINGS = "StoreSettings"
         const val NODE_INFO_CONNECTED = ".info/connected"
+        const val NODE_INFO_SERVER_TIME_OFFSET = ".info/serverTimeOffset"
         const val DEFAULT_STOP_TIMEOUT_MILLIS = 5_000L
         const val DEFAULT_INITIAL_CONNECT_TIMEOUT_MILLIS = 10_000L
         const val DEFAULT_HALF_OPEN_RECONNECT_THRESHOLD_MILLIS = 3_000L

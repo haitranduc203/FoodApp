@@ -1082,17 +1082,18 @@ internal constructor(
             }
             is AuthState.Unauthenticated -> {
                 if (explicitAuthCallDepth.get() > 0) return
-                val current = _sessionState.value
-                if (current == UserSessionState.Guest) return
-                val gen = nextTransitionGeneration()
+                if (_sessionState.value == UserSessionState.Guest) return
+                if (authRepository.currentUser() != null) return
                 transitionMutex.withLock {
                     if (
                         explicitAuthCallDepth.get() > 0 ||
-                            currentSessionGeneration != gen ||
-                            _sessionState.value == UserSessionState.Guest
+                            _sessionState.value == UserSessionState.Guest ||
+                            authRepository.currentUser() != null
                     ) {
                         return@withLock
                     }
+                    val gen = nextTransitionGeneration()
+                    if (currentSessionGeneration != gen) return@withLock
                     val previousState = _sessionState.value
                     stopSessionAuxJobsLocked()
                     pendingRegistrationRef.set(null)
@@ -1117,16 +1118,26 @@ internal constructor(
                         else -> false
                     }
                 if (alreadyActive) return
-                val skipReload = recentlyAuthenticatedUidRef.getAndSet(null) == user.uid
-                val gen = nextTransitionGeneration()
+                if (authRepository.currentUser()?.uid != user.uid) return
                 transitionMutex.withLock {
+                    if (
+                        explicitAuthCallDepth.get() > 0 ||
+                            authRepository.currentUser()?.uid != user.uid
+                    ) {
+                        return@withLock
+                    }
                     val lockedState = _sessionState.value
                     val lockedActive =
                         (lockedState is UserSessionState.Customer &&
                             lockedState.user.uid == user.uid) ||
                             (lockedState is UserSessionState.Admin &&
                                 lockedState.user.uid == user.uid)
-                    if (lockedActive || currentSessionGeneration != gen) {
+                    if (lockedActive) {
+                        return@withLock
+                    }
+                    val skipReload = recentlyAuthenticatedUidRef.getAndSet(null) == user.uid
+                    val gen = nextTransitionGeneration()
+                    if (currentSessionGeneration != gen) {
                         return@withLock
                     }
                     // CRITICAL (P2-01): Check durable session revocation BEFORE publishing
