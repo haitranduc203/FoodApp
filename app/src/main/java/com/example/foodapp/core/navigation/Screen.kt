@@ -21,6 +21,14 @@ sealed class Screen(val route: String) {
 
     data object Cart : Screen("cart")
 
+    data object Checkout : Screen("checkout")
+
+    data object OrderDetail : Screen("orders/{orderId}") {
+        const val ARG_ORDER_ID = "orderId"
+
+        fun path(orderId: String): String = "orders/${encodeNavArg(orderId)}"
+    }
+
     data object Login : Screen("auth/login?redirect={redirect}&reason={reason}") {
         const val ARG_REDIRECT = "redirect"
         const val ARG_REASON = "reason"
@@ -53,6 +61,7 @@ sealed class Screen(val route: String) {
     companion object {
         const val REDIRECT_NONE = ""
         const val REDIRECT_CART = "cart"
+        const val REDIRECT_CHECKOUT = "checkout"
         const val REDIRECT_ADDRESSES = "addresses"
         const val REDIRECT_PROFILE = "profile"
 

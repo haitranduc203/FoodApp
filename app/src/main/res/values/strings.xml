@@ -277,4 +277,119 @@
     <string name="feature_favorite_coming_soon">Tính năng Yêu thích sẽ ra mắt ở giai đoạn tiếp theo.</string>
     <string name="feature_order_coming_soon">Tính năng Đơn hàng sẽ ra mắt ở giai đoạn tiếp theo.</string>
     <string name="session_admin_role_revoked">Quyền quản trị của tài khoản này đã thay đổi. Đã chuyển về giao diện khách hàng.</string>
+
+    <!-- Task 6: Checkout COD, Recovery & Order Detail -->
+    <string name="cart_action_proceed_checkout">Tiến hành đặt hàng</string>
+    <string name="cart_pending_checkout_banner_title">Bạn có đơn hàng đang chờ xác minh</string>
+    <string name="cart_pending_checkout_banner_body">Mã đơn %1$s đang được xử lý. Mở màn hình thanh toán để kiểm tra kết quả mà không tạo đơn trùng.</string>
+    <string name="cart_pending_checkout_action_open">Kiểm tra đơn đang xử lý</string>
+
+    <string name="checkout_title">Xác nhận đặt hàng</string>
+    <string name="checkout_section_delivery">Địa chỉ giao hàng</string>
+    <string name="checkout_section_items">Danh sách món (%1$d món)</string>
+    <string name="checkout_section_order_note">Ghi chú đơn hàng</string>
+    <string name="checkout_section_payment">Phương thức thanh toán</string>
+    <string name="checkout_section_summary">Tóm tắt thanh toán</string>
+
+    <string name="checkout_address_empty">Chưa có địa chỉ giao hàng. Vui lòng thêm địa chỉ để tiếp tục đặt hàng.</string>
+    <string name="checkout_address_load_error">Không thể tải sổ địa chỉ. Vui lòng thử lại.</string>
+    <string name="checkout_action_change_address">Đổi địa chỉ</string>
+    <string name="checkout_action_add_address">Thêm địa chỉ</string>
+    <string name="checkout_action_edit_address">Sửa địa chỉ</string>
+    <string name="checkout_action_manage_addresses">Sổ địa chỉ</string>
+    <string name="checkout_address_picker_title">Chọn địa chỉ giao hàng</string>
+
+    <string name="checkout_order_note_label">Ghi chú chung cho quán hoặc tài xế (tùy chọn)</string>
+    <string name="checkout_order_note_counter">%1$d/%2$d</string>
+    <string name="checkout_order_note_invalid">Ghi chú đơn hàng tối đa 300 ký tự và không chứa ký tự điều khiển.</string>
+
+    <string name="checkout_payment_cod_title">Thanh toán khi nhận hàng (COD)</string>
+    <string name="checkout_payment_cod_subtitle">Thanh toán tiền mặt trực tiếp cho nhân viên giao hàng khi nhận đơn.</string>
+
+    <string name="checkout_summary_subtotal">Tạm tính</string>
+    <string name="checkout_summary_shipping">Phí giao hàng</string>
+    <string name="checkout_summary_shipping_free">Miễn phí</string>
+    <string name="checkout_summary_total">Tổng thanh toán</string>
+    <string name="checkout_free_shipping_progress">Mua thêm %1$s để được miễn phí giao hàng (từ %2$s).</string>
+    <string name="checkout_free_shipping_applied">Bạn được miễn phí giao hàng cho đơn từ %1$s.</string>
+
+    <string name="checkout_action_place_order">Đặt hàng (COD)</string>
+    <string name="checkout_action_submitting">Đang tạo đơn hàng…</string>
+    <string name="checkout_action_confirm_new_quote">Xác nhận báo giá mới</string>
+    <string name="checkout_action_back_to_cart">Quay lại giỏ hàng</string>
+
+    <string name="checkout_quote_changed_title">Báo giá đã thay đổi</string>
+    <string name="checkout_quote_changed_subtitle">Giỏ hàng, giá món hoặc phí giao hàng vừa thay đổi. Vui lòng kiểm tra và xác nhận lại trước khi đặt hàng.</string>
+    <string name="checkout_quote_item_added">• Thêm món %1$s (×%2$d): %3$s</string>
+    <string name="checkout_quote_item_removed">• Đã xóa món %1$s (×%2$d)</string>
+    <string name="checkout_quote_item_quantity_change">• Số lượng %1$s: %2$d → %3$d</string>
+    <string name="checkout_quote_item_note_change">• Ghi chú %1$s: %2$s → %3$s</string>
+    <string name="checkout_quote_empty_note">Không có</string>
+    <string name="checkout_quote_item_change">• %1$s: %2$s → %3$s</string>
+    <string name="checkout_quote_shipping_change">• Phí giao hàng: %1$s → %2$s</string>
+    <string name="checkout_quote_free_shipping_gained">• Đã áp dụng ưu đãi miễn phí giao hàng (từ %1$s)</string>
+    <string name="checkout_quote_free_shipping_lost">• Chưa đạt mức miễn phí giao hàng (%1$s)</string>
+    <string name="checkout_quote_total_change">• Tổng thanh toán: %1$s → %2$s</string>
+    <string name="checkout_submission_in_progress">Yêu cầu đặt hàng đang được xử lý, vui lòng chờ giây lát.</string>
+
+    <string name="checkout_block_store_paused">Cửa hàng hiện đang tạm ngừng nhận đơn. Vui lòng quay lại sau.</string>
+    <string name="checkout_block_store_closed">Cửa hàng hiện ngoài giờ phục vụ (%1$s – %2$s). Vui lòng đặt lại trong giờ mở cửa.</string>
+    <string name="checkout_block_below_minimum">Đơn tối thiểu là %1$s. Vui lòng thêm %2$s để đặt hàng.</string>
+    <string name="checkout_block_unavailable_items">Một số món trong giỏ đã hết hàng, bị ẩn hoặc không hợp lệ (%1$s). Vui lòng cập nhật lại giỏ hàng.</string>
+    <string name="checkout_block_unverified">Đang chờ xác minh thực đơn, cấu hình quán và giờ máy chủ. Chưa thể đặt hàng khi dữ liệu chưa đồng bộ.</string>
+    <string name="checkout_block_missing_address">Vui lòng chọn hoặc thêm địa chỉ giao hàng hợp lệ.</string>
+    <string name="checkout_block_merge_pending">Giỏ hàng khách chưa hoàn tất đồng bộ vào tài khoản. Vui lòng quay lại giỏ hàng để xử lý trước khi đặt hàng.</string>
+    <string name="checkout_block_isolation">Trạng thái bảo vệ giỏ hàng chưa được xác minh. Vui lòng quay lại giỏ hàng để khôi phục.</string>
+    <string name="checkout_block_overflow">Tổng tiền đơn hàng vượt giới hạn xử lý. Vui lòng kiểm tra lại số lượng món.</string>
+    <string name="checkout_merging_cart">Đang đồng bộ giỏ hàng vào tài khoản của bạn…</string>
+    <string name="checkout_empty_cart">Giỏ hàng đang trống. Hãy chọn thêm món trước khi đặt hàng.</string>
+
+    <string name="checkout_recovery_title">Đơn hàng đang chờ xác minh</string>
+    <string name="checkout_recovery_order_id">Mã đơn: %1$s</string>
+    <string name="checkout_recovery_state_verifying">Yêu cầu trước đã được gửi nhưng chưa rõ kết quả. Hệ thống cần đối chiếu với máy chủ hoặc xác nhận hủy an toàn trên máy chủ trước khi tạo đơn mới để tránh đặt trùng. Giỏ hàng của bạn vẫn được giữ nguyên.</string>
+    <string name="checkout_recovery_state_local_cleanup">Đơn hàng đã được tạo thành công trên máy chủ nhưng chưa hoàn tất cập nhật giỏ hàng trên máy. Nhấn Hoàn tất đồng bộ để trừ đúng số lượng đã đặt.</string>
+    <string name="checkout_recovery_state_submitting">Đang gửi yêu cầu tạo đơn hàng tới máy chủ…</string>
+    <string name="checkout_recovery_action_verify">Kiểm tra &amp; tiếp tục</string>
+    <string name="checkout_recovery_action_finish_cleanup">Hoàn tất đồng bộ</string>
+    <string name="checkout_recovery_action_confirm_resend">Xác nhận giá mới &amp; gửi lại</string>
+    <string name="checkout_recovery_action_cancel_uncreated">Hủy yêu cầu chờ để sửa giỏ</string>
+    <string name="checkout_recovery_action_open_order">Xem chi tiết đơn</string>
+
+    <string name="checkout_error_network">Mất kết nối hoặc không thể liên hệ máy chủ. Yêu cầu đặt hàng và giỏ hàng vẫn được giữ nguyên — hãy kiểm tra kết nối và nhấn Kiểm tra &amp; tiếp tục.</string>
+    <string name="checkout_error_timeout">Quá thời gian phản hồi từ máy chủ. Đơn hàng có thể đã được ghi nhận — hãy nhấn Kiểm tra &amp; tiếp tục để đối chiếu.</string>
+    <string name="checkout_error_permission">Không có quyền truy cập hoặc phiên xác thực chưa hợp lệ. Giỏ hàng vẫn được giữ nguyên — vui lòng kiểm tra tài khoản và thử lại.</string>
+    <string name="checkout_error_conflict">Phát hiện dữ liệu đơn hàng trùng mã không khớp nội dung trên máy chủ. Không tự động ghi đè hoặc xóa giỏ hàng.</string>
+    <string name="checkout_error_storage">Lỗi đọc/ghi dữ liệu cục bộ trên thiết bị. Vui lòng thử lại.</string>
+    <string name="checkout_error_generic">Chưa thể xác nhận kết quả tạo đơn hàng. Giỏ hàng vẫn được giữ nguyên — vui lòng nhấn Kiểm tra &amp; tiếp tục.</string>
+    <string name="checkout_recovery_cancelled_notice">Đã xác nhận máy chủ chưa có đơn và hủy yêu cầu chờ. Bạn có thể chỉnh sửa giỏ hàng.</string>
+    <string name="checkout_recovery_blocked_not_found">Máy chủ xác nhận đơn chưa được tạo, nhưng hiện điều kiện đặt hàng chưa thỏa mãn. Bạn có thể thử lại sau hoặc hủy yêu cầu chờ để chỉnh sửa giỏ.</string>
+
+    <string name="order_detail_title">Chi tiết đơn hàng</string>
+    <string name="order_detail_order_code">Mã đơn hàng</string>
+    <string name="order_detail_created_at">Thời gian đặt</string>
+    <string name="order_detail_payment_method">Phương thức</string>
+    <string name="order_detail_payment_status">Thanh toán</string>
+    <string name="order_detail_section_timeline">Tiến trình đơn hàng</string>
+    <string name="order_detail_section_address">Thông tin giao hàng</string>
+    <string name="order_detail_section_items">Món đã đặt (%1$d món)</string>
+    <string name="order_detail_section_note">Ghi chú đơn hàng</string>
+    <string name="order_detail_section_payment">Chi tiết thanh toán</string>
+    <string name="order_detail_back_home">Quay lại trang chủ</string>
+    <string name="order_detail_not_found">Không tìm thấy thông tin đơn hàng này.</string>
+    <string name="order_detail_load_error">Không thể tải chi tiết đơn hàng. Vui lòng thử lại.</string>
+    <string name="order_detail_permission_error">Bạn không có quyền xem đơn hàng này.</string>
+    <string name="order_detail_item_note">Ghi chú: %1$s</string>
+    <string name="order_detail_actor_customer">Khách hàng</string>
+    <string name="order_detail_actor_admin">Cửa hàng</string>
+
+    <string name="order_status_pending">Chờ quán xác nhận</string>
+    <string name="order_status_confirmed">Quán đã xác nhận</string>
+    <string name="order_status_preparing">Đang chế biến</string>
+    <string name="order_status_delivering">Đang giao hàng</string>
+    <string name="order_status_completed">Hoàn thành</string>
+    <string name="order_status_cancelled">Đã hủy</string>
+    <string name="order_status_rejected">Quán từ chối</string>
+    <string name="order_status_delivery_failed">Giao thất bại</string>
+    <string name="order_payment_unpaid">Chưa thanh toán (COD)</string>
+    <string name="order_payment_paid">Đã thanh toán COD</string>
 </resources>

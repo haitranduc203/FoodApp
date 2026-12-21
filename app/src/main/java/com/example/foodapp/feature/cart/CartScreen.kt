@@ -97,6 +97,9 @@ fun CartRoute(
     onBackClick: () -> Unit,
     onBackToMenu: () -> Unit,
     onLoginForCheckout: (() -> Unit)? = null,
+    onProceedToCheckout: (() -> Unit)? = null,
+    activePendingCheckoutOrderId: String? = null,
+    onOpenPendingCheckoutRecovery: (() -> Unit)? = null,
     onRetryGuestCartMerge: (acceptPriceChanges: Boolean) -> Unit = {},
     onDiscardPendingGuestCart: (guestSessionId: String) -> Unit = {},
     onDismissMergeNotice: () -> Unit = {},
@@ -140,6 +143,9 @@ fun CartRoute(
         onRetryMenuSync = viewModel::retryMenuSync,
         onRetryStoreSettings = viewModel::retryStoreSettings,
         onLoginForCheckout = onLoginForCheckout,
+        onProceedToCheckout = onProceedToCheckout,
+        activePendingCheckoutOrderId = activePendingCheckoutOrderId,
+        onOpenPendingCheckoutRecovery = onOpenPendingCheckoutRecovery,
         onRetryGuestCartMerge = onRetryGuestCartMerge,
         onDiscardPendingGuestCart = onDiscardPendingGuestCart,
         onDismissMergeNotice = onDismissMergeNotice,
@@ -173,6 +179,9 @@ fun CartScreen(
     onRetryMenuSync: () -> Unit,
     onRetryStoreSettings: () -> Unit,
     onLoginForCheckout: (() -> Unit)? = null,
+    onProceedToCheckout: (() -> Unit)? = null,
+    activePendingCheckoutOrderId: String? = null,
+    onOpenPendingCheckoutRecovery: (() -> Unit)? = null,
     onRetryGuestCartMerge: (acceptPriceChanges: Boolean) -> Unit = {},
     onDiscardPendingGuestCart: (guestSessionId: String) -> Unit = {},
     onDismissMergeNotice: () -> Unit = {},
@@ -231,10 +240,17 @@ fun CartScreen(
             },
             bottomBar = {
                 if (contentState is CartContentState.Content && !useInlineSummary) {
+                    val canCheckout =
+                        !uiState.isClearingAll &&
+                            cartIsolationState is CartIsolationState.Clear &&
+                            (uiState.guestCartMergeStatus is GuestCartMergeStatus.None ||
+                                uiState.guestCartMergeStatus is GuestCartMergeStatus.Merged)
                     CartSummaryBar(
                         estimate = contentState.estimate,
                         isGuestSession = uiState.isGuestSession,
                         onLoginForCheckout = onLoginForCheckout,
+                        onProceedToCheckout = onProceedToCheckout,
+                        canProceedToCheckout = canCheckout,
                         modifier =
                             Modifier.windowInsetsPadding(
                                 WindowInsets.safeDrawing.only(
@@ -304,6 +320,16 @@ fun CartScreen(
                             onDiscardGuest = onDiscardPendingGuestCart,
                             onDismiss = onDismissMergeNotice,
                         )
+                        if (
+                            !uiState.isGuestSession &&
+                                activePendingCheckoutOrderId != null &&
+                                onOpenPendingCheckoutRecovery != null
+                        ) {
+                            PendingCheckoutCartBanner(
+                                orderId = activePendingCheckoutOrderId,
+                                onOpenRecovery = onOpenPendingCheckoutRecovery,
+                            )
+                        }
                         CartEmptyContent(
                             onBackToMenu = onBackToMenu,
                             modifier = Modifier.fillMaxWidth(),
@@ -335,6 +361,18 @@ fun CartScreen(
                                     CartActionNoticeBanner(
                                         text = messageText,
                                         onDismiss = onDismissMessage,
+                                    )
+                                }
+                            }
+                            if (
+                                !uiState.isGuestSession &&
+                                    activePendingCheckoutOrderId != null &&
+                                    onOpenPendingCheckoutRecovery != null
+                            ) {
+                                item(key = "cart_pending_checkout_banner", contentType = "banner") {
+                                    PendingCheckoutCartBanner(
+                                        orderId = activePendingCheckoutOrderId,
+                                        onOpenRecovery = onOpenPendingCheckoutRecovery,
                                     )
                                 }
                             }
@@ -437,10 +475,19 @@ fun CartScreen(
 
                             if (useInlineSummary) {
                                 item(key = "cart_summary_inline", contentType = "summary") {
+                                    val canCheckout =
+                                        !uiState.isClearingAll &&
+                                            cartIsolationState is CartIsolationState.Clear &&
+                                            (uiState.guestCartMergeStatus is
+                                                GuestCartMergeStatus.None ||
+                                                uiState.guestCartMergeStatus is
+                                                    GuestCartMergeStatus.Merged)
                                     CartSummaryBar(
                                         estimate = contentState.estimate,
                                         isGuestSession = uiState.isGuestSession,
                                         onLoginForCheckout = onLoginForCheckout,
+                                        onProceedToCheckout = onProceedToCheckout,
+                                        canProceedToCheckout = canCheckout,
                                         modifier =
                                             Modifier.clip(RoundedCornerShape(16.dp))
                                                 .navigationBarsPadding(),
@@ -914,10 +961,54 @@ private fun CartQuantityStepper(
 }
 
 @Composable
+private fun PendingCheckoutCartBanner(orderId: String, onOpenRecovery: () -> Unit) {
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .background(
+                    colorResource(R.color.orange).copy(alpha = 0.2f),
+                    RoundedCornerShape(12.dp),
+                )
+                .padding(12.dp)
+                .testTag("cart_pending_checkout_banner"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.cart_pending_checkout_banner_title),
+            color = colorResource(R.color.orange),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = stringResource(R.string.cart_pending_checkout_banner_body, orderId),
+            color = Color.White,
+            fontSize = 12.sp,
+        )
+        Button(
+            onClick = onOpenRecovery,
+            colors =
+                ButtonDefaults.buttonColors(
+                    containerColor = colorResource(R.color.orange),
+                    contentColor = Color.Black,
+                ),
+            modifier = Modifier.testTag("cart_open_pending_checkout_button"),
+        ) {
+            Text(
+                text = stringResource(R.string.cart_pending_checkout_action_open),
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+            )
+        }
+    }
+}
+
+@Composable
 private fun CartSummaryBar(
     estimate: CartEstimateSummary,
     isGuestSession: Boolean = false,
     onLoginForCheckout: (() -> Unit)? = null,
+    onProceedToCheckout: (() -> Unit)? = null,
+    canProceedToCheckout: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1106,6 +1197,29 @@ private fun CartSummaryBar(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
+        } else if (!isGuestSession && onProceedToCheckout != null) {
+            Button(
+                onClick = onProceedToCheckout,
+                enabled = canProceedToCheckout,
+                shape = RoundedCornerShape(24.dp),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = colorResource(R.color.green),
+                        contentColor = Color.White,
+                        disabledContainerColor = Color(0xFF555555),
+                        disabledContentColor = Color.White.copy(alpha = 0.78f),
+                    ),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("cart_proceed_checkout_button"),
+            ) {
+                Text(
+                    text = stringResource(R.string.cart_action_proceed_checkout),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         } else {
             Button(
                 onClick = {},

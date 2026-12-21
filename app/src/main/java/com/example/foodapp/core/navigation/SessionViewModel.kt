@@ -6,11 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.foodapp.R
 import com.example.foodapp.domain.model.SessionEvent
 import com.example.foodapp.domain.model.UserSessionState
+import com.example.foodapp.domain.repository.OrderRepository
 import com.example.foodapp.domain.session.CartIsolationState
 import com.example.foodapp.domain.session.UserSessionManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,6 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -29,13 +33,49 @@ data class CartIsolationRecoveryUiState(
     val dialogContextKey: String? = null,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class SessionViewModel @Inject constructor(private val userSessionManager: UserSessionManager) :
-    ViewModel() {
+class SessionViewModel
+private constructor(
+    private val userSessionManager: UserSessionManager,
+    private val orderRepository: OrderRepository?,
+    @Suppress("UNUSED_PARAMETER") unused: Unit,
+) : ViewModel() {
+
+    @Inject
+    constructor(
+        userSessionManager: UserSessionManager,
+        orderRepository: OrderRepository,
+    ) : this(
+        userSessionManager = userSessionManager,
+        orderRepository = orderRepository,
+        unused = Unit,
+    )
+
+    internal constructor(
+        userSessionManager: UserSessionManager
+    ) : this(userSessionManager = userSessionManager, orderRepository = null, unused = Unit)
 
     val sessionState: StateFlow<UserSessionState> = userSessionManager.sessionState
     val cartIsolationState: StateFlow<CartIsolationState> = userSessionManager.cartIsolationState
     val sessionEvents: SharedFlow<SessionEvent> = userSessionManager.sessionEvents
+
+    val activePendingCheckoutOrderId: StateFlow<String?> =
+        userSessionManager.sessionState
+            .map { (it as? UserSessionState.Customer)?.user?.uid }
+            .distinctUntilChanged()
+            .flatMapLatest { uid ->
+                if (uid == null || orderRepository == null) {
+                    flowOf(null)
+                } else {
+                    orderRepository.observeActivePendingCheckout(uid).map { it?.orderId }
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = null,
+            )
 
     private val isBusy = AtomicBoolean(false)
     private val _isActionInProgress = MutableStateFlow(false)

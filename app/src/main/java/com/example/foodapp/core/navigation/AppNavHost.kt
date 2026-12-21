@@ -36,9 +36,11 @@ import com.example.foodapp.feature.auth.ForgotPasswordRoute
 import com.example.foodapp.feature.auth.LoginRoute
 import com.example.foodapp.feature.auth.RegisterRoute
 import com.example.foodapp.feature.cart.CartRoute
+import com.example.foodapp.feature.checkout.CheckoutRoute
 import com.example.foodapp.feature.fooddetail.FoodDetailRoute
 import com.example.foodapp.feature.home.HomeRoute
 import com.example.foodapp.feature.itemlist.ItemListRoute
+import com.example.foodapp.feature.order.OrderDetailRoute
 import com.example.foodapp.feature.profile.ProfileRoute
 import kotlinx.coroutines.launch
 
@@ -107,7 +109,9 @@ fun AppNavHost(
                 val protectedForGuest =
                     currentRoute == Screen.AdminDashboard.route ||
                         currentRoute == Screen.Addresses.route ||
-                        currentRoute == Screen.ChangePassword.route
+                        currentRoute == Screen.ChangePassword.route ||
+                        currentRoute == Screen.Checkout.route ||
+                        currentRoute == Screen.OrderDetail.route
                 if (protectedForGuest) {
                     navController.navigateClearingBackStack(Screen.Home.route)
                 }
@@ -139,6 +143,8 @@ fun AppNavHost(
                 navController.popBackStack(route = Screen.Register.route, inclusive = true)
         when (redirect) {
             Screen.REDIRECT_CART -> navController.navigateToCartSingleTop()
+            Screen.REDIRECT_CHECKOUT ->
+                navController.navigate(Screen.Checkout.route) { launchSingleTop = true }
             Screen.REDIRECT_ADDRESSES ->
                 navController.navigate(Screen.Addresses.route) { launchSingleTop = true }
             Screen.REDIRECT_PROFILE ->
@@ -268,6 +274,9 @@ fun AppNavHost(
                     composable(route = Screen.Cart.route) {
                         val cartRecoveryUiState by
                             sessionViewModel.cartRecoveryUiState.collectAsStateWithLifecycle()
+                        val activePendingOrderId by
+                            sessionViewModel.activePendingCheckoutOrderId
+                                .collectAsStateWithLifecycle()
                         CartRoute(
                             onBackClick = { navController.navigateUp() },
                             onBackToMenu = {
@@ -282,8 +291,22 @@ fun AppNavHost(
                             },
                             onLoginForCheckout = {
                                 navController.navigate(
-                                    Screen.Login.path(redirect = Screen.REDIRECT_CART)
+                                    Screen.Login.path(
+                                        redirect = Screen.REDIRECT_CHECKOUT,
+                                        reason = Screen.REASON_ORDER,
+                                    )
                                 )
+                            },
+                            onProceedToCheckout = {
+                                navController.navigate(Screen.Checkout.route) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            activePendingCheckoutOrderId = activePendingOrderId,
+                            onOpenPendingCheckoutRecovery = {
+                                navController.navigate(Screen.Checkout.route) {
+                                    launchSingleTop = true
+                                }
                             },
                             onRetryGuestCartMerge = sessionViewModel::retryGuestCartMerge,
                             onDiscardPendingGuestCart = sessionViewModel::discardPendingGuestCart,
@@ -301,6 +324,61 @@ fun AppNavHost(
                                 sessionViewModel::resetUnreadableCartIsolationLock,
                             onDismissCartRecoveryError = sessionViewModel::dismissCartRecoveryError,
                         )
+                    }
+
+                    composable(route = Screen.Checkout.route) {
+                        if (sessionState is UserSessionState.Customer) {
+                            CheckoutRoute(
+                                onBackClick = { navController.navigateUp() },
+                                onBackToCart = {
+                                    val poppedToCart =
+                                        navController.popBackStack(
+                                            route = Screen.Cart.route,
+                                            inclusive = false,
+                                        )
+                                    if (!poppedToCart) {
+                                        navController.navigateToCartSingleTop()
+                                    }
+                                },
+                                onManageAddresses = {
+                                    navController.navigate(Screen.Addresses.route) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onOrderCreated = { orderId ->
+                                    navController.navigate(Screen.OrderDetail.path(orderId)) {
+                                        popUpTo(Screen.Checkout.route) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                },
+                            )
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+
+                    composable(
+                        route = Screen.OrderDetail.route,
+                        arguments =
+                            listOf(
+                                navArgument(Screen.OrderDetail.ARG_ORDER_ID) {
+                                    type = NavType.StringType
+                                }
+                            ),
+                    ) {
+                        if (
+                            sessionState is UserSessionState.Customer ||
+                                sessionState is UserSessionState.Admin
+                        ) {
+                            OrderDetailRoute(
+                                onBackClick = { navController.navigateUp() },
+                                onBackToHome = {
+                                    navController.navigateClearingBackStack(Screen.Home.route)
+                                },
+                            )
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
                     }
 
                     composable(
