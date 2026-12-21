@@ -45,6 +45,41 @@ export const AUTHORIZED_SELF_UID_EXPRESSIONS = new Set([
   "auth != null && $uid === auth.uid",
 ]);
 
+export const AUTHORIZED_ORDERS_QUERY_READ_EXPRESSIONS = new Set([
+  "auth != null && (root.child('Roles').child(auth.uid).val() === 'ADMIN' || (query.orderByChild === 'userId' && query.equalTo === auth.uid))",
+]);
+
+export const AUTHORIZED_ORDER_ITEM_READ_EXPRESSIONS = new Set([
+  "auth != null && (root.child('Roles').child(auth.uid).val() === 'ADMIN' || !data.exists() || data.child('userId').val() === auth.uid)",
+]);
+
+export const AUTHORIZED_ORDER_ITEM_WRITE_EXPRESSIONS = new Set([
+  "auth != null && !data.exists() && newData.exists() && newData.child('userId').val() === auth.uid && root.child('Roles').child(auth.uid).val() !== 'ADMIN' && !root.child('OrderCancellations').child(auth.uid).child($orderId).exists() && !newData.parent().parent().child('OrderCancellations').child(auth.uid).child($orderId).exists()",
+]);
+
+export const AUTHORIZED_ORDER_CANCELLATION_WRITE_EXPRESSIONS = new Set([
+  "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && !root.child('Orders').child($orderId).exists() && !newData.parent().parent().parent().child('Orders').child($orderId).exists() && root.child('Roles').child(auth.uid).val() !== 'ADMIN'",
+]);
+
+export const AUTHORIZED_ORDER_STATUS_WRITE_EXPRESSIONS = new Set([
+  "auth != null && data.exists() && newData.exists() && ((data.parent().child('userId').val() === auth.uid && root.child('Roles').child(auth.uid).val() !== 'ADMIN' && data.val() === 'PENDING' && newData.val() === 'CANCELLED' && !data.parent().child('statusHistory').hasChild('evt_cancelled') && newData.parent().child('statusHistory').hasChild('evt_cancelled')) || (root.child('Roles').child(auth.uid).val() === 'ADMIN' && ((data.val() === 'PENDING' && newData.val() === 'CONFIRMED' && !data.parent().child('statusHistory').hasChild('evt_confirmed') && newData.parent().child('statusHistory').hasChild('evt_confirmed')) || (data.val() === 'PENDING' && newData.val() === 'REJECTED' && !data.parent().child('statusHistory').hasChild('evt_rejected') && newData.parent().child('statusHistory').hasChild('evt_rejected')) || (data.val() === 'CONFIRMED' && newData.val() === 'PREPARING' && !data.parent().child('statusHistory').hasChild('evt_preparing') && newData.parent().child('statusHistory').hasChild('evt_preparing')) || (data.val() === 'CONFIRMED' && newData.val() === 'CANCELLED' && !data.parent().child('statusHistory').hasChild('evt_cancelled') && newData.parent().child('statusHistory').hasChild('evt_cancelled')) || (data.val() === 'PREPARING' && newData.val() === 'DELIVERING' && !data.parent().child('statusHistory').hasChild('evt_delivering') && newData.parent().child('statusHistory').hasChild('evt_delivering')) || (data.val() === 'PREPARING' && newData.val() === 'CANCELLED' && !data.parent().child('statusHistory').hasChild('evt_cancelled') && newData.parent().child('statusHistory').hasChild('evt_cancelled')) || (data.val() === 'DELIVERING' && newData.val() === 'COMPLETED' && !data.parent().child('statusHistory').hasChild('evt_completed') && newData.parent().child('statusHistory').hasChild('evt_completed')) || (data.val() === 'DELIVERING' && newData.val() === 'DELIVERY_FAILED' && !data.parent().child('statusHistory').hasChild('evt_delivery_failed') && newData.parent().child('statusHistory').hasChild('evt_delivery_failed')))))",
+]);
+
+export const AUTHORIZED_ORDER_ADMIN_COMPLETION_FIELD_WRITE_EXPRESSIONS =
+  new Set([
+    "auth != null && data.parent().exists() && newData.exists() && root.child('Roles').child(auth.uid).val() === 'ADMIN' && data.parent().child('status').val() === 'DELIVERING' && newData.parent().child('status').val() === 'COMPLETED'",
+  ]);
+
+export const AUTHORIZED_ORDER_HISTORY_APPEND_WRITE_EXPRESSIONS = new Set([
+  "auth != null && data.parent().parent().exists() && !data.exists() && newData.exists() && data.parent().parent().child('status').val() !== newData.parent().parent().child('status').val() && ((data.parent().parent().child('userId').val() === auth.uid && root.child('Roles').child(auth.uid).val() !== 'ADMIN' && data.parent().parent().child('status').val() === 'PENDING' && newData.parent().parent().child('status').val() === 'CANCELLED' && $eventId === 'evt_cancelled') || (root.child('Roles').child(auth.uid).val() === 'ADMIN' && ((newData.parent().parent().child('status').val() === 'CONFIRMED' && $eventId === 'evt_confirmed') || (newData.parent().parent().child('status').val() === 'REJECTED' && $eventId === 'evt_rejected') || (newData.parent().parent().child('status').val() === 'PREPARING' && $eventId === 'evt_preparing') || (newData.parent().parent().child('status').val() === 'DELIVERING' && $eventId === 'evt_delivering') || (newData.parent().parent().child('status').val() === 'COMPLETED' && $eventId === 'evt_completed') || (newData.parent().parent().child('status').val() === 'CANCELLED' && $eventId === 'evt_cancelled') || (newData.parent().parent().child('status').val() === 'DELIVERY_FAILED' && $eventId === 'evt_delivery_failed'))))",
+]);
+
+const ORDER_ADMIN_COMPLETION_WRITE_PATHS = new Set([
+  "Orders/$orderId/paymentStatus",
+  "Orders/$orderId/paidAt",
+  "Orders/$orderId/completedAt",
+]);
+
 const ALLOWED_RULE_META_KEYS = new Set([
   ".read",
   ".write",
@@ -67,6 +102,7 @@ const SELF_READ_ALLOWED_PATHS = new Set([
   "Roles/$uid",
   "Users/$uid",
   "Addresses/$uid",
+  "OrderCancellations/$uid",
 ]);
 const SELF_WRITE_ALLOWED_PATHS = new Set(["Users/$uid", "Addresses/$uid"]);
 
@@ -103,6 +139,14 @@ function isAuthorizedSelfUidRule(ruleValue) {
     return AUTHORIZED_SELF_UID_EXPRESSIONS.has(
       normalizeRuleExpression(ruleValue),
     );
+  }
+  return false;
+}
+
+function isAuthorizedOrderRule(ruleValue, allowlist) {
+  if (ruleValue === false) return true;
+  if (typeof ruleValue === "string") {
+    return allowlist.has(normalizeRuleExpression(ruleValue));
   }
   return false;
 }
@@ -409,6 +453,28 @@ export function validateRulesPolicy(parsed, sourceLabel = DEFAULT_RULES_PATH) {
               `Self-owned node "${nodePath}" has unsafe ".read" rule (${JSON.stringify(readVal)}). Only boolean false or "auth != null && auth.uid === $uid" is permitted.`,
             );
           }
+        } else if (nodePath === "Orders") {
+          if (
+            !isAuthorizedOrderRule(
+              readVal,
+              AUTHORIZED_ORDERS_QUERY_READ_EXPRESSIONS,
+            )
+          ) {
+            fail(
+              `Node "Orders" has unsafe ".read" rule (${JSON.stringify(readVal)}). Only query-scoped userId or ADMIN read is permitted.`,
+            );
+          }
+        } else if (nodePath === "Orders/$orderId") {
+          if (
+            !isAuthorizedOrderRule(
+              readVal,
+              AUTHORIZED_ORDER_ITEM_READ_EXPRESSIONS,
+            )
+          ) {
+            fail(
+              `Node "Orders/$orderId" has unsafe ".read" rule (${JSON.stringify(readVal)}). Only owner/ADMIN/non-existent lookup rule is permitted.`,
+            );
+          }
         } else if (readVal !== false) {
           fail(
             `Node "${nodePath}" is not in the public-read allowlist and must not open ".read" (got ${JSON.stringify(readVal)}).`,
@@ -429,6 +495,61 @@ export function validateRulesPolicy(parsed, sourceLabel = DEFAULT_RULES_PATH) {
           if (!isAuthorizedSelfUidRule(writeVal)) {
             fail(
               `Self-owned node "${nodePath}" has unsafe ".write" rule (${JSON.stringify(writeVal)}). Only boolean false or "auth != null && auth.uid === $uid" is permitted.`,
+            );
+          }
+        } else if (nodePath === "Orders/$orderId") {
+          if (
+            !isAuthorizedOrderRule(
+              writeVal,
+              AUTHORIZED_ORDER_ITEM_WRITE_EXPRESSIONS,
+            )
+          ) {
+            fail(
+              `Node "Orders/$orderId" has unsafe ".write" rule (${JSON.stringify(writeVal)}).`,
+            );
+          }
+        } else if (nodePath === "Orders/$orderId/status") {
+          if (
+            !isAuthorizedOrderRule(
+              writeVal,
+              AUTHORIZED_ORDER_STATUS_WRITE_EXPRESSIONS,
+            )
+          ) {
+            fail(
+              `Node "Orders/$orderId/status" has unsafe ".write" rule (${JSON.stringify(writeVal)}).`,
+            );
+          }
+        } else if (ORDER_ADMIN_COMPLETION_WRITE_PATHS.has(nodePath)) {
+          if (
+            !isAuthorizedOrderRule(
+              writeVal,
+              AUTHORIZED_ORDER_ADMIN_COMPLETION_FIELD_WRITE_EXPRESSIONS,
+            )
+          ) {
+            fail(
+              `Node "${nodePath}" has unsafe ".write" rule (${JSON.stringify(writeVal)}).`,
+            );
+          }
+        } else if (nodePath === "Orders/$orderId/statusHistory/$eventId") {
+          if (
+            !isAuthorizedOrderRule(
+              writeVal,
+              AUTHORIZED_ORDER_HISTORY_APPEND_WRITE_EXPRESSIONS,
+            )
+          ) {
+            fail(
+              `Node "Orders/$orderId/statusHistory/$eventId" has unsafe ".write" rule (${JSON.stringify(writeVal)}).`,
+            );
+          }
+        } else if (nodePath === "OrderCancellations/$uid/$orderId") {
+          if (
+            !isAuthorizedOrderRule(
+              writeVal,
+              AUTHORIZED_ORDER_CANCELLATION_WRITE_EXPRESSIONS,
+            )
+          ) {
+            fail(
+              `Node "OrderCancellations/$uid/$orderId" has unsafe ".write" rule (${JSON.stringify(writeVal)}).`,
             );
           }
         } else if (

@@ -422,8 +422,8 @@ test("RULE-04..RULE-10 & RULE-18..RULE-21, RULE-23: Official database.rules.json
     );
   }
 
-  // RULE-10 & RULE-23: Private nodes (Orders, Roles, root /) -> DENIED (401) for Guest, Customer, AND Admin (no client read rule opened)
-  for (const privPath of ["/Orders", "/Roles", "/"]) {
+  // RULE-10 & RULE-23: Private nodes (Roles, root /) -> DENIED (401) for Guest, Customer, AND Admin
+  for (const privPath of ["/Roles", "/"]) {
     assert.equal(
       (await req(privPath, "GET")).status,
       401,
@@ -440,6 +440,22 @@ test("RULE-04..RULE-10 & RULE-18..RULE-21, RULE-23: Official database.rules.json
       `Admin GET ${privPath} must be 401`,
     );
   }
+  // Orders root: Guest & unscoped Customer GET -> 401; ADMIN GET -> 200 (Task 6.5)
+  assert.equal(
+    (await req("/Orders", "GET")).status,
+    401,
+    "Guest GET /Orders must be 401",
+  );
+  assert.equal(
+    (await req("/Orders", "GET", { token: customerJwt })).status,
+    401,
+    "Unscoped Customer GET /Orders must be 401",
+  );
+  assert.equal(
+    (await req("/Orders", "GET", { token: adminJwt })).status,
+    200,
+    "Admin GET /Orders must be 200",
+  );
 
   // --- WRITE MATRIX ---
   const originalPrice = await (
@@ -1038,4 +1054,776 @@ test("Task 5 (RULE-24..RULE-32): Security Rules enforce strict owner-only Users,
     ).status,
     200,
   );
+});
+
+test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads, non-existent recovery lookup, create-only initial invariants, and reject tampering/deletion/self-PAID", async () => {
+  await ensureEmulatorAvailable();
+
+  await importSeedToEmulator({
+    emulatorUrl: TEST_EMULATOR_URL,
+    namespace: RULES_TEST_NAMESPACE,
+  });
+
+  await adminRequest(RULES_TEST_NAMESPACE, "/Orders", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/OrderCancellations", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/Roles", "PUT", {
+    admin_orders_1: "ADMIN",
+    customer_orders_a: "CUSTOMER",
+    customer_orders_b: "CUSTOMER",
+  });
+
+  const adminJwt = makeEmulatorJwt("admin_orders_1");
+  const customerAJwt = makeEmulatorJwt("customer_orders_a");
+  const customerBJwt = makeEmulatorJwt("customer_orders_b");
+
+  const req = async (
+    nodePath,
+    method = "GET",
+    { token = null, body = undefined, extraQuery = "" } = {},
+  ) => {
+    const authPart = token ? `&auth=${encodeURIComponent(token)}` : "";
+    const extraPart = extraQuery ? `&${extraQuery}` : "";
+    const res = await fetch(
+      `${TEST_EMULATOR_URL}${nodePath}.json?${nsQuery}${authPart}${extraPart}`,
+      {
+        method,
+        headers:
+          body !== undefined
+            ? { "Content-Type": "application/json", Accept: "application/json" }
+            : { Accept: "application/json" },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+    );
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = text;
+    }
+    return { status: res.status, data: json };
+  };
+
+  const orderIdA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const orderIdMissing = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const now = 1797210000000;
+
+  const makeValidOrder = (orderId, userId) => ({
+    orderId,
+    userId,
+    paymentMethod: "COD",
+    paymentStatus: "UNPAID",
+    status: "PENDING",
+    subtotal: 178000,
+    shippingFee: 0,
+    totalAmount: 178000,
+    note: "Giao giờ trưa",
+    createdAt: now,
+    deliveryAddress: {
+      addressId: "addr_1",
+      recipientName: "Nguyễn Văn A",
+      phone: "0901234567",
+      addressLine: "125 Nguyễn Thị Minh Khai, Quận 1",
+      note: "Gọi trước",
+    },
+    items: {
+      item_0: {
+        foodId: "food_001",
+        foodName: "Pizza phô mai Margherita",
+        imagePath: "file:///android_asset/food/margherita.jpg",
+        unitPriceVnd: 89000,
+        quantity: 2,
+        note: "Ít cay",
+        lineTotalVnd: 178000,
+      },
+    },
+    statusHistory: {
+      evt_created: {
+        eventId: "evt_created",
+        status: "PENDING",
+        timestamp: now,
+        actorUid: userId,
+        actorRole: "CUSTOMER",
+        reason: "",
+      },
+    },
+  });
+
+  // TC22: Unauthenticated read of non-existent orderId is DENIED (401)
+  assert.equal((await req(`/Orders/${orderIdMissing}`, "GET")).status, 401);
+
+  // TC22: Authenticated customer reading non-existent orderId receives 200 + null (recovery check)
+  const missingLookup = await req(`/Orders/${orderIdMissing}`, "GET", {
+    token: customerAJwt,
+  });
+  assert.equal(missingLookup.status, 200);
+  assert.equal(missingLookup.data, null);
+
+  // TC23: Creating order with wrong userId, wrong status, PAID, mismatched total, or 2 initial events is REJECTED
+  const badOwner = makeValidOrder(orderIdA, "customer_orders_b");
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: badOwner,
+      })
+    ).status,
+    401,
+  );
+  const badStatus = {
+    ...makeValidOrder(orderIdA, "customer_orders_a"),
+    status: "CONFIRMED",
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: badStatus,
+      })
+    ).status,
+    401,
+  );
+  const badPaid = {
+    ...makeValidOrder(orderIdA, "customer_orders_a"),
+    paymentStatus: "PAID",
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: badPaid,
+      })
+    ).status,
+    401,
+  );
+  const badTotal = {
+    ...makeValidOrder(orderIdA, "customer_orders_a"),
+    totalAmount: 1000,
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: badTotal,
+      })
+    ).status,
+    401,
+  );
+  const twoEvents = makeValidOrder(orderIdA, "customer_orders_a");
+  twoEvents.statusHistory.evt_extra = {
+    eventId: "evt_extra",
+    status: "PENDING",
+    timestamp: now + 1,
+    actorUid: "customer_orders_a",
+    actorRole: "CUSTOMER",
+    reason: "",
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: twoEvents,
+      })
+    ).status,
+    401,
+  );
+
+  // Valid customer order creation succeeds (200)
+  const validOrderA = makeValidOrder(orderIdA, "customer_orders_a");
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: validOrderA,
+      })
+    ).status,
+    200,
+  );
+
+  // TC21: Owner reads own order & queries by own userId; full /Orders read, other UID query, and other customer's order read are DENIED
+  const ownerDirect = await req(`/Orders/${orderIdA}`, "GET", {
+    token: customerAJwt,
+  });
+  assert.equal(ownerDirect.status, 200);
+  assert.equal(ownerDirect.data.orderId, orderIdA);
+
+  const ownerQuery = await req("/Orders", "GET", {
+    token: customerAJwt,
+    extraQuery: `orderBy=${encodeURIComponent('"userId"')}&equalTo=${encodeURIComponent('"customer_orders_a"')}`,
+  });
+  assert.equal(ownerQuery.status, 200);
+  assert.equal(ownerQuery.data[orderIdA].userId, "customer_orders_a");
+
+  // Full list query by customer DENIED
+  assert.equal(
+    (await req("/Orders", "GET", { token: customerAJwt })).status,
+    401,
+  );
+  // Querying another user's orders DENIED
+  assert.equal(
+    (
+      await req("/Orders", "GET", {
+        token: customerBJwt,
+        extraQuery: `orderBy=${encodeURIComponent('"userId"')}&equalTo=${encodeURIComponent('"customer_orders_a"')}`,
+      })
+    ).status,
+    401,
+  );
+  // Direct read of customer A's existing order by customer B DENIED
+  assert.equal(
+    (await req(`/Orders/${orderIdA}`, "GET", { token: customerBJwt })).status,
+    401,
+  );
+  // Admin can read full /Orders and direct order
+  assert.equal((await req("/Orders", "GET", { token: adminJwt })).status, 200);
+  assert.equal(
+    (await req(`/Orders/${orderIdA}`, "GET", { token: adminJwt })).status,
+    200,
+  );
+
+  // TC23: Tampering immutable fields, self-marking PAID on cancel, editing old history, or deleting order are ALL REJECTED
+  const tamperedMoney = {
+    ...validOrderA,
+    status: "CANCELLED",
+    totalAmount: 1,
+    subtotal: 1,
+    statusHistory: {
+      ...validOrderA.statusHistory,
+      evt_cancel: {
+        eventId: "evt_cancel",
+        status: "CANCELLED",
+        timestamp: now + 10,
+        actorUid: "customer_orders_a",
+        actorRole: "CUSTOMER",
+        reason: "Đổi ý",
+      },
+    },
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: tamperedMoney,
+      })
+    ).status,
+    401,
+  );
+
+  const tamperedSelfPaid = {
+    ...validOrderA,
+    status: "CANCELLED",
+    paymentStatus: "PAID",
+    paidAt: now + 10,
+    statusHistory: {
+      ...validOrderA.statusHistory,
+      evt_cancel: {
+        eventId: "evt_cancel",
+        status: "CANCELLED",
+        timestamp: now + 10,
+        actorUid: "customer_orders_a",
+        actorRole: "CUSTOMER",
+        reason: "Đổi ý",
+      },
+    },
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: tamperedSelfPaid,
+      })
+    ).status,
+    401,
+  );
+
+  const tamperedAddress = {
+    ...validOrderA,
+    status: "CANCELLED",
+    deliveryAddress: {
+      ...validOrderA.deliveryAddress,
+      addressLine: "Địa chỉ giả",
+    },
+    statusHistory: {
+      ...validOrderA.statusHistory,
+      evt_cancel: {
+        eventId: "evt_cancel",
+        status: "CANCELLED",
+        timestamp: now + 10,
+        actorUid: "customer_orders_a",
+        actorRole: "CUSTOMER",
+        reason: "Đổi ý",
+      },
+    },
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: tamperedAddress,
+      })
+    ).status,
+    401,
+  );
+
+  const tamperedHistory = {
+    ...validOrderA,
+    status: "CANCELLED",
+    statusHistory: {
+      evt_created: {
+        ...validOrderA.statusHistory.evt_created,
+        reason: "Sửa lịch sử cũ",
+      },
+      evt_cancel: {
+        eventId: "evt_cancel",
+        status: "CANCELLED",
+        timestamp: now + 10,
+        actorUid: "customer_orders_a",
+        actorRole: "CUSTOMER",
+        reason: "Đổi ý",
+      },
+    },
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: tamperedHistory,
+      })
+    ).status,
+    401,
+  );
+
+  // Deleting order by customer or admin is REJECTED
+  assert.equal(
+    (await req(`/Orders/${orderIdA}`, "DELETE", { token: customerAJwt }))
+      .status,
+    401,
+  );
+  assert.equal(
+    (await req(`/Orders/${orderIdA}`, "DELETE", { token: adminJwt })).status,
+    401,
+  );
+
+  // Task 6.1 P2-03 regression: bad subtotal vs item_0 lineTotalVnd on single-item create is REJECTED
+  const orderIdBadSubtotal = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const badSubtotalOrder = {
+    ...makeValidOrder(orderIdBadSubtotal, "customer_orders_a"),
+    subtotal: 1,
+    shippingFee: 0,
+    totalAmount: 1,
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdBadSubtotal}`, "PUT", {
+        token: customerAJwt,
+        body: badSubtotalOrder,
+      })
+    ).status,
+    401,
+  );
+
+  // Task 6.1 P2-03 regression: 2-item order protects against item deletion, item addition,
+  // cancel-without-event, double-cancel-events, and multi-location root PATCH tampering
+  const orderIdTwoItems = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const twoItemOrder = makeValidOrder(orderIdTwoItems, "customer_orders_a");
+  twoItemOrder.items.item_1 = {
+    ...twoItemOrder.items.item_0,
+    note: "Thêm phô mai",
+  };
+  twoItemOrder.subtotal = 356000;
+  twoItemOrder.totalAmount = 356000;
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTwoItems}`, "PUT", {
+        token: customerAJwt,
+        body: twoItemOrder,
+      })
+    ).status,
+    200,
+  );
+
+  // 1) PUT cancelling without adding evt_cancelled -> 401
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTwoItems}`, "PUT", {
+        token: customerAJwt,
+        body: { ...twoItemOrder, status: "CANCELLED" },
+      })
+    ).status,
+    401,
+  );
+  // 2) PATCH cancelling without adding evt_cancelled -> 401
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTwoItems}`, "PATCH", {
+        token: customerAJwt,
+        body: { status: "CANCELLED" },
+      })
+    ).status,
+    401,
+  );
+  // 3) PUT cancelling while deleting items/item_1 -> 401
+  const cancelRemoveItemPut = structuredClone(twoItemOrder);
+  cancelRemoveItemPut.status = "CANCELLED";
+  delete cancelRemoveItemPut.items.item_1;
+  cancelRemoveItemPut.statusHistory.evt_cancelled = {
+    eventId: "evt_cancelled",
+    status: "CANCELLED",
+    timestamp: now + 20,
+    actorUid: "customer_orders_a",
+    actorRole: "CUSTOMER",
+    reason: "Hủy xóa món",
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTwoItems}`, "PUT", {
+        token: customerAJwt,
+        body: cancelRemoveItemPut,
+      })
+    ).status,
+    401,
+  );
+  // 4) PATCH cancelling while deleting items/item_1 OR adding items/item_99 -> 401
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTwoItems}`, "PATCH", {
+        token: customerAJwt,
+        body: {
+          status: "CANCELLED",
+          "items/item_1": null,
+          "statusHistory/evt_cancelled":
+            cancelRemoveItemPut.statusHistory.evt_cancelled,
+        },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTwoItems}`, "PATCH", {
+        token: customerAJwt,
+        body: {
+          status: "CANCELLED",
+          "items/item_99": twoItemOrder.items.item_0,
+          "statusHistory/evt_cancelled":
+            cancelRemoveItemPut.statusHistory.evt_cancelled,
+        },
+      })
+    ).status,
+    401,
+  );
+  // 5) Direct DELETE on items/item_1 or statusHistory/evt_created -> 401
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTwoItems}/items/item_1`, "DELETE", {
+        token: customerAJwt,
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(
+        `/Orders/${orderIdTwoItems}/statusHistory/evt_created`,
+        "DELETE",
+        {
+          token: customerAJwt,
+        },
+      )
+    ).status,
+    401,
+  );
+  // 6) PATCH adding TWO cancel events (evt_cancelled + second) -> 401
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTwoItems}`, "PATCH", {
+        token: customerAJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled":
+            cancelRemoveItemPut.statusHistory.evt_cancelled,
+          "statusHistory/second": {
+            ...cancelRemoveItemPut.statusHistory.evt_cancelled,
+            eventId: "second",
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+  // 7) Root multi-location PATCH attempting cancel + delete item_1 -> 401
+  assert.equal(
+    (
+      await req("/", "PATCH", {
+        token: customerAJwt,
+        body: {
+          [`Orders/${orderIdTwoItems}/status`]: "CANCELLED",
+          [`Orders/${orderIdTwoItems}/items/item_1`]: null,
+          [`Orders/${orderIdTwoItems}/statusHistory/evt_cancelled`]:
+            cancelRemoveItemPut.statusHistory.evt_cancelled,
+        },
+      })
+    ).status,
+    401,
+  );
+  // 8) Appending evt_cancelled WITHOUT transitioning status -> 401
+  assert.equal(
+    (
+      await req(
+        `/Orders/${orderIdTwoItems}/statusHistory/evt_cancelled`,
+        "PUT",
+        {
+          token: customerAJwt,
+          body: cancelRemoveItemPut.statusHistory.evt_cancelled,
+        },
+      )
+    ).status,
+    401,
+  );
+  // 9) Legitimate Customer atomic PATCH cancel (PENDING -> CANCELLED + single evt_cancelled) -> 200
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTwoItems}`, "PATCH", {
+        token: customerAJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled":
+            cancelRemoveItemPut.statusHistory.evt_cancelled,
+        },
+      })
+    ).status,
+    200,
+  );
+  // 10) Legitimate Admin atomic PATCH lifecycle on orderIdA (PENDING -> CONFIRMED -> PREPARING -> DELIVERING -> COMPLETED+PAID) -> 200
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "CONFIRMED",
+          "statusHistory/evt_confirmed": {
+            eventId: "evt_confirmed",
+            status: "CONFIRMED",
+            timestamp: now + 30,
+            actorUid: "admin_orders_1",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "PREPARING",
+          "statusHistory/evt_preparing": {
+            eventId: "evt_preparing",
+            status: "PREPARING",
+            timestamp: now + 40,
+            actorUid: "admin_orders_1",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "DELIVERING",
+          "statusHistory/evt_delivering": {
+            eventId: "evt_delivering",
+            status: "DELIVERING",
+            timestamp: now + 50,
+            actorUid: "admin_orders_1",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdA}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "COMPLETED",
+          paymentStatus: "PAID",
+          paidAt: now + 60,
+          completedAt: now + 60,
+          "statusHistory/evt_completed": {
+            eventId: "evt_completed",
+            status: "COMPLETED",
+            timestamp: now + 60,
+            actorUid: "admin_orders_1",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+
+  // Task 6.2 (P2-03): Atomic mutual exclusion between Orders/$orderId and OrderCancellations/$uid/$orderId
+  const orderIdTombstoned = "55555555-5555-4555-8555-555555555555";
+  // 1) Customer A writes cancellation tombstone when Orders/{id} does not exist -> 200
+  assert.equal(
+    (
+      await req(
+        `/OrderCancellations/customer_orders_a/${orderIdTombstoned}`,
+        "PUT",
+        {
+          token: customerAJwt,
+          body: {
+            orderId: orderIdTombstoned,
+            userId: "customer_orders_a",
+            cancelledAt: now + 70,
+          },
+        },
+      )
+    ).status,
+    200,
+  );
+  // 2) Delayed create on Orders/{id} AFTER tombstone MUST be rejected -> 401
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdTombstoned}`, "PUT", {
+        token: customerAJwt,
+        body: makeValidOrder(orderIdTombstoned, "customer_orders_a"),
+      })
+    ).status,
+    401,
+  );
+  // 3) Tombstone is create-only; overwriting or deleting it -> 401
+  assert.equal(
+    (
+      await req(
+        `/OrderCancellations/customer_orders_a/${orderIdTombstoned}`,
+        "PUT",
+        {
+          token: customerAJwt,
+          body: {
+            orderId: orderIdTombstoned,
+            userId: "customer_orders_a",
+            cancelledAt: now + 71,
+          },
+        },
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(
+        `/OrderCancellations/customer_orders_a/${orderIdTombstoned}`,
+        "DELETE",
+        {
+          token: customerAJwt,
+        },
+      )
+    ).status,
+    401,
+  );
+  // 4) Customer B cannot read or write Customer A's tombstones -> 401
+  assert.equal(
+    (
+      await req(
+        `/OrderCancellations/customer_orders_a/${orderIdTombstoned}`,
+        "GET",
+        {
+          token: customerBJwt,
+        },
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(
+        `/OrderCancellations/customer_orders_a/66666666-6666-4666-8666-666666666666`,
+        "PUT",
+        {
+          token: customerBJwt,
+          body: {
+            orderId: "66666666-6666-4666-8666-666666666666",
+            userId: "customer_orders_a",
+            cancelledAt: now + 72,
+          },
+        },
+      )
+    ).status,
+    401,
+  );
+  // 5) Writing tombstone AFTER Orders/{orderIdA} already exists MUST be rejected -> 401
+  assert.equal(
+    (
+      await req(`/OrderCancellations/customer_orders_a/${orderIdA}`, "PUT", {
+        token: customerAJwt,
+        body: {
+          orderId: orderIdA,
+          userId: "customer_orders_a",
+          cancelledAt: now + 73,
+        },
+      })
+    ).status,
+    401,
+  );
+  // 6) Task 6.3 (P2-02): Root multi-location PATCH creating Orders/{id} and
+  //    OrderCancellations/{uid}/{id} simultaneously MUST be rejected -> 401 and both remain null
+  const orderIdJoint = "77777777-7777-4777-8777-777777777777";
+  assert.equal(
+    (
+      await req("/", "PATCH", {
+        token: customerAJwt,
+        body: {
+          [`Orders/${orderIdJoint}`]: makeValidOrder(
+            orderIdJoint,
+            "customer_orders_a",
+          ),
+          [`OrderCancellations/customer_orders_a/${orderIdJoint}`]: {
+            orderId: orderIdJoint,
+            userId: "customer_orders_a",
+            cancelledAt: now + 74,
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderIdJoint}`, "GET", {
+        token: customerAJwt,
+      })
+    ).data,
+    null,
+  );
+  assert.equal(
+    (
+      await req(
+        `/OrderCancellations/customer_orders_a/${orderIdJoint}`,
+        "GET",
+        {
+          token: customerAJwt,
+        },
+      )
+    ).data,
+    null,
+  );
+
+  // Cleanup test nodes via admin bypass
+  await adminRequest(RULES_TEST_NAMESPACE, "/Orders", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/OrderCancellations", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/OrderCancellations", "DELETE");
 });
