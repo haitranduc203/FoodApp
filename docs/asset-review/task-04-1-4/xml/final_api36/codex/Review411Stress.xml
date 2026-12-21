@@ -1,9 +1,0 @@
-<?xml version='1.0' encoding='UTF-8' ?>
-<testsuites tests="1" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-16T08:43:01" hostname="redacted">
-  <testsuite name="com.example.foodapp.data.Review411Stress" tests="1" failures="0" errors="0" skipped="0" time="1.983" timestamp="2026-12-16T08:43:01" hostname="redacted">
-    <properties>
-      <property name="device" value="emulator-5554" />
-    </properties>
-    <testcase name="priceStress" classname="com.example.foodapp.data.Review411Stress" time="1.983" />
-  </testsuite>
-</testsuites>

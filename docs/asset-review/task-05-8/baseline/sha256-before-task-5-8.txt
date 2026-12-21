@@ -1,7 +1,0 @@
-app/src/main/java/com/example/foodapp/domain/session/UserSessionManager.kt | F3D9F644CFE333BBD659E341E7D21A4F3C8853661E494C0C85ECFF5A4A265BC3
-app/src/main/java/com/example/foodapp/data/repository/FirebaseAuthRepositoryImpl.kt | 4064AB5D84BF9175D6D6B693CA07B8720FC587DB903CB7501AEF3877E599FD7F
-app/src/main/java/com/example/foodapp/core/navigation/SessionViewModel.kt | 18DD3E7DAFAB6EC01B7B7E51EDF51C69802D58F7ADD3E1BCD5DFA76FE0C003F6
-app/src/main/java/com/example/foodapp/core/navigation/AppNavHost.kt | 535A1298905EE99965B6FAD5244B6621136E94B4D481FCEFD88299485A107504
-app/src/main/java/com/example/foodapp/feature/cart/CartScreen.kt | 4E2343A7B542DAC4832EB6741C2675C618073358D5FAD1294C583290DD869BEC
-app/src/androidTest/java/com/example/foodapp/data/local/RoomCartInstrumentedTest.kt | A2A8F2E9B25F555D0BB774A9A554EC19B9E3CB148DB01A0B5E3A877FA6485A21
-app/src/androidTest/java/com/example/foodapp/feature/AuthSessionAndCartMergeInstrumentedTest.kt | 99F92A3F5FEF5CB66C6DEEF450368F7FB136F7B7FF1DEBD4277D17A37802CABC

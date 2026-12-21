@@ -1,8 +1,0 @@
-﻿E2E_ACCOUNTS_READY: customer=ok admin=ok
-SECOND_CLIENT_DEFAULT_SWITCHED: defaultAddressId=addr_e2e_client2
-LIVE_ADDRESS_DEFAULT_BADGE_COUNT=1
-CAPTURED: docs\asset-review\task-05-4\screenshots\pixel8pro_api36\01_two_client_address_single_default.png (134408 bytes)
-CAPTURED: docs\asset-review\task-05-4\screenshots\pixel8pro_api36\02_admin_dashboard_active.png (159469 bytes)
-ADMIN_ROLE_REVOKED_TO_CUSTOMER
-CAPTURED: docs\asset-review\task-05-4\screenshots\pixel8pro_api36\03_admin_revoked_live_to_home.png (1401668 bytes)
-TASK51_LIVE_E2E_PASS: docs/asset-review/task-05-4/screenshots/pixel8pro_api36

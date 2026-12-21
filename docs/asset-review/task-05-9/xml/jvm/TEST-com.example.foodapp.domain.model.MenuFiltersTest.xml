@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.foodapp.domain.model.MenuFiltersTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-18T06:57:24.793Z" hostname="D-DU11-CUONGBV1" time="0.106">
-  <properties/>
-  <testcase name="filteringRules_excludeHiddenAndOrphanKeepOutOfStockAndExcludeCurrentInRecommendations" classname="com.example.foodapp.domain.model.MenuFiltersTest" time="0.002"/>
-  <testcase name="officialSeedJson_matchesExpectedCountsThroughMapperAndFilters" classname="com.example.foodapp.domain.model.MenuFiltersTest" time="0.104"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

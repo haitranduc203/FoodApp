@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.foodapp.domain.session.CodexJournal57" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-18T06:55:59.728Z" hostname="D-DU11-CUONGBV1" time="0.222">
-  <properties/>
-  <testcase name="failedAuthShouldRefreshDialogGeneration" classname="com.example.foodapp.domain.session.CodexJournal57" time="0.216"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

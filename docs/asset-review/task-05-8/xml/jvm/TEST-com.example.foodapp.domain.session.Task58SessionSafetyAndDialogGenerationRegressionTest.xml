@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.foodapp.domain.session.Task58SessionSafetyAndDialogGenerationRegressionTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-18T03:51:41.320Z" hostname="D-DU11-CUONGBV1" time="0.789">
-  <properties/>
-  <testcase name="p201_signOutWhileNextSignInPendingBeforeSdkChanges_doesNotReportSuccessAndBlocksSessionA" classname="com.example.foodapp.domain.session.Task58SessionSafetyAndDialogGenerationRegressionTest" time="0.466"/>
-  <testcase name="p301_failedSignInBumpsReactiveGenerationFlow_refreshesDialogKeyAndAllowsFreshConfirm" classname="com.example.foodapp.domain.session.Task58SessionSafetyAndDialogGenerationRegressionTest" time="0.077"/>
-  <testcase name="transportStability_staleKeepAliveEofAndConnectionReset_classifiedAsNetworkError" classname="com.example.foodapp.domain.session.Task58SessionSafetyAndDialogGenerationRegressionTest" time="0.238"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

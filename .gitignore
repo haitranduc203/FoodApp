@@ -35,3 +35,6 @@ ui-debug.*.log
 *firebase-adminsdk*.json
 service-account*.json
 foodapp-rtdb-backup-*.json
+
+# Local documentation, plans, review reports & evidence bundles
+/docs/

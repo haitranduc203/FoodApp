@@ -1,7 +1,0 @@
-﻿<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.foodapp.domain.session.CodexSession52" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-17T06:00:54.284Z" hostname="redacted" time="0.219">
-  <properties/>
-  <testcase name="failedReplacementWhileVerifying" classname="com.example.foodapp.domain.session.CodexSession52" time="0.215"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

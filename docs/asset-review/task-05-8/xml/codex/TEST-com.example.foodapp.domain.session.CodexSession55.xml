@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.foodapp.domain.session.CodexSession55" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-18T03:52:51.954Z" hostname="D-DU11-CUONGBV1" time="0.014">
-  <properties/>
-  <testcase name="validSignInDuringSignOut" classname="com.example.foodapp.domain.session.CodexSession55" time="0.012"/>
-  <testcase name="failedSignInDuringSignOut" classname="com.example.foodapp.domain.session.CodexSession55" time="0.002"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

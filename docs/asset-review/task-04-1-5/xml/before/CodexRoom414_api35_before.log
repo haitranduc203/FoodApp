@@ -1,5 +1,0 @@
---------- beginning of main
-12-16 16:24:12.837  2529  2928 I Review414: before recovery badge=0 note=PRIVATE_A visible=true qty=2 reads=2 subscriptions=1 blockedRows=[(B, 1)] recoveredRows=[(B, 1), (B_VALID, 1)]
-12-16 16:24:20.331  2529  2928 I Review414: before recovery badge=1 note=PRIVATE_A visible=true qty=2 reads=2 subscriptions=1 blockedRows=[(B, 1)] recoveredRows=[(B, 1), (B_VALID, 1)]
-12-16 16:24:25.531  2529  2928 I Review414: before recovery badge=1 note=PRIVATE_A visible=true qty=2 reads=2 subscriptions=1 blockedRows=[(B, 1)] recoveredRows=[(B, 1), (B_VALID, 1)]
-12-16 16:24:29.616  2529  2928 I Review414: before recovery badge=0 note=PRIVATE_A visible=true qty=2 reads=2 subscriptions=1 blockedRows=[(B, 1)] recoveredRows=[(B, 1), (B_VALID, 1)]
