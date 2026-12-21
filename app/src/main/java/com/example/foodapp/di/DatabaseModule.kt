@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.local.dao.CartDao
+import com.example.foodapp.data.local.dao.PendingCheckoutDao
 import com.example.foodapp.domain.session.CartIsolationLockStore
 import com.example.foodapp.domain.session.SessionRevocationStore
 import com.example.foodapp.domain.session.SharedPrefsCartIsolationLockStore
@@ -27,10 +28,14 @@ object DatabaseModule {
                 klass = AppDatabase::class.java,
                 name = AppDatabase.DATABASE_NAME,
             )
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(*AppDatabase.ALL_MIGRATIONS)
             .build()
 
     @Provides fun provideCartDao(database: AppDatabase): CartDao = database.cartDao()
+
+    @Provides
+    fun providePendingCheckoutDao(database: AppDatabase): PendingCheckoutDao =
+        database.pendingCheckoutDao()
 
     @Provides
     @Singleton

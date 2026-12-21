@@ -1,0 +1,607 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 6,
+    "identityHash": "bffcfce246f67fe0f157d7be313d8498",
+    "entities": [
+      {
+        "tableName": "cart_items",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `owner_key` TEXT NOT NULL, `food_id` TEXT NOT NULL, `food_name` TEXT NOT NULL, `image_path` TEXT NOT NULL, `unit_price_vnd` INTEGER NOT NULL, `quantity` INTEGER NOT NULL, `normalized_note` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ownerKey",
+            "columnName": "owner_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "foodId",
+            "columnName": "food_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "foodName",
+            "columnName": "food_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "imagePath",
+            "columnName": "image_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unitPriceVnd",
+            "columnName": "unit_price_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "quantity",
+            "columnName": "quantity",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "normalizedNote",
+            "columnName": "normalized_note",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_cart_items_owner_food_note",
+            "unique": true,
+            "columnNames": [
+              "owner_key",
+              "food_id",
+              "normalized_note"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `idx_cart_items_owner_food_note` ON `${TABLE_NAME}` (`owner_key`, `food_id`, `normalized_note`)"
+          },
+          {
+            "name": "idx_cart_items_owner_order",
+            "unique": false,
+            "columnNames": [
+              "owner_key",
+              "created_at",
+              "id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_cart_items_owner_order` ON `${TABLE_NAME}` (`owner_key`, `created_at`, `id`)"
+          }
+        ]
+      },
+      {
+        "tableName": "guest_cart_merges",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`guest_session_id` TEXT NOT NULL, `target_owner_key` TEXT NOT NULL, `merged_line_count` INTEGER NOT NULL, `merged_total_quantity` INTEGER NOT NULL, `merged_at` INTEGER NOT NULL, PRIMARY KEY(`guest_session_id`))",
+        "fields": [
+          {
+            "fieldPath": "guestSessionId",
+            "columnName": "guest_session_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetOwnerKey",
+            "columnName": "target_owner_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mergedLineCount",
+            "columnName": "merged_line_count",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mergedTotalQuantity",
+            "columnName": "merged_total_quantity",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mergedAt",
+            "columnName": "merged_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "guest_session_id"
+          ]
+        }
+      },
+      {
+        "tableName": "guest_sessions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`session_id` TEXT NOT NULL, `state` TEXT NOT NULL, `active_slot` INTEGER, `created_at` INTEGER NOT NULL, `ended_at` INTEGER, `pending_target_owner_key` TEXT, PRIMARY KEY(`session_id`))",
+        "fields": [
+          {
+            "fieldPath": "sessionId",
+            "columnName": "session_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "activeSlot",
+            "columnName": "active_slot",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "endedAt",
+            "columnName": "ended_at",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "pendingTargetOwnerKey",
+            "columnName": "pending_target_owner_key",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "session_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_guest_sessions_single_active",
+            "unique": true,
+            "columnNames": [
+              "active_slot"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `idx_guest_sessions_single_active` ON `${TABLE_NAME}` (`active_slot`)"
+          },
+          {
+            "name": "idx_guest_sessions_pending_owner",
+            "unique": false,
+            "columnNames": [
+              "pending_target_owner_key"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_guest_sessions_pending_owner` ON `${TABLE_NAME}` (`pending_target_owner_key`)"
+          }
+        ]
+      },
+      {
+        "tableName": "pending_checkouts",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`order_id` TEXT NOT NULL, `uid` TEXT NOT NULL, `owner_key` TEXT NOT NULL, `request_id` TEXT NOT NULL DEFAULT '', `state` TEXT NOT NULL, `active_slot` INTEGER, `recipient_name` TEXT NOT NULL, `recipient_phone` TEXT NOT NULL, `delivery_address_line` TEXT NOT NULL, `delivery_address_note` TEXT NOT NULL, `delivery_address_id` TEXT NOT NULL, `order_note` TEXT NOT NULL, `payment_method` TEXT NOT NULL, `subtotal_vnd` INTEGER NOT NULL, `shipping_fee_vnd` INTEGER NOT NULL, `total_amount_vnd` INTEGER NOT NULL, `free_shipping_threshold_vnd` INTEGER NOT NULL, `minimum_order_vnd` INTEGER NOT NULL, `content_fingerprint` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, `completed_at` INTEGER, `last_error_code` TEXT, PRIMARY KEY(`order_id`))",
+        "fields": [
+          {
+            "fieldPath": "orderId",
+            "columnName": "order_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ownerKey",
+            "columnName": "owner_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestId",
+            "columnName": "request_id",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "''"
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "activeSlot",
+            "columnName": "active_slot",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "recipientName",
+            "columnName": "recipient_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recipientPhone",
+            "columnName": "recipient_phone",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deliveryAddressLine",
+            "columnName": "delivery_address_line",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deliveryAddressNote",
+            "columnName": "delivery_address_note",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deliveryAddressId",
+            "columnName": "delivery_address_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "orderNote",
+            "columnName": "order_note",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paymentMethod",
+            "columnName": "payment_method",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "subtotalVnd",
+            "columnName": "subtotal_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "shippingFeeVnd",
+            "columnName": "shipping_fee_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalAmountVnd",
+            "columnName": "total_amount_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "freeShippingThresholdVnd",
+            "columnName": "free_shipping_threshold_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minimumOrderVnd",
+            "columnName": "minimum_order_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contentFingerprint",
+            "columnName": "content_fingerprint",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completedAt",
+            "columnName": "completed_at",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastErrorCode",
+            "columnName": "last_error_code",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "order_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_pending_checkouts_uid_active",
+            "unique": true,
+            "columnNames": [
+              "uid",
+              "active_slot"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `idx_pending_checkouts_uid_active` ON `${TABLE_NAME}` (`uid`, `active_slot`)"
+          },
+          {
+            "name": "idx_pending_checkouts_uid_updated",
+            "unique": false,
+            "columnNames": [
+              "uid",
+              "updated_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_pending_checkouts_uid_updated` ON `${TABLE_NAME}` (`uid`, `updated_at`)"
+          },
+          {
+            "name": "idx_pending_checkouts_uid_request",
+            "unique": false,
+            "columnNames": [
+              "uid",
+              "request_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_pending_checkouts_uid_request` ON `${TABLE_NAME}` (`uid`, `request_id`)"
+          }
+        ]
+      },
+      {
+        "tableName": "pending_checkout_items",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `order_id` TEXT NOT NULL, `line_index` INTEGER NOT NULL, `cart_item_id` INTEGER NOT NULL, `food_id` TEXT NOT NULL, `food_name` TEXT NOT NULL, `image_path` TEXT NOT NULL, `unit_price_vnd` INTEGER NOT NULL, `quantity` INTEGER NOT NULL, `normalized_note` TEXT NOT NULL, `line_total_vnd` INTEGER NOT NULL, FOREIGN KEY(`order_id`) REFERENCES `pending_checkouts`(`order_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "orderId",
+            "columnName": "order_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lineIndex",
+            "columnName": "line_index",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cartItemId",
+            "columnName": "cart_item_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "foodId",
+            "columnName": "food_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "foodName",
+            "columnName": "food_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "imagePath",
+            "columnName": "image_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unitPriceVnd",
+            "columnName": "unit_price_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "quantity",
+            "columnName": "quantity",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "normalizedNote",
+            "columnName": "normalized_note",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lineTotalVnd",
+            "columnName": "line_total_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_pending_checkout_items_order_line",
+            "unique": true,
+            "columnNames": [
+              "order_id",
+              "line_index"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `idx_pending_checkout_items_order_line` ON `${TABLE_NAME}` (`order_id`, `line_index`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "pending_checkouts",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "order_id"
+            ],
+            "referencedColumns": [
+              "order_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "pending_checkout_snapshot_history",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`history_id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `order_id` TEXT NOT NULL, `uid` TEXT NOT NULL, `request_id` TEXT NOT NULL DEFAULT '', `content_fingerprint` TEXT NOT NULL, `subtotal_vnd` INTEGER NOT NULL, `shipping_fee_vnd` INTEGER NOT NULL, `total_amount_vnd` INTEGER NOT NULL, `items_json` TEXT NOT NULL, `recorded_at` INTEGER NOT NULL, FOREIGN KEY(`order_id`) REFERENCES `pending_checkouts`(`order_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "historyId",
+            "columnName": "history_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "orderId",
+            "columnName": "order_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestId",
+            "columnName": "request_id",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "''"
+          },
+          {
+            "fieldPath": "contentFingerprint",
+            "columnName": "content_fingerprint",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "subtotalVnd",
+            "columnName": "subtotal_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "shippingFeeVnd",
+            "columnName": "shipping_fee_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalAmountVnd",
+            "columnName": "total_amount_vnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "itemsJson",
+            "columnName": "items_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordedAt",
+            "columnName": "recorded_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "history_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_pending_history_uid_order_fp",
+            "unique": true,
+            "columnNames": [
+              "uid",
+              "order_id",
+              "content_fingerprint"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `idx_pending_history_uid_order_fp` ON `${TABLE_NAME}` (`uid`, `order_id`, `content_fingerprint`)"
+          },
+          {
+            "name": "idx_pending_history_order_id",
+            "unique": false,
+            "columnNames": [
+              "order_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_pending_history_order_id` ON `${TABLE_NAME}` (`order_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "pending_checkouts",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "order_id"
+            ],
+            "referencedColumns": [
+              "order_id"
+            ]
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'bffcfce246f67fe0f157d7be313d8498')"
+    ]
+  }
+}
