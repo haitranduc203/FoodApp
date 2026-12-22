@@ -1,8 +1,11 @@
 package com.example.foodapp.domain.repository
 
 import com.example.foodapp.domain.model.DataStreamState
+import com.example.foodapp.domain.model.NotificationReadKey
 import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderCreateTransactionResult
+import com.example.foodapp.domain.model.OrderTransitionRequest
+import com.example.foodapp.domain.model.OrderTransitionResult
 import com.example.foodapp.domain.model.PendingCheckout
 import com.example.foodapp.domain.model.PendingCheckoutFinalizeResult
 import com.example.foodapp.domain.model.PendingCheckoutPrepareResult
@@ -119,4 +122,36 @@ interface OrderRepository {
 
     /** Observes `Orders/{orderId}` in real time for [OrderDetailScreen]. */
     fun observeOrder(orderId: String): Flow<DataStreamState<Order?>>
+
+    /**
+     * Observes all orders owned by [uid] via `Orders.orderByChild("userId").equalTo(uid)`, sorted
+     * newest-first (`createdAt DESC`).
+     */
+    fun observeCustomerOrders(uid: String): Flow<DataStreamState<List<Order>>>
+
+    /**
+     * Observes the entire `Orders` queue in real time for verified `ADMIN` accounts, sorted
+     * newest-first (`createdAt DESC`).
+     */
+    fun observeAllOrders(): Flow<DataStreamState<List<Order>>>
+
+    /**
+     * Executes an atomic multi-path `updateChildren` PATCH on `Orders/{request.orderId}` to
+     * transition `status`, append the single deterministic `statusHistory/{eventId}` entry (with
+     * `fromStatus` verified atomically by Firebase Security Rules against the live `status`), and
+     * (for `COMPLETED`) atomically mark `paymentStatus = PAID`, `paidAt`, and `completedAt`,
+     * without overwriting the immutable `items/` subtree.
+     */
+    suspend fun transitionOrderStatus(request: OrderTransitionRequest): OrderTransitionResult
+
+    /** Observes `NotificationReads/{uid}` as a set of `(orderId, eventId)` read markers. */
+    fun observeNotificationReads(uid: String): Flow<DataStreamState<Set<NotificationReadKey>>>
+
+    /** Persists `NotificationReads/{uid}/{orderId}/{eventId} = true`. */
+    suspend fun markNotificationRead(uid: String, orderId: String, eventId: String): Result<Unit>
+
+    /**
+     * Batch-marks multiple `(orderId, eventId)` entries as `true` under `NotificationReads/{uid}`.
+     */
+    suspend fun markAllNotificationsRead(uid: String, keys: List<NotificationReadKey>): Result<Unit>
 }

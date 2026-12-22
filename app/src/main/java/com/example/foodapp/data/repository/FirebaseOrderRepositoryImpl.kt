@@ -8,10 +8,16 @@ import com.example.foodapp.data.mapper.OrderSnapshotMapper
 import com.example.foodapp.data.mapper.SchemaMappingException
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.DataStreamState
+import com.example.foodapp.domain.model.NotificationReadKey
 import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderCreateTransactionResult
 import com.example.foodapp.domain.model.OrderErrorCode
 import com.example.foodapp.domain.model.OrderRules
+import com.example.foodapp.domain.model.OrderStatus
+import com.example.foodapp.domain.model.OrderTransitionRequest
+import com.example.foodapp.domain.model.OrderTransitionResult
+import com.example.foodapp.domain.model.OrderTransitionRules
+import com.example.foodapp.domain.model.PaymentStatus
 import com.example.foodapp.domain.model.PendingCheckout
 import com.example.foodapp.domain.model.PendingCheckoutFinalizeResult
 import com.example.foodapp.domain.model.PendingCheckoutPrepareResult
@@ -19,6 +25,7 @@ import com.example.foodapp.domain.model.PendingCheckoutState
 import com.example.foodapp.domain.model.PendingCheckoutStorageResult
 import com.example.foodapp.domain.model.ServerCancellationTombstoneResult
 import com.example.foodapp.domain.model.ServerOrderLookupResult
+import com.example.foodapp.domain.model.UserRole
 import com.example.foodapp.domain.repository.AuthRepository
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.repository.OrderRepository
@@ -26,8 +33,10 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseException
+import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.MutableData
+import com.google.firebase.database.ServerValue
 import com.google.firebase.database.Transaction
 import com.google.firebase.database.ValueEventListener
 import java.util.logging.Level
@@ -776,12 +785,405 @@ internal constructor(
         awaitClose { ref.removeEventListener(listener) }
     }
 
+    override fun observeCustomerOrders(uid: String): Flow<DataStreamState<List<Order>>> =
+        callbackFlow {
+            val cleanUid = uid.trim()
+            if (cleanUid.isEmpty()) {
+                trySend(DataStreamState.Success(emptyList()))
+                close()
+                return@callbackFlow
+            }
+            trySend(DataStreamState.Loading)
+            val query =
+                firebaseDatabase.getReference(NODE_ORDERS).orderByChild("userId").equalTo(cleanUid)
+            val listener =
+                object : ValueEventListener {
+                    override fun onDataChange(snapshot: DataSnapshot) {
+                        val orders = parseOrderListSnapshot(snapshot, expectedUid = cleanUid)
+                        trySend(DataStreamState.Success(orders))
+                    }
+
+                    override fun onCancelled(error: DatabaseError) {
+                        LOGGER.log(
+                            Level.WARNING,
+                            "observeCustomerOrders cancelled (code=${error.code}): ${error.message}",
+                        )
+                        trySend(DataStreamState.Error(error.toException()))
+                    }
+                }
+            query.addValueEventListener(listener)
+            awaitClose { query.removeEventListener(listener) }
+        }
+
+    override fun observeAllOrders(): Flow<DataStreamState<List<Order>>> = callbackFlow {
+        trySend(DataStreamState.Loading)
+        val ref = firebaseDatabase.getReference(NODE_ORDERS)
+        val listener =
+            object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val orders = parseOrderListSnapshot(snapshot, expectedUid = null)
+                    trySend(DataStreamState.Success(orders))
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    LOGGER.log(
+                        Level.WARNING,
+                        "observeAllOrders cancelled (code=${error.code}): ${error.message}",
+                    )
+                    trySend(DataStreamState.Error(error.toException()))
+                }
+            }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
+    override suspend fun transitionOrderStatus(
+        request: OrderTransitionRequest
+    ): OrderTransitionResult {
+        val cleanOrderId = request.orderId.trim()
+        val cleanUid = request.actorUid.trim()
+        val eventId =
+            OrderTransitionRules.eventIdForTargetStatus(request.targetStatus)
+                ?: return OrderTransitionResult.InvalidTransition(
+                    "Unsupported target status ${request.targetStatus}"
+                )
+        if (!OrderRules.isValidOrderId(cleanOrderId) || cleanUid.isEmpty()) {
+            return OrderTransitionResult.InvalidTransition("Invalid orderId or actorUid")
+        }
+        if (
+            !OrderTransitionRules.isValidTransition(
+                request.expectedFromStatus,
+                request.targetStatus,
+                request.actorRole,
+            )
+        ) {
+            return OrderTransitionResult.InvalidTransition(
+                "Invalid transition ${request.expectedFromStatus} -> ${request.targetStatus} for ${request.actorRole}"
+            )
+        }
+        val cleanReason = OrderTransitionRules.normalizeReason(request.reason)
+        if (
+            OrderTransitionRules.requiresReason(request.targetStatus) &&
+                (cleanReason.isEmpty() ||
+                    cleanReason.length > OrderTransitionRules.MAX_REASON_LENGTH)
+        ) {
+            return OrderTransitionResult.InvalidTransition(
+                "Reason required for ${request.targetStatus}"
+            )
+        }
+
+        val activeUidBefore = currentAuthUidProvider()?.trim()
+        if (activeUidBefore.isNullOrEmpty() || activeUidBefore != cleanUid) {
+            return OrderTransitionResult.Unauthorized
+        }
+        if (!isRtdbConnectedProvider()) {
+            return OrderTransitionResult.Offline
+        }
+
+        val orderRef = firebaseDatabase.getReference(NODE_ORDERS).child(cleanOrderId)
+
+        return try {
+            // 1. Read authoritative server state first so expectedFromStatus, ownership and
+            // idempotency are verified BEFORE attempting the atomic multi-path update.
+            val currentSnap = readSnapshotOnce(orderRef)
+            val existing =
+                OrderSnapshotMapper.parseOrderSnapshot(
+                    expectedOrderId = cleanOrderId,
+                    snapshot = currentSnap,
+                )
+                    ?: return OrderTransitionResult.Conflict(
+                        currentOrder = null,
+                        detail = "Order not found on server",
+                    )
+
+            if (request.actorRole == UserRole.CUSTOMER && existing.userId != cleanUid) {
+                return OrderTransitionResult.Unauthorized
+            }
+            if (
+                existing.status != request.expectedFromStatus ||
+                    !OrderTransitionRules.isValidTransition(
+                        existing.status,
+                        request.targetStatus,
+                        request.actorRole,
+                    ) ||
+                    existing.statusHistory.any { it.eventId == eventId }
+            ) {
+                return OrderTransitionResult.Conflict(
+                    currentOrder = existing,
+                    detail = "Order already transitioned to ${existing.status}",
+                )
+            }
+
+            // Re-verify active Auth UID after readSnapshotOnce suspension point (P2-02)
+            val activeUidBeforeWrite = currentAuthUidProvider()?.trim()
+            if (activeUidBeforeWrite.isNullOrEmpty() || activeUidBeforeWrite != cleanUid) {
+                return OrderTransitionResult.Unauthorized
+            }
+
+            // 2. Atomic multi-path PATCH touching ONLY mutable transition paths; items,
+            // deliveryAddress, totals, createdAt and existing history entries are never written.
+            // `fromStatus` is verified atomically by Firebase RTDB Security Rules against the
+            // server's current `status` at write time (P2-01 CAS guarantee).
+            val updates = LinkedHashMap<String, Any>(5)
+            updates["status"] = request.targetStatus.name
+            updates["statusHistory/$eventId"] =
+                linkedMapOf<String, Any>(
+                    "eventId" to eventId,
+                    "status" to request.targetStatus.name,
+                    "fromStatus" to request.expectedFromStatus.name,
+                    "timestamp" to ServerValue.TIMESTAMP,
+                    "actorUid" to cleanUid,
+                    "actorRole" to request.actorRole.name,
+                    "reason" to cleanReason,
+                )
+            if (request.targetStatus == OrderStatus.COMPLETED) {
+                updates["paymentStatus"] = PaymentStatus.PAID.name
+                updates["paidAt"] = ServerValue.TIMESTAMP
+                updates["completedAt"] = ServerValue.TIMESTAMP
+            }
+
+            withTimeout(rtdbTimeoutMillis) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    orderRef.updateChildren(updates) { error, _ ->
+                        if (!cont.isActive) return@updateChildren
+                        if (error != null) {
+                            cont.resumeWithException(OrderRtdbErrorException(error))
+                        } else {
+                            cont.resume(Unit)
+                        }
+                    }
+                }
+            }
+
+            val updatedSnap = readSnapshotOnce(orderRef)
+            val updatedOrder =
+                OrderSnapshotMapper.parseOrderSnapshot(
+                    expectedOrderId = cleanOrderId,
+                    snapshot = updatedSnap,
+                )
+            if (updatedOrder != null && updatedOrder.status == request.targetStatus) {
+                OrderTransitionResult.Success(updatedOrder)
+            } else {
+                OrderTransitionResult.Conflict(
+                    currentOrder = updatedOrder,
+                    detail = "Order state changed concurrently",
+                )
+            }
+        } catch (e: TimeoutCancellationException) {
+            OrderTransitionResult.Failure(code = OrderErrorCode.TIMEOUT, detail = e.message)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OrderRtdbErrorException) {
+            when (mapDatabaseErrorCode(e.error.code)) {
+                OrderErrorCode.PERMISSION_DENIED -> {
+                    // Concurrent race (e.g., Customer cancel vs Admin confirm, or duplicate COD
+                    // completion) is rejected by RTDB Rules with PERMISSION_DENIED. Re-read order
+                    // state to distinguish a real status conflict from revoked authorization.
+                    val latest =
+                        runCatching {
+                                OrderSnapshotMapper.parseOrderSnapshot(
+                                    expectedOrderId = cleanOrderId,
+                                    snapshot = readSnapshotOnce(orderRef),
+                                )
+                            }
+                            .getOrNull()
+                    if (
+                        latest != null &&
+                            (latest.status != request.expectedFromStatus ||
+                                latest.statusHistory.any { it.eventId == eventId })
+                    ) {
+                        OrderTransitionResult.Conflict(
+                            currentOrder = latest,
+                            detail = "Order already transitioned to ${latest.status}",
+                        )
+                    } else {
+                        OrderTransitionResult.Unauthorized
+                    }
+                }
+                OrderErrorCode.UNAUTHENTICATED -> OrderTransitionResult.Unauthorized
+                OrderErrorCode.NETWORK_OR_OFFLINE -> OrderTransitionResult.Offline
+                else ->
+                    OrderTransitionResult.Failure(
+                        code = mapDatabaseErrorCode(e.error.code),
+                        detail = e.error.message,
+                    )
+            }
+        } catch (e: Exception) {
+            val code = classifyThrowable(e)
+            when (code) {
+                OrderErrorCode.PERMISSION_DENIED,
+                OrderErrorCode.UNAUTHENTICATED -> OrderTransitionResult.Unauthorized
+                OrderErrorCode.NETWORK_OR_OFFLINE -> OrderTransitionResult.Offline
+                else -> OrderTransitionResult.Failure(code = code, detail = e.message)
+            }
+        }
+    }
+
+    override fun observeNotificationReads(
+        uid: String
+    ): Flow<DataStreamState<Set<NotificationReadKey>>> = callbackFlow {
+        val cleanUid = uid.trim()
+        if (cleanUid.isEmpty()) {
+            trySend(DataStreamState.Success(emptySet()))
+            close()
+            return@callbackFlow
+        }
+        trySend(DataStreamState.Loading)
+        val ref = firebaseDatabase.getReference(NODE_NOTIFICATION_READS).child(cleanUid)
+        val listener =
+            object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val keys = LinkedHashSet<NotificationReadKey>()
+                    if (snapshot.exists()) {
+                        for (orderNode in snapshot.children) {
+                            val orderId = orderNode.key?.trim().orEmpty()
+                            if (orderId.isEmpty()) continue
+                            for (eventNode in orderNode.children) {
+                                val eventId = eventNode.key?.trim().orEmpty()
+                                if (eventId.isNotEmpty() && eventNode.value == true) {
+                                    keys.add(NotificationReadKey(orderId, eventId))
+                                }
+                            }
+                        }
+                    }
+                    trySend(DataStreamState.Success(keys))
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    LOGGER.log(
+                        Level.WARNING,
+                        "observeNotificationReads cancelled (code=${error.code}): ${error.message}",
+                    )
+                    trySend(DataStreamState.Error(error.toException()))
+                }
+            }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
+    override suspend fun markNotificationRead(
+        uid: String,
+        orderId: String,
+        eventId: String,
+    ): Result<Unit> {
+        val cleanUid = uid.trim()
+        val cleanOrderId = orderId.trim()
+        val cleanEventId = eventId.trim()
+        if (cleanUid.isEmpty() || cleanOrderId.isEmpty() || cleanEventId.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Blank notification read identifiers"))
+        }
+        val activeUid = currentAuthUidProvider()?.trim()
+        if (activeUid.isNullOrEmpty() || activeUid != cleanUid) {
+            return Result.failure(SecurityException("Authenticated UID mismatch"))
+        }
+        return try {
+            withTimeout(rtdbTimeoutMillis) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    firebaseDatabase
+                        .getReference(NODE_NOTIFICATION_READS)
+                        .child(cleanUid)
+                        .child(cleanOrderId)
+                        .child(cleanEventId)
+                        .setValue(true)
+                        .addOnSuccessListener { if (cont.isActive) cont.resume(Unit) }
+                        .addOnFailureListener { exc ->
+                            if (cont.isActive) cont.resumeWithException(exc)
+                        }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun markAllNotificationsRead(
+        uid: String,
+        keys: List<NotificationReadKey>,
+    ): Result<Unit> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isEmpty() || keys.isEmpty()) return Result.success(Unit)
+        val activeUid = currentAuthUidProvider()?.trim()
+        if (activeUid.isNullOrEmpty() || activeUid != cleanUid) {
+            return Result.failure(SecurityException("Authenticated UID mismatch"))
+        }
+        val updates = LinkedHashMap<String, Any>(keys.size)
+        for (key in keys) {
+            val oid = key.orderId.trim()
+            val eid = key.eventId.trim()
+            if (oid.isNotEmpty() && eid.isNotEmpty()) {
+                updates["$oid/$eid"] = true
+            }
+        }
+        if (updates.isEmpty()) return Result.success(Unit)
+        return try {
+            withTimeout(rtdbTimeoutMillis) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    firebaseDatabase
+                        .getReference(NODE_NOTIFICATION_READS)
+                        .child(cleanUid)
+                        .updateChildren(updates)
+                        .addOnSuccessListener { if (cont.isActive) cont.resume(Unit) }
+                        .addOnFailureListener { exc ->
+                            if (cont.isActive) cont.resumeWithException(exc)
+                        }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun readSnapshotOnce(ref: DatabaseReference): DataSnapshot =
+        withTimeout(rtdbTimeoutMillis) {
+            suspendCancellableCoroutine { cont ->
+                val listener =
+                    object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            if (cont.isActive) cont.resume(snapshot)
+                        }
+
+                        override fun onCancelled(error: DatabaseError) {
+                            if (cont.isActive) {
+                                cont.resumeWithException(OrderRtdbErrorException(error))
+                            }
+                        }
+                    }
+                cont.invokeOnCancellation { ref.removeEventListener(listener) }
+                ref.addListenerForSingleValueEvent(listener)
+            }
+        }
+
+    private fun parseOrderListSnapshot(snapshot: DataSnapshot, expectedUid: String?): List<Order> {
+        if (!snapshot.exists()) return emptyList()
+        val orders = ArrayList<Order>()
+        for (child in snapshot.children) {
+            val key = child.key?.trim().orEmpty()
+            if (key.isEmpty()) continue
+            val parsed =
+                OrderSnapshotMapper.parseOrderSnapshot(expectedOrderId = key, snapshot = child)
+            if (parsed == null) {
+                LOGGER.log(Level.WARNING, "Skipping invalid order schema at /$NODE_ORDERS/$key")
+                continue
+            }
+            if (expectedUid != null && parsed.userId != expectedUid) continue
+            orders.add(parsed)
+        }
+        return orders.sortedWith(compareByDescending<Order> { it.createdAt }.thenBy { it.orderId })
+    }
+
     private class OrderRtdbErrorException(val error: DatabaseError) :
         Exception(error.message, error.toException())
 
     companion object {
         const val NODE_ORDERS: String = "Orders"
         const val NODE_ORDER_CANCELLATIONS: String = "OrderCancellations"
+        const val NODE_NOTIFICATION_READS: String = "NotificationReads"
         const val DEFAULT_RTDB_TIMEOUT_MILLIS: Long = 10_000L
         private val LOGGER: Logger =
             Logger.getLogger(FirebaseOrderRepositoryImpl::class.java.simpleName)
