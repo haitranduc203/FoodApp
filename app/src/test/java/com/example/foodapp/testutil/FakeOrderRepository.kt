@@ -2,6 +2,7 @@ package com.example.foodapp.testutil
 
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.DataStreamState
+import com.example.foodapp.domain.model.NotificationReadKey
 import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderCreateTransactionResult
 import com.example.foodapp.domain.model.OrderErrorCode
@@ -9,6 +10,9 @@ import com.example.foodapp.domain.model.OrderItem
 import com.example.foodapp.domain.model.OrderRules
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderStatusEvent
+import com.example.foodapp.domain.model.OrderTransitionRequest
+import com.example.foodapp.domain.model.OrderTransitionResult
+import com.example.foodapp.domain.model.OrderTransitionRules
 import com.example.foodapp.domain.model.PaymentStatus
 import com.example.foodapp.domain.model.PendingCheckout
 import com.example.foodapp.domain.model.PendingCheckoutFinalizeResult
@@ -37,8 +41,12 @@ class FakeOrderRepository(
     private val snapshotHistoryByOrderId = LinkedHashMap<String, MutableList<PendingCheckout>>()
     private val pendingSnapshotFlow = MutableStateFlow<Map<String, PendingCheckout>>(emptyMap())
     private val serverOrders = ConcurrentHashMap<String, Order>()
+    private val serverOrdersFlow = MutableStateFlow<Map<String, Order>>(emptyMap())
+    private val notificationReadsByUid =
+        ConcurrentHashMap<String, MutableStateFlow<Set<NotificationReadKey>>>()
     private val orderStreams =
         ConcurrentHashMap<String, MutableStateFlow<DataStreamState<Order?>>>()
+    var customTransitionHandler: (suspend (OrderTransitionRequest) -> OrderTransitionResult)? = null
 
     val submitCallCount = AtomicInteger(0)
     val verifyCallCount = AtomicInteger(0)
@@ -290,6 +298,7 @@ class FakeOrderRepository(
         }
         val created = createOrderFromPending(pendingCheckout)
         serverOrders[created.orderId] = created
+        serverOrdersFlow.value = serverOrders.toMap()
         publishOrderStream(created.orderId, DataStreamState.Success(created))
         return OrderCreateTransactionResult.Created(created)
     }
@@ -384,8 +393,123 @@ class FakeOrderRepository(
             MutableStateFlow(DataStreamState.Success(serverOrders[orderId]))
         }
 
+    override fun observeCustomerOrders(uid: String): Flow<DataStreamState<List<Order>>> =
+        serverOrdersFlow.map { map ->
+            DataStreamState.Success(
+                map.values
+                    .filter { it.userId == uid }
+                    .sortedWith(compareByDescending<Order> { it.createdAt }.thenBy { it.orderId })
+            )
+        }
+
+    override fun observeAllOrders(): Flow<DataStreamState<List<Order>>> =
+        serverOrdersFlow.map { map ->
+            DataStreamState.Success(
+                map.values.sortedWith(
+                    compareByDescending<Order> { it.createdAt }.thenBy { it.orderId }
+                )
+            )
+        }
+
+    override suspend fun transitionOrderStatus(
+        request: OrderTransitionRequest
+    ): OrderTransitionResult {
+        customTransitionHandler?.let {
+            return it(request)
+        }
+        if (!isServerOnline) return OrderTransitionResult.Offline
+        val eventId =
+            OrderTransitionRules.eventIdForTargetStatus(request.targetStatus)
+                ?: return OrderTransitionResult.InvalidTransition("Unsupported target status")
+        return mutex.withLock {
+            val existing =
+                serverOrders[request.orderId]
+                    ?: return@withLock OrderTransitionResult.Conflict(
+                        currentOrder = null,
+                        detail = "Order not found",
+                    )
+            if (request.actorRole == UserRole.CUSTOMER && existing.userId != request.actorUid) {
+                return@withLock OrderTransitionResult.Unauthorized
+            }
+            if (
+                existing.status != request.expectedFromStatus ||
+                    !OrderTransitionRules.isValidTransition(
+                        existing.status,
+                        request.targetStatus,
+                        request.actorRole,
+                    ) ||
+                    existing.statusHistory.any { it.eventId == eventId }
+            ) {
+                return@withLock OrderTransitionResult.Conflict(
+                    currentOrder = existing,
+                    detail = "Order already in status ${existing.status}",
+                )
+            }
+            val now = clockMillis()
+            val newEvent =
+                OrderStatusEvent(
+                    eventId = eventId,
+                    status = request.targetStatus,
+                    timestamp = now,
+                    actorUid = request.actorUid,
+                    actorRole = request.actorRole,
+                    reason = OrderTransitionRules.normalizeReason(request.reason),
+                )
+            val updated =
+                existing.copy(
+                    status = request.targetStatus,
+                    paymentStatus =
+                        if (request.targetStatus == OrderStatus.COMPLETED) {
+                            PaymentStatus.PAID
+                        } else {
+                            existing.paymentStatus
+                        },
+                    paidAt =
+                        if (request.targetStatus == OrderStatus.COMPLETED) now else existing.paidAt,
+                    completedAt =
+                        if (request.targetStatus == OrderStatus.COMPLETED) {
+                            now
+                        } else {
+                            existing.completedAt
+                        },
+                    statusHistory = existing.statusHistory + newEvent,
+                )
+            serverOrders[updated.orderId] = updated
+            serverOrdersFlow.value = serverOrders.toMap()
+            publishOrderStream(updated.orderId, DataStreamState.Success(updated))
+            OrderTransitionResult.Success(updated)
+        }
+    }
+
+    override fun observeNotificationReads(
+        uid: String
+    ): Flow<DataStreamState<Set<NotificationReadKey>>> =
+        notificationReadsByUid
+            .computeIfAbsent(uid) { MutableStateFlow(emptySet()) }
+            .map { DataStreamState.Success(it) }
+
+    override suspend fun markNotificationRead(
+        uid: String,
+        orderId: String,
+        eventId: String,
+    ): Result<Unit> {
+        val flow = notificationReadsByUid.computeIfAbsent(uid) { MutableStateFlow(emptySet()) }
+        flow.value = flow.value + NotificationReadKey(orderId, eventId)
+        return Result.success(Unit)
+    }
+
+    override suspend fun markAllNotificationsRead(
+        uid: String,
+        keys: List<NotificationReadKey>,
+    ): Result<Unit> {
+        val flow = notificationReadsByUid.computeIfAbsent(uid) { MutableStateFlow(emptySet()) }
+        flow.value = flow.value + keys
+        return Result.success(Unit)
+    }
+
     fun seedServerOrder(order: Order) {
         serverOrders[order.orderId] = order
+        serverOrdersFlow.value = serverOrders.toMap()
         publishOrderStream(order.orderId, DataStreamState.Success(order))
     }
 
