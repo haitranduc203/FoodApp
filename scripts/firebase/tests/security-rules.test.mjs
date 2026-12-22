@@ -1107,6 +1107,7 @@ test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads
   const orderIdA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const orderIdMissing = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const now = 1797210000000;
+  const svTs = { ".sv": "timestamp" };
 
   const makeValidOrder = (orderId, userId) => ({
     orderId,
@@ -1118,7 +1119,7 @@ test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads
     shippingFee: 0,
     totalAmount: 178000,
     note: "Giao giờ trưa",
-    createdAt: now,
+    createdAt: svTs,
     deliveryAddress: {
       addressId: "addr_1",
       recipientName: "Nguyễn Văn A",
@@ -1141,7 +1142,7 @@ test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads
       evt_created: {
         eventId: "evt_created",
         status: "PENDING",
-        timestamp: now,
+        timestamp: svTs,
         actorUid: userId,
         actorRole: "CUSTOMER",
         reason: "",
@@ -1469,7 +1470,8 @@ test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads
   cancelRemoveItemPut.statusHistory.evt_cancelled = {
     eventId: "evt_cancelled",
     status: "CANCELLED",
-    timestamp: now + 20,
+    fromStatus: "PENDING",
+    timestamp: svTs,
     actorUid: "customer_orders_a",
     actorRole: "CUSTOMER",
     reason: "Hủy xóa món",
@@ -1604,7 +1606,8 @@ test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads
           "statusHistory/evt_confirmed": {
             eventId: "evt_confirmed",
             status: "CONFIRMED",
-            timestamp: now + 30,
+            fromStatus: "PENDING",
+            timestamp: svTs,
             actorUid: "admin_orders_1",
             actorRole: "ADMIN",
             reason: "",
@@ -1623,7 +1626,8 @@ test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads
           "statusHistory/evt_preparing": {
             eventId: "evt_preparing",
             status: "PREPARING",
-            timestamp: now + 40,
+            fromStatus: "CONFIRMED",
+            timestamp: svTs,
             actorUid: "admin_orders_1",
             actorRole: "ADMIN",
             reason: "",
@@ -1642,7 +1646,8 @@ test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads
           "statusHistory/evt_delivering": {
             eventId: "evt_delivering",
             status: "DELIVERING",
-            timestamp: now + 50,
+            fromStatus: "PREPARING",
+            timestamp: svTs,
             actorUid: "admin_orders_1",
             actorRole: "ADMIN",
             reason: "",
@@ -1659,12 +1664,13 @@ test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads
         body: {
           status: "COMPLETED",
           paymentStatus: "PAID",
-          paidAt: now + 60,
-          completedAt: now + 60,
+          paidAt: svTs,
+          completedAt: svTs,
           "statusHistory/evt_completed": {
             eventId: "evt_completed",
             status: "COMPLETED",
-            timestamp: now + 60,
+            fromStatus: "DELIVERING",
+            timestamp: svTs,
             actorUid: "admin_orders_1",
             actorRole: "ADMIN",
             reason: "",
@@ -1825,5 +1831,766 @@ test("TASK-6 (TC21, TC22, TC23): Orders Security Rules enforce owner/admin reads
   // Cleanup test nodes via admin bypass
   await adminRequest(RULES_TEST_NAMESPACE, "/Orders", "DELETE");
   await adminRequest(RULES_TEST_NAMESPACE, "/OrderCancellations", "DELETE");
-  await adminRequest(RULES_TEST_NAMESPACE, "/OrderCancellations", "DELETE");
+});
+
+test("TASK-7: Orders runTransaction full-node transitions, anti-tamper items/history, and NotificationReads isolation", async () => {
+  await ensureEmulatorAvailable();
+  await importSeedToEmulator({
+    emulatorUrl: TEST_EMULATOR_URL,
+    namespace: RULES_TEST_NAMESPACE,
+  });
+
+  const req = async (subPath, method = "GET", opts = {}) => {
+    const query = [`ns=${encodeURIComponent(RULES_TEST_NAMESPACE)}`];
+    if (opts.token) query.push(`auth=${encodeURIComponent(opts.token)}`);
+    if (opts.extraQuery) query.push(opts.extraQuery);
+    const res = await fetch(
+      `${TEST_EMULATOR_URL}${subPath}.json?${query.join("&")}`,
+      {
+        method,
+        headers:
+          opts.body !== undefined
+            ? { "Content-Type": "application/json" }
+            : undefined,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      },
+    );
+    const text = await res.text();
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+    return { status: res.status, data };
+  };
+
+  await adminRequest(RULES_TEST_NAMESPACE, "/Orders", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/NotificationReads", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/Roles/admin_t7", "PUT", "ADMIN");
+  await adminRequest(
+    RULES_TEST_NAMESPACE,
+    "/Roles/cust_t7_a",
+    "PUT",
+    "CUSTOMER",
+  );
+  await adminRequest(
+    RULES_TEST_NAMESPACE,
+    "/Roles/cust_t7_b",
+    "PUT",
+    "CUSTOMER",
+  );
+
+  const adminJwt = makeEmulatorJwt("admin_t7");
+  const custAJwt = makeEmulatorJwt("cust_t7_a");
+  const custBJwt = makeEmulatorJwt("cust_t7_b");
+  const now = 1797900000000;
+
+  const makeOrder = (id, uid) => ({
+    orderId: id,
+    userId: uid,
+    paymentMethod: "COD",
+    paymentStatus: "UNPAID",
+    status: "PENDING",
+    subtotal: 178000,
+    shippingFee: 0,
+    totalAmount: 178000,
+    note: "Giao giờ trưa",
+    createdAt: now,
+    deliveryAddress: {
+      addressId: "addr_1",
+      recipientName: "Nguyễn Văn A",
+      phone: "0901234567",
+      addressLine: "125 NTMK, Q1",
+      note: "Gọi trước",
+    },
+    items: {
+      item_0: {
+        foodId: "food_001",
+        foodName: "Pizza Margherita",
+        imagePath: "file:///android_asset/food/margherita.jpg",
+        unitPriceVnd: 89000,
+        quantity: 1,
+        note: "",
+        lineTotalVnd: 89000,
+      },
+      item_1: {
+        foodId: "food_002",
+        foodName: "Pizza Pepperoni",
+        imagePath: "file:///android_asset/food/pepperoni.jpg",
+        unitPriceVnd: 89000,
+        quantity: 1,
+        note: "Ít cay",
+        lineTotalVnd: 89000,
+      },
+    },
+    statusHistory: {
+      evt_created: {
+        eventId: "evt_created",
+        status: "PENDING",
+        timestamp: { ".sv": "timestamp" },
+        actorUid: uid,
+        actorRole: "CUSTOMER",
+        reason: "",
+      },
+    },
+  });
+
+  const svTs = { ".sv": "timestamp" };
+  const makeOrderWithSv = (orderId, uid, itemCount = 2) => {
+    const base = makeOrder(orderId, uid);
+    base.createdAt = svTs;
+    const items = {};
+    for (let i = 0; i < itemCount; i++) {
+      items[`item_${i}`] = {
+        foodId: i % 2 === 0 ? "food_001" : "food_002",
+        foodName: i % 2 === 0 ? "Pizza Margherita" : "Pizza Pepperoni",
+        imagePath: "file:///android_asset/food/margherita.jpg",
+        unitPriceVnd: 89000,
+        quantity: 1,
+        note: `Ghi chú dòng ${i}`,
+        lineTotalVnd: 89000,
+      };
+    }
+    base.items = items;
+    base.subtotal = itemCount * 89000;
+    base.totalAmount = base.subtotal;
+    return base;
+  };
+
+  const orderHappy = "aaaaaaaa-1111-4111-8111-111111111111";
+  const orderCancel = "bbbbbbbb-2222-4222-8222-222222222222";
+  const orderReject = "cccccccc-3333-4333-8333-333333333333";
+  const orderFail = "dddddddd-4444-4444-8444-444444444444";
+
+  // P2-01: Creating an order with forged non-server createdAt MUST be rejected (401)
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PUT", {
+        token: custAJwt,
+        body: { ...makeOrderWithSv(orderHappy, "cust_t7_a"), createdAt: 1 },
+      })
+    ).status,
+    401,
+  );
+
+  for (const id of [orderHappy, orderCancel, orderReject, orderFail]) {
+    assert.equal(
+      (
+        await req(`/Orders/${id}`, "PUT", {
+          token: custAJwt,
+          body: makeOrderWithSv(id, "cust_t7_a"),
+        })
+      ).status,
+      200,
+    );
+  }
+
+  // 1. Full-node PUT on existing order is ALWAYS rejected (401) so items/totals/history are strictly immutable
+  const fullPutAttempt = {
+    ...makeOrderWithSv(orderHappy, "cust_t7_a"),
+    status: "CONFIRMED",
+    statusHistory: {
+      ...makeOrderWithSv(orderHappy, "cust_t7_a").statusHistory,
+      evt_confirmed: {
+        eventId: "evt_confirmed",
+        status: "CONFIRMED",
+        timestamp: svTs,
+        actorUid: "admin_t7",
+        actorRole: "ADMIN",
+        reason: "",
+      },
+    },
+  };
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PUT", {
+        token: adminJwt,
+        body: fullPutAttempt,
+      })
+    ).status,
+    401,
+  );
+
+  // Valid atomic multi-path PATCH PENDING -> CONFIRMED succeeds (200)
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "CONFIRMED",
+          "statusHistory/evt_confirmed": {
+            eventId: "evt_confirmed",
+            status: "CONFIRMED",
+            fromStatus: "PENDING",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+
+  // TC12: Customer cancelling after CONFIRMED MUST be rejected (401)
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: custAJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled": {
+            eventId: "evt_cancelled",
+            status: "CANCELLED",
+            fromStatus: "CONFIRMED",
+            timestamp: svTs,
+            actorUid: "cust_t7_a",
+            actorRole: "CUSTOMER",
+            reason: "Muộn rồi",
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+
+  // P2-01: Forged event timestamp (timestamp: 1) MUST be rejected (401)
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "PREPARING",
+          "statusHistory/evt_preparing": {
+            eventId: "evt_preparing",
+            status: "PREPARING",
+            fromStatus: "CONFIRMED",
+            timestamp: 1,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+
+  // CONFIRMED -> PREPARING
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "PREPARING",
+          "statusHistory/evt_preparing": {
+            eventId: "evt_preparing",
+            status: "PREPARING",
+            fromStatus: "CONFIRMED",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+
+  // Task 7.2 P2-01: Stale Admin CANCELLED carrying fromStatus="CONFIRMED" after server moved to
+  // PREPARING (or omitting fromStatus) MUST be rejected atomically with 401!
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled": {
+            eventId: "evt_cancelled",
+            status: "CANCELLED",
+            fromStatus: "CONFIRMED",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "Hủy từ trạng thái cũ",
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled": {
+            eventId: "evt_cancelled",
+            status: "CANCELLED",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "Thiếu fromStatus",
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+
+  // PREPARING -> DELIVERING
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "DELIVERING",
+          "statusHistory/evt_delivering": {
+            eventId: "evt_delivering",
+            status: "DELIVERING",
+            fromStatus: "PREPARING",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+
+  // P2-01: COMPLETED with forged paidAt/completedAt (1, 2) or without PAID MUST be rejected (401)
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "COMPLETED",
+          paymentStatus: "PAID",
+          paidAt: 1,
+          completedAt: 2,
+          "statusHistory/evt_completed": {
+            eventId: "evt_completed",
+            status: "COMPLETED",
+            fromStatus: "DELIVERING",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "COMPLETED",
+          "statusHistory/evt_completed": {
+            eventId: "evt_completed",
+            status: "COMPLETED",
+            fromStatus: "DELIVERING",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+
+  // Valid COMPLETED + PAID + ServerValue.TIMESTAMP succeeds with paidAt === completedAt === evt_completed.timestamp
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "COMPLETED",
+          paymentStatus: "PAID",
+          paidAt: svTs,
+          completedAt: svTs,
+          "statusHistory/evt_completed": {
+            eventId: "evt_completed",
+            status: "COMPLETED",
+            fromStatus: "DELIVERING",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+  const happyAfter = await req(`/Orders/${orderHappy}`, "GET", {
+    token: adminJwt,
+  });
+  assert.equal(happyAfter.data.paidAt, happyAfter.data.completedAt);
+  assert.equal(
+    happyAfter.data.paidAt,
+    happyAfter.data.statusHistory.evt_completed.timestamp,
+  );
+  assert.ok(happyAfter.data.paidAt >= happyAfter.data.createdAt);
+
+  // Terminal state COMPLETED is permanently locked
+  assert.equal(
+    (await req(`/Orders/${orderHappy}`, "DELETE", { token: adminJwt })).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderHappy}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled": {
+            eventId: "evt_cancelled",
+            status: "CANCELLED",
+            fromStatus: "COMPLETED",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "Không thể hủy",
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+
+  // 2. P3-01 (Task 7.1 + 7.2): Blank/ASCII/Unicode whitespace/overlong reasons MUST be rejected (401)
+  for (const badReason of [
+    "",
+    "   ",
+    "\t\n  \r",
+    "\u00a0",
+    "\u3000",
+    "\u00a0\u3000 \t\r\n",
+    "a".repeat(301),
+  ]) {
+    assert.equal(
+      (
+        await req(`/Orders/${orderCancel}`, "PATCH", {
+          token: custAJwt,
+          body: {
+            status: "CANCELLED",
+            "statusHistory/evt_cancelled": {
+              eventId: "evt_cancelled",
+              status: "CANCELLED",
+              fromStatus: "PENDING",
+              timestamp: svTs,
+              actorUid: "cust_t7_a",
+              actorRole: "CUSTOMER",
+              reason: badReason,
+            },
+          },
+        })
+      ).status,
+      401,
+    );
+  }
+
+  // Other customer B cannot cancel A's order; A cancelling with valid Vietnamese reason succeeds
+  assert.equal(
+    (
+      await req(`/Orders/${orderCancel}`, "PATCH", {
+        token: custBJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled": {
+            eventId: "evt_cancelled",
+            status: "CANCELLED",
+            fromStatus: "PENDING",
+            timestamp: svTs,
+            actorUid: "cust_t7_b",
+            actorRole: "CUSTOMER",
+            reason: "Đặt nhầm món",
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderCancel}`, "PATCH", {
+        token: custAJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled": {
+            eventId: "evt_cancelled",
+            status: "CANCELLED",
+            fromStatus: "PENDING",
+            timestamp: svTs,
+            actorUid: "cust_t7_a",
+            actorRole: "CUSTOMER",
+            reason: "Đặt nhầm món\nMuốn đổi địa chỉ",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+
+  // 3. Admin REJECTED & DELIVERY_FAILED reject ASCII & Unicode whitespace reasons and accept valid Vietnamese reasons
+  for (const badReject of ["   \t\n ", "\u00a0", "\u3000"]) {
+    assert.equal(
+      (
+        await req(`/Orders/${orderReject}`, "PATCH", {
+          token: adminJwt,
+          body: {
+            status: "REJECTED",
+            "statusHistory/evt_rejected": {
+              eventId: "evt_rejected",
+              status: "REJECTED",
+              fromStatus: "PENDING",
+              timestamp: svTs,
+              actorUid: "admin_t7",
+              actorRole: "ADMIN",
+              reason: badReject,
+            },
+          },
+        })
+      ).status,
+      401,
+    );
+  }
+  assert.equal(
+    (
+      await req(`/Orders/${orderReject}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "REJECTED",
+          "statusHistory/evt_rejected": {
+            eventId: "evt_rejected",
+            status: "REJECTED",
+            fromStatus: "PENDING",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "Quán quá tải",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+
+  // 3b. P1-01: 19, 20, and 21-line orders — items are 100% immutable for both Customer & Admin
+  for (const [idx, count] of [19, 20, 21].entries()) {
+    const longId = `eeeeeeee-000${idx}-4000-8000-0000000000${count}`;
+    assert.equal(
+      (
+        await req(`/Orders/${longId}`, "PUT", {
+          token: custAJwt,
+          body: makeOrderWithSv(longId, "cust_t7_a", count),
+        })
+      ).status,
+      200,
+    );
+    const lastKey = `item_${count - 1}`;
+    assert.equal(
+      (
+        await req(`/Orders/${longId}`, "PATCH", {
+          token: custAJwt,
+          body: {
+            status: "CANCELLED",
+            [`items/${lastKey}`]: null,
+            "statusHistory/evt_cancelled": {
+              eventId: "evt_cancelled",
+              status: "CANCELLED",
+              fromStatus: "PENDING",
+              timestamp: svTs,
+              actorUid: "cust_t7_a",
+              actorRole: "CUSTOMER",
+              reason: "Thử xóa dòng cuối",
+            },
+          },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req(`/Orders/${longId}/items/${lastKey}`, "DELETE", {
+          token: adminJwt,
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req(`/Orders/${longId}`, "PATCH", {
+          token: adminJwt,
+          body: {
+            status: "CONFIRMED",
+            [`items/item_${count}`]: makeOrderWithSv(longId, "cust_t7_a", 1)
+              .items.item_0,
+            "statusHistory/evt_confirmed": {
+              eventId: "evt_confirmed",
+              status: "CONFIRMED",
+              fromStatus: "PENDING",
+              timestamp: svTs,
+              actorUid: "admin_t7",
+              actorRole: "ADMIN",
+              reason: "",
+            },
+          },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req(`/Orders/${longId}`, "PATCH", {
+          token: custAJwt,
+          body: {
+            status: "CANCELLED",
+            "statusHistory/evt_cancelled": {
+              eventId: "evt_cancelled",
+              status: "CANCELLED",
+              fromStatus: "PENDING",
+              timestamp: svTs,
+              actorUid: "cust_t7_a",
+              actorRole: "CUSTOMER",
+              reason: "Hủy đơn hợp lệ",
+            },
+          },
+        })
+      ).status,
+      200,
+    );
+    const afterLong = await req(`/Orders/${longId}`, "GET", {
+      token: custAJwt,
+    });
+    assert.equal(Object.keys(afterLong.data.items).length, count);
+    assert.equal(afterLong.data.totalAmount, count * 89000);
+  }
+
+  // 3c. TC11: 10x concurrent race between Customer CANCELLED and Admin CONFIRMED -> exactly 1 wins
+  for (let r = 0; r < 10; r++) {
+    const raceId = `ffffffff-000${r}-4000-8000-00000000000${r}`;
+    assert.equal(
+      (
+        await req(`/Orders/${raceId}`, "PUT", {
+          token: custAJwt,
+          body: makeOrderWithSv(raceId, "cust_t7_a", 1),
+        })
+      ).status,
+      200,
+    );
+    const [adminRes, custRes] = await Promise.all([
+      req(`/Orders/${raceId}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "CONFIRMED",
+          "statusHistory/evt_confirmed": {
+            eventId: "evt_confirmed",
+            status: "CONFIRMED",
+            fromStatus: "PENDING",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "",
+          },
+        },
+      }),
+      req(`/Orders/${raceId}`, "PATCH", {
+        token: custAJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled": {
+            eventId: "evt_cancelled",
+            status: "CANCELLED",
+            fromStatus: "PENDING",
+            timestamp: svTs,
+            actorUid: "cust_t7_a",
+            actorRole: "CUSTOMER",
+            reason: "Đổi ý kịp lúc",
+          },
+        },
+      }),
+    ]);
+    const codes = [adminRes.status, custRes.status].sort((a, b) => a - b);
+    assert.deepEqual(codes, [200, 401]);
+  }
+
+  // 4. NotificationReads/{uid}/{orderId}/{eventId}: strict owner-only read/write, leaf must be boolean true
+  assert.equal(
+    (
+      await req(
+        `/NotificationReads/cust_t7_a/${orderHappy}/evt_confirmed`,
+        "PUT",
+        { token: custAJwt, body: true },
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await req(
+        `/NotificationReads/cust_t7_a/${orderHappy}/evt_confirmed`,
+        "GET",
+        { token: custAJwt },
+      )
+    ).data,
+    true,
+  );
+  assert.equal(
+    (
+      await req(
+        `/NotificationReads/cust_t7_a/${orderHappy}/evt_confirmed`,
+        "PUT",
+        { token: custAJwt, body: "yes" },
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(
+        `/NotificationReads/cust_t7_a/${orderHappy}/evt_confirmed`,
+        "GET",
+        { token: custBJwt },
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(
+        `/NotificationReads/cust_t7_a/${orderHappy}/evt_confirmed`,
+        "PUT",
+        { token: custBJwt, body: true },
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(
+        `/NotificationReads/cust_t7_a/${orderHappy}/evt_confirmed`,
+        "GET",
+      )
+    ).status,
+    401,
+  );
+
+  // Cleanup
+  await adminRequest(RULES_TEST_NAMESPACE, "/Orders", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/NotificationReads", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/Roles/admin_t7", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/Roles/cust_t7_a", "DELETE");
+  await adminRequest(RULES_TEST_NAMESPACE, "/Roles/cust_t7_b", "DELETE");
 });

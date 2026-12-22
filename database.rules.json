@@ -38,13 +38,27 @@
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && auth.uid === $uid",
         ".validate": "newData.hasChildren(['fullName', 'email', 'createdAt']) && newData.child('fullName').isString() && newData.child('fullName').val().length > 0 && newData.child('fullName').val().length <= 100 && newData.child('email').isString() && newData.child('email').val().length > 0 && newData.child('email').val().length <= 254 && (!newData.hasChild('phone') || (newData.child('phone').isString() && newData.child('phone').val().length <= 20)) && newData.child('createdAt').isNumber() && (!data.exists() || newData.child('createdAt').val() === data.child('createdAt').val()) && (!newData.hasChild('updatedAt') || newData.child('updatedAt').isNumber()) && (!newData.hasChild('uid') || (newData.child('uid').isString() && newData.child('uid').val() === $uid))",
-        "uid": { ".validate": true },
-        "fullName": { ".validate": true },
-        "email": { ".validate": true },
-        "phone": { ".validate": true },
-        "createdAt": { ".validate": true },
-        "updatedAt": { ".validate": true },
-        "$other": { ".validate": false }
+        "uid": {
+          ".validate": true
+        },
+        "fullName": {
+          ".validate": true
+        },
+        "email": {
+          ".validate": true
+        },
+        "phone": {
+          ".validate": true
+        },
+        "createdAt": {
+          ".validate": true
+        },
+        "updatedAt": {
+          ".validate": true
+        },
+        "$other": {
+          ".validate": false
+        }
       }
     },
     "Addresses": {
@@ -57,28 +71,54 @@
         },
         "$addressId": {
           ".validate": "$addressId !== 'defaultAddressId' && newData.hasChildren(['id', 'recipientName', 'phone', 'addressLine', 'createdAt']) && newData.child('id').isString() && newData.child('id').val() === $addressId && newData.child('recipientName').isString() && newData.child('recipientName').val().length > 0 && newData.child('recipientName').val().length <= 100 && newData.child('phone').isString() && newData.child('phone').val().length > 0 && newData.child('phone').val().length <= 20 && newData.child('addressLine').isString() && newData.child('addressLine').val().length > 0 && newData.child('addressLine').val().length <= 300 && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 200)) && newData.child('createdAt').isNumber() && (!newData.hasChild('updatedAt') || newData.child('updatedAt').isNumber())",
-          "id": { ".validate": true },
-          "recipientName": { ".validate": true },
-          "phone": { ".validate": true },
-          "addressLine": { ".validate": true },
-          "note": { ".validate": true },
-          "createdAt": { ".validate": true },
-          "updatedAt": { ".validate": true },
-          "$other": { ".validate": false }
+          "id": {
+            ".validate": true
+          },
+          "recipientName": {
+            ".validate": true
+          },
+          "phone": {
+            ".validate": true
+          },
+          "addressLine": {
+            ".validate": true
+          },
+          "note": {
+            ".validate": true
+          },
+          "createdAt": {
+            ".validate": true
+          },
+          "updatedAt": {
+            ".validate": true
+          },
+          "$other": {
+            ".validate": false
+          }
         }
       }
     },
     "Orders": {
-      ".indexOn": ["userId", "status", "createdAt"],
+      ".indexOn": [
+        "userId",
+        "status",
+        "createdAt"
+      ],
       ".read": "auth != null && (root.child('Roles').child(auth.uid).val() === 'ADMIN' || (query.orderByChild === 'userId' && query.equalTo === auth.uid))",
       ".write": false,
       "$orderId": {
         ".read": "auth != null && (root.child('Roles').child(auth.uid).val() === 'ADMIN' || !data.exists() || data.child('userId').val() === auth.uid)",
         ".write": "auth != null && !data.exists() && newData.exists() && newData.child('userId').val() === auth.uid && root.child('Roles').child(auth.uid).val() !== 'ADMIN' && !root.child('OrderCancellations').child(auth.uid).child($orderId).exists() && !newData.parent().parent().child('OrderCancellations').child(auth.uid).child($orderId).exists()",
-        ".validate": "newData.hasChildren(['orderId', 'userId', 'paymentMethod', 'paymentStatus', 'status', 'subtotal', 'shippingFee', 'totalAmount', 'createdAt', 'deliveryAddress', 'items', 'statusHistory']) && newData.child('orderId').isString() && newData.child('orderId').val() === $orderId && $orderId.length === 36 && newData.child('userId').isString() && newData.child('userId').val().length > 0 && newData.child('paymentMethod').val() === 'COD' && newData.child('subtotal').isNumber() && newData.child('subtotal').val() > 0 && newData.child('subtotal').val() % 1 === 0 && newData.child('shippingFee').isNumber() && newData.child('shippingFee').val() >= 0 && newData.child('shippingFee').val() % 1 === 0 && newData.child('totalAmount').isNumber() && newData.child('totalAmount').val() === newData.child('subtotal').val() + newData.child('shippingFee').val() && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 300)) && newData.child('createdAt').isNumber() && newData.child('createdAt').val() > 0 && newData.child('items').hasChild('item_0') && newData.child('statusHistory').hasChild('evt_created') && ((!data.exists() && newData.child('userId').val() === auth.uid && newData.child('status').val() === 'PENDING' && newData.child('paymentStatus').val() === 'UNPAID' && !newData.hasChild('paidAt') && !newData.hasChild('completedAt') && newData.child('subtotal').val() >= newData.child('items').child('item_0').child('lineTotalVnd').val() && ((!newData.child('items').hasChild('item_1') && newData.child('subtotal').val() === newData.child('items').child('item_0').child('lineTotalVnd').val()) || (newData.child('items').hasChild('item_1') && newData.child('subtotal').val() >= newData.child('items').child('item_0').child('lineTotalVnd').val() + newData.child('items').child('item_1').child('lineTotalVnd').val()))) || (data.exists() && newData.child('orderId').val() === data.child('orderId').val() && newData.child('userId').val() === data.child('userId').val() && newData.child('paymentMethod').val() === data.child('paymentMethod').val() && newData.child('subtotal').val() === data.child('subtotal').val() && newData.child('shippingFee').val() === data.child('shippingFee').val() && newData.child('totalAmount').val() === data.child('totalAmount').val() && newData.child('createdAt').val() === data.child('createdAt').val() && ((!data.hasChild('note') && !newData.hasChild('note')) || newData.child('note').val() === data.child('note').val()) && ((newData.child('status').val() === 'COMPLETED' && newData.child('paymentStatus').val() === 'PAID' && newData.child('paidAt').isNumber() && newData.child('completedAt').isNumber() && root.child('Roles').child(auth.uid).val() === 'ADMIN') || (newData.child('status').val() !== 'COMPLETED' && newData.child('paymentStatus').val() === 'UNPAID' && !newData.hasChild('paidAt') && !newData.hasChild('completedAt')))))",
-        "orderId": { ".validate": true },
-        "userId": { ".validate": true },
-        "paymentMethod": { ".validate": true },
+        ".validate": "newData.hasChildren(['orderId', 'userId', 'paymentMethod', 'paymentStatus', 'status', 'subtotal', 'shippingFee', 'totalAmount', 'createdAt', 'deliveryAddress', 'items', 'statusHistory']) && newData.child('orderId').isString() && newData.child('orderId').val() === $orderId && $orderId.length === 36 && newData.child('userId').isString() && newData.child('userId').val().length > 0 && newData.child('paymentMethod').val() === 'COD' && newData.child('subtotal').isNumber() && newData.child('subtotal').val() > 0 && newData.child('subtotal').val() % 1 === 0 && newData.child('shippingFee').isNumber() && newData.child('shippingFee').val() >= 0 && newData.child('shippingFee').val() % 1 === 0 && newData.child('totalAmount').isNumber() && newData.child('totalAmount').val() === newData.child('subtotal').val() + newData.child('shippingFee').val() && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 300)) && newData.child('createdAt').isNumber() && newData.child('createdAt').val() > 0 && newData.child('items').hasChild('item_0') && newData.child('statusHistory').hasChild('evt_created') && ((!data.exists() && newData.child('userId').val() === auth.uid && newData.child('status').val() === 'PENDING' && newData.child('paymentStatus').val() === 'UNPAID' && newData.child('createdAt').val() === now && newData.child('statusHistory').child('evt_created').child('timestamp').val() === now && !newData.hasChild('paidAt') && !newData.hasChild('completedAt') && newData.child('subtotal').val() >= newData.child('items').child('item_0').child('lineTotalVnd').val() && ((!newData.child('items').hasChild('item_1') && newData.child('subtotal').val() === newData.child('items').child('item_0').child('lineTotalVnd').val()) || (newData.child('items').hasChild('item_1') && newData.child('subtotal').val() >= newData.child('items').child('item_0').child('lineTotalVnd').val() + newData.child('items').child('item_1').child('lineTotalVnd').val()))) || (data.exists() && newData.child('orderId').val() === data.child('orderId').val() && newData.child('userId').val() === data.child('userId').val() && newData.child('paymentMethod').val() === data.child('paymentMethod').val() && newData.child('subtotal').val() === data.child('subtotal').val() && newData.child('shippingFee').val() === data.child('shippingFee').val() && newData.child('totalAmount').val() === data.child('totalAmount').val() && newData.child('createdAt').val() === data.child('createdAt').val() && ((!data.hasChild('note') && !newData.hasChild('note')) || newData.child('note').val() === data.child('note').val()) && ((newData.child('status').val() === 'COMPLETED' && newData.child('paymentStatus').val() === 'PAID' && newData.child('paidAt').isNumber() && newData.child('completedAt').isNumber() && newData.child('paidAt').val() === now && newData.child('completedAt').val() === now && newData.child('statusHistory').child('evt_completed').child('timestamp').val() === now && root.child('Roles').child(auth.uid).val() === 'ADMIN') || (newData.child('status').val() !== 'COMPLETED' && newData.child('paymentStatus').val() === 'UNPAID' && !newData.hasChild('paidAt') && !newData.hasChild('completedAt')))))",
+        "orderId": {
+          ".validate": true
+        },
+        "userId": {
+          ".validate": true
+        },
+        "paymentMethod": {
+          ".validate": true
+        },
         "paymentStatus": {
           ".write": "auth != null && data.parent().exists() && newData.exists() && root.child('Roles').child(auth.uid).val() === 'ADMIN' && data.parent().child('status').val() === 'DELIVERING' && newData.parent().child('status').val() === 'COMPLETED'",
           ".validate": true
@@ -87,55 +127,113 @@
           ".write": "auth != null && data.exists() && newData.exists() && ((data.parent().child('userId').val() === auth.uid && root.child('Roles').child(auth.uid).val() !== 'ADMIN' && data.val() === 'PENDING' && newData.val() === 'CANCELLED' && !data.parent().child('statusHistory').hasChild('evt_cancelled') && newData.parent().child('statusHistory').hasChild('evt_cancelled')) || (root.child('Roles').child(auth.uid).val() === 'ADMIN' && ((data.val() === 'PENDING' && newData.val() === 'CONFIRMED' && !data.parent().child('statusHistory').hasChild('evt_confirmed') && newData.parent().child('statusHistory').hasChild('evt_confirmed')) || (data.val() === 'PENDING' && newData.val() === 'REJECTED' && !data.parent().child('statusHistory').hasChild('evt_rejected') && newData.parent().child('statusHistory').hasChild('evt_rejected')) || (data.val() === 'CONFIRMED' && newData.val() === 'PREPARING' && !data.parent().child('statusHistory').hasChild('evt_preparing') && newData.parent().child('statusHistory').hasChild('evt_preparing')) || (data.val() === 'CONFIRMED' && newData.val() === 'CANCELLED' && !data.parent().child('statusHistory').hasChild('evt_cancelled') && newData.parent().child('statusHistory').hasChild('evt_cancelled')) || (data.val() === 'PREPARING' && newData.val() === 'DELIVERING' && !data.parent().child('statusHistory').hasChild('evt_delivering') && newData.parent().child('statusHistory').hasChild('evt_delivering')) || (data.val() === 'PREPARING' && newData.val() === 'CANCELLED' && !data.parent().child('statusHistory').hasChild('evt_cancelled') && newData.parent().child('statusHistory').hasChild('evt_cancelled')) || (data.val() === 'DELIVERING' && newData.val() === 'COMPLETED' && !data.parent().child('statusHistory').hasChild('evt_completed') && newData.parent().child('statusHistory').hasChild('evt_completed')) || (data.val() === 'DELIVERING' && newData.val() === 'DELIVERY_FAILED' && !data.parent().child('statusHistory').hasChild('evt_delivery_failed') && newData.parent().child('statusHistory').hasChild('evt_delivery_failed')))))",
           ".validate": true
         },
-        "subtotal": { ".validate": true },
-        "shippingFee": { ".validate": true },
-        "totalAmount": { ".validate": true },
-        "note": { ".validate": true },
-        "createdAt": { ".validate": true },
+        "subtotal": {
+          ".validate": true
+        },
+        "shippingFee": {
+          ".validate": true
+        },
+        "totalAmount": {
+          ".validate": true
+        },
+        "note": {
+          ".validate": true
+        },
+        "createdAt": {
+          ".validate": true
+        },
         "paidAt": {
           ".write": "auth != null && data.parent().exists() && newData.exists() && root.child('Roles').child(auth.uid).val() === 'ADMIN' && data.parent().child('status').val() === 'DELIVERING' && newData.parent().child('status').val() === 'COMPLETED'",
-          ".validate": "newData.isNumber() && newData.val() > 0"
+          ".validate": "newData.isNumber() && newData.val() === now && newData.parent().child('paidAt').val() === newData.parent().child('completedAt').val() && newData.parent().child('statusHistory').child('evt_completed').child('timestamp').val() === now"
         },
         "completedAt": {
           ".write": "auth != null && data.parent().exists() && newData.exists() && root.child('Roles').child(auth.uid).val() === 'ADMIN' && data.parent().child('status').val() === 'DELIVERING' && newData.parent().child('status').val() === 'COMPLETED'",
-          ".validate": "newData.isNumber() && newData.val() > 0"
+          ".validate": "newData.isNumber() && newData.val() === now && newData.parent().child('paidAt').val() === newData.parent().child('completedAt').val() && newData.parent().child('statusHistory').child('evt_completed').child('timestamp').val() === now"
         },
         "deliveryAddress": {
           ".validate": "newData.hasChildren(['recipientName', 'phone', 'addressLine']) && newData.child('recipientName').isString() && newData.child('recipientName').val().length > 0 && newData.child('recipientName').val().length <= 100 && newData.child('phone').isString() && newData.child('phone').val().length > 0 && newData.child('phone').val().length <= 20 && newData.child('addressLine').isString() && newData.child('addressLine').val().length > 0 && newData.child('addressLine').val().length <= 300 && (!newData.hasChild('addressId') || (newData.child('addressId').isString() && newData.child('addressId').val().length <= 100)) && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 200)) && (!data.exists() || (newData.child('recipientName').val() === data.child('recipientName').val() && newData.child('phone').val() === data.child('phone').val() && newData.child('addressLine').val() === data.child('addressLine').val() && ((!data.hasChild('addressId') && !newData.hasChild('addressId')) || newData.child('addressId').val() === data.child('addressId').val()) && ((!data.hasChild('note') && !newData.hasChild('note')) || newData.child('note').val() === data.child('note').val())))",
-          "addressId": { ".validate": true },
-          "recipientName": { ".validate": true },
-          "phone": { ".validate": true },
-          "addressLine": { ".validate": true },
-          "note": { ".validate": true },
-          "$other": { ".validate": false }
+          "addressId": {
+            ".validate": true
+          },
+          "recipientName": {
+            ".validate": true
+          },
+          "phone": {
+            ".validate": true
+          },
+          "addressLine": {
+            ".validate": true
+          },
+          "note": {
+            ".validate": true
+          },
+          "$other": {
+            ".validate": false
+          }
         },
         "items": {
           "$itemKey": {
             ".validate": "newData.hasChildren(['foodId', 'foodName', 'imagePath', 'unitPriceVnd', 'quantity', 'lineTotalVnd']) && newData.child('foodId').isString() && newData.child('foodId').val().length > 0 && newData.child('foodId').val().length <= 100 && newData.child('foodName').isString() && newData.child('foodName').val().length > 0 && newData.child('foodName').val().length <= 200 && newData.child('imagePath').isString() && newData.child('imagePath').val().length <= 500 && newData.child('unitPriceVnd').isNumber() && newData.child('unitPriceVnd').val() > 0 && newData.child('unitPriceVnd').val() % 1 === 0 && newData.child('quantity').isNumber() && newData.child('quantity').val() >= 1 && newData.child('quantity').val() <= 99 && newData.child('quantity').val() % 1 === 0 && newData.child('lineTotalVnd').isNumber() && newData.child('lineTotalVnd').val() === newData.child('unitPriceVnd').val() * newData.child('quantity').val() && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 200)) && (!root.child('Orders').child($orderId).exists() || (data.exists() && newData.child('foodId').val() === data.child('foodId').val() && newData.child('foodName').val() === data.child('foodName').val() && newData.child('imagePath').val() === data.child('imagePath').val() && newData.child('unitPriceVnd').val() === data.child('unitPriceVnd').val() && newData.child('quantity').val() === data.child('quantity').val() && newData.child('lineTotalVnd').val() === data.child('lineTotalVnd').val() && ((!data.hasChild('note') && !newData.hasChild('note')) || newData.child('note').val() === data.child('note').val())))",
-            "foodId": { ".validate": true },
-            "foodName": { ".validate": true },
-            "imagePath": { ".validate": true },
-            "unitPriceVnd": { ".validate": true },
-            "quantity": { ".validate": true },
-            "note": { ".validate": true },
-            "lineTotalVnd": { ".validate": true },
-            "$other": { ".validate": false }
+            "foodId": {
+              ".validate": true
+            },
+            "foodName": {
+              ".validate": true
+            },
+            "imagePath": {
+              ".validate": true
+            },
+            "unitPriceVnd": {
+              ".validate": true
+            },
+            "quantity": {
+              ".validate": true
+            },
+            "note": {
+              ".validate": true
+            },
+            "lineTotalVnd": {
+              ".validate": true
+            },
+            "$other": {
+              ".validate": false
+            }
           }
         },
         "statusHistory": {
+          ".validate": "!data.exists() || ((!data.hasChild('evt_created') || newData.hasChild('evt_created')) && (!data.hasChild('evt_confirmed') || newData.hasChild('evt_confirmed')) && (!data.hasChild('evt_rejected') || newData.hasChild('evt_rejected')) && (!data.hasChild('evt_preparing') || newData.hasChild('evt_preparing')) && (!data.hasChild('evt_delivering') || newData.hasChild('evt_delivering')) && (!data.hasChild('evt_completed') || newData.hasChild('evt_completed')) && (!data.hasChild('evt_cancelled') || newData.hasChild('evt_cancelled')) && (!data.hasChild('evt_delivery_failed') || newData.hasChild('evt_delivery_failed')))",
           "$eventId": {
             ".write": "auth != null && data.parent().parent().exists() && !data.exists() && newData.exists() && data.parent().parent().child('status').val() !== newData.parent().parent().child('status').val() && ((data.parent().parent().child('userId').val() === auth.uid && root.child('Roles').child(auth.uid).val() !== 'ADMIN' && data.parent().parent().child('status').val() === 'PENDING' && newData.parent().parent().child('status').val() === 'CANCELLED' && $eventId === 'evt_cancelled') || (root.child('Roles').child(auth.uid).val() === 'ADMIN' && ((newData.parent().parent().child('status').val() === 'CONFIRMED' && $eventId === 'evt_confirmed') || (newData.parent().parent().child('status').val() === 'REJECTED' && $eventId === 'evt_rejected') || (newData.parent().parent().child('status').val() === 'PREPARING' && $eventId === 'evt_preparing') || (newData.parent().parent().child('status').val() === 'DELIVERING' && $eventId === 'evt_delivering') || (newData.parent().parent().child('status').val() === 'COMPLETED' && $eventId === 'evt_completed') || (newData.parent().parent().child('status').val() === 'CANCELLED' && $eventId === 'evt_cancelled') || (newData.parent().parent().child('status').val() === 'DELIVERY_FAILED' && $eventId === 'evt_delivery_failed'))))",
-            ".validate": "newData.hasChildren(['eventId', 'status', 'timestamp', 'actorUid', 'actorRole']) && newData.child('eventId').isString() && newData.child('eventId').val() === $eventId && newData.child('timestamp').isNumber() && newData.child('timestamp').val() > 0 && newData.child('actorUid').isString() && newData.child('actorUid').val().length > 0 && (!newData.hasChild('reason') || (newData.child('reason').isString() && newData.child('reason').val().length <= 300)) && ((!root.child('Orders').child($orderId).exists() && $eventId === 'evt_created' && newData.child('status').val() === 'PENDING' && newData.child('actorUid').val() === auth.uid && newData.child('actorRole').val() === 'CUSTOMER' && (!newData.hasChild('reason') || newData.child('reason').val() === '')) || (data.exists() && newData.child('eventId').val() === data.child('eventId').val() && newData.child('status').val() === data.child('status').val() && newData.child('timestamp').val() === data.child('timestamp').val() && newData.child('actorUid').val() === data.child('actorUid').val() && newData.child('actorRole').val() === data.child('actorRole').val() && ((!data.hasChild('reason') && !newData.hasChild('reason')) || newData.child('reason').val() === data.child('reason').val())) || (root.child('Orders').child($orderId).exists() && !data.exists() && newData.child('status').val() === newData.parent().parent().child('status').val() && newData.child('actorUid').val() === auth.uid && ((root.child('Roles').child(auth.uid).val() === 'ADMIN' && newData.child('actorRole').val() === 'ADMIN') || (root.child('Roles').child(auth.uid).val() !== 'ADMIN' && newData.child('actorRole').val() === 'CUSTOMER')) && ((newData.child('status').val() !== 'CANCELLED' && newData.child('status').val() !== 'REJECTED' && newData.child('status').val() !== 'DELIVERY_FAILED') || (newData.hasChild('reason') && newData.child('reason').val().length > 0))))",
-            "eventId": { ".validate": true },
-            "status": { ".validate": true },
-            "timestamp": { ".validate": true },
-            "actorUid": { ".validate": true },
-            "actorRole": { ".validate": true },
-            "reason": { ".validate": true },
-            "$other": { ".validate": false }
+            ".validate": "newData.hasChildren(['eventId', 'status', 'timestamp', 'actorUid', 'actorRole']) && newData.child('eventId').isString() && newData.child('eventId').val() === $eventId && newData.child('timestamp').isNumber() && newData.child('timestamp').val() > 0 && newData.child('actorUid').isString() && newData.child('actorUid').val().length > 0 && (!newData.hasChild('reason') || (newData.child('reason').isString() && newData.child('reason').val().length <= 300)) && ((!root.child('Orders').child($orderId).exists() && $eventId === 'evt_created' && newData.child('status').val() === 'PENDING' && !newData.hasChild('fromStatus') && newData.child('timestamp').val() === now && newData.child('actorUid').val() === auth.uid && newData.child('actorRole').val() === 'CUSTOMER' && (!newData.hasChild('reason') || newData.child('reason').val() === '')) || (data.exists() && newData.child('eventId').val() === data.child('eventId').val() && newData.child('status').val() === data.child('status').val() && ((!data.hasChild('fromStatus') && !newData.hasChild('fromStatus')) || newData.child('fromStatus').val() === data.child('fromStatus').val()) && newData.child('timestamp').val() === data.child('timestamp').val() && newData.child('actorUid').val() === data.child('actorUid').val() && newData.child('actorRole').val() === data.child('actorRole').val() && ((!data.hasChild('reason') && !newData.hasChild('reason')) || newData.child('reason').val() === data.child('reason').val())) || (root.child('Orders').child($orderId).exists() && !data.exists() && newData.hasChild('fromStatus') && newData.child('fromStatus').isString() && newData.child('fromStatus').val() === data.parent().parent().child('status').val() && newData.child('timestamp').val() === now && newData.child('timestamp').val() >= newData.parent().parent().child('createdAt').val() && newData.child('status').val() === newData.parent().parent().child('status').val() && ((newData.child('status').val() === 'CONFIRMED' && $eventId === 'evt_confirmed') || (newData.child('status').val() === 'REJECTED' && $eventId === 'evt_rejected') || (newData.child('status').val() === 'PREPARING' && $eventId === 'evt_preparing') || (newData.child('status').val() === 'DELIVERING' && $eventId === 'evt_delivering') || (newData.child('status').val() === 'COMPLETED' && $eventId === 'evt_completed') || (newData.child('status').val() === 'CANCELLED' && $eventId === 'evt_cancelled') || (newData.child('status').val() === 'DELIVERY_FAILED' && $eventId === 'evt_delivery_failed')) && newData.child('actorUid').val() === auth.uid && ((root.child('Roles').child(auth.uid).val() === 'ADMIN' && newData.child('actorRole').val() === 'ADMIN') || (root.child('Roles').child(auth.uid).val() !== 'ADMIN' && newData.child('actorRole').val() === 'CUSTOMER')) && ((newData.child('status').val() !== 'CANCELLED' && newData.child('status').val() !== 'REJECTED' && newData.child('status').val() !== 'DELIVERY_FAILED') || (newData.hasChild('reason') && newData.child('reason').isString() && newData.child('reason').val().length <= 300 && newData.child('reason').val().replace(' ', '').replace('\\t', '').replace('\\n', '').replace('\\r', '').replace('\\f', '').replace('\u000b', '').replace('\u00a0', '').replace('\u1680', '').replace('\u2000', '').replace('\u2001', '').replace('\u2002', '').replace('\u2003', '').replace('\u2004', '').replace('\u2005', '').replace('\u2006', '').replace('\u2007', '').replace('\u2008', '').replace('\u2009', '').replace('\u200a', '').replace('\u200b', '').replace('\\u2028', '').replace('\\u2029', '').replace('\u202f', '').replace('\u205f', '').replace('\u3000', '').replace('\ufeff', '').length > 0))))",
+            "eventId": {
+              ".validate": true
+            },
+            "status": {
+              ".validate": true
+            },
+            "fromStatus": {
+              ".validate": true
+            },
+            "timestamp": {
+              ".validate": true
+            },
+            "actorUid": {
+              ".validate": true
+            },
+            "actorRole": {
+              ".validate": true
+            },
+            "reason": {
+              ".validate": true
+            },
+            "$other": {
+              ".validate": false
+            }
           }
         },
-        "$other": { ".validate": false }
+        "$other": {
+          ".validate": false
+        }
       }
     },
     "OrderCancellations": {
@@ -147,10 +245,31 @@
         "$orderId": {
           ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && !root.child('Orders').child($orderId).exists() && !newData.parent().parent().parent().child('Orders').child($orderId).exists() && root.child('Roles').child(auth.uid).val() !== 'ADMIN'",
           ".validate": "newData.hasChildren(['orderId', 'userId', 'cancelledAt']) && newData.child('orderId').isString() && newData.child('orderId').val() === $orderId && $orderId.length === 36 && newData.child('userId').isString() && newData.child('userId').val() === $uid && newData.child('cancelledAt').isNumber() && newData.child('cancelledAt').val() > 0",
-          "orderId": { ".validate": true },
-          "userId": { ".validate": true },
-          "cancelledAt": { ".validate": true },
-          "$other": { ".validate": false }
+          "orderId": {
+            ".validate": true
+          },
+          "userId": {
+            ".validate": true
+          },
+          "cancelledAt": {
+            ".validate": true
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "NotificationReads": {
+      ".read": false,
+      ".write": false,
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "$orderId": {
+          "$eventId": {
+            ".validate": "newData.val() === true"
+          }
         }
       }
     }

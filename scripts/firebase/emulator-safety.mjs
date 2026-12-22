@@ -103,8 +103,13 @@ const SELF_READ_ALLOWED_PATHS = new Set([
   "Users/$uid",
   "Addresses/$uid",
   "OrderCancellations/$uid",
+  "NotificationReads/$uid",
 ]);
-const SELF_WRITE_ALLOWED_PATHS = new Set(["Users/$uid", "Addresses/$uid"]);
+const SELF_WRITE_ALLOWED_PATHS = new Set([
+  "Users/$uid",
+  "Addresses/$uid",
+  "NotificationReads/$uid",
+]);
 
 export class ImportError extends Error {
   constructor(code, message, details = undefined) {
