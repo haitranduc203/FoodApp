@@ -94,12 +94,28 @@ class CheckoutProcessDeathInstrumentedTest {
 
     @Test
     fun setupProcessDeathAfterServerCommit(): Unit = runBlocking {
-        setupProcessDeathScenario(commitServerBeforeKill = true)
+        val isOrchestrated = isOrchestratedMode()
+        val fixture =
+            setupProcessDeathScenario(
+                commitServerBeforeKill = true,
+                persistToHarnessPrefs = isOrchestrated,
+            )
+        if (!isOrchestrated) {
+            cleanupFixture(fixture)
+        }
     }
 
     @Test
     fun setupProcessDeathBeforeServerCommit(): Unit = runBlocking {
-        setupProcessDeathScenario(commitServerBeforeKill = false)
+        val isOrchestrated = isOrchestratedMode()
+        val fixture =
+            setupProcessDeathScenario(
+                commitServerBeforeKill = false,
+                persistToHarnessPrefs = isOrchestrated,
+            )
+        if (!isOrchestrated) {
+            cleanupFixture(fixture)
+        }
     }
 
     @Test
@@ -107,22 +123,63 @@ class CheckoutProcessDeathInstrumentedTest {
         val args = InstrumentationRegistry.getArguments()
         val requireNewPid =
             args.getString("task6_require_new_pid")?.equals("true", ignoreCase = true) == true
-        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val pidBefore = prefs.getInt(KEY_PID_BEFORE, -1)
-        val dbName = prefs.getString(KEY_DB_NAME, null)
-        val orderId = prefs.getString(KEY_ORDER_ID, null)
-        val expectedUid = prefs.getString(KEY_UID, null)
+        val expectedRunId = args.getString("task6_run_id")?.trim().orEmpty()
 
-        if (!requireNewPid && (dbName == null || orderId == null || expectedUid == null)) {
-            // Standalone full-suite run without preceding force-stop setup: self-contained pass
-            setupProcessDeathScenario(commitServerBeforeKill = true)
-            verifyRecoveryInternal(requireNewPid = false)
+        if (!requireNewPid) {
+            // Standalone full-suite mode: NEVER read residual SharedPreferences from a previous
+            // run or another test; always execute against a fresh, isolated fixture.
+            val fixture =
+                setupProcessDeathScenario(
+                    commitServerBeforeKill = true,
+                    persistToHarnessPrefs = false,
+                )
+            verifyRecoveryInternal(
+                fixture = fixture,
+                requireNewPid = false,
+                clearHarnessPrefs = false,
+            )
             return@runBlocking
         }
-        verifyRecoveryInternal(requireNewPid = requireNewPid)
+
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val storedRunId = prefs.getString(KEY_RUN_ID, "").orEmpty()
+        if (expectedRunId.isNotEmpty()) {
+            assertEquals("Harness runId mismatch across force-stop", expectedRunId, storedRunId)
+        }
+        val fixture =
+            ProcessDeathFixture(
+                pidBefore = prefs.getInt(KEY_PID_BEFORE, -1),
+                dbName = requireNotNull(prefs.getString(KEY_DB_NAME, null)) { "Missing db_name" },
+                orderId =
+                    requireNotNull(prefs.getString(KEY_ORDER_ID, null)) { "Missing order_id" },
+                expectedUid = requireNotNull(prefs.getString(KEY_UID, null)) { "Missing uid" },
+            )
+        verifyRecoveryInternal(fixture = fixture, requireNewPid = true, clearHarnessPrefs = true)
     }
 
-    private suspend fun setupProcessDeathScenario(commitServerBeforeKill: Boolean) {
+    private fun isOrchestratedMode(): Boolean {
+        val args = InstrumentationRegistry.getArguments()
+        return args.getString("task6_orchestrated")?.equals("true", ignoreCase = true) == true ||
+            !args.getString("task6_run_id").isNullOrBlank() ||
+            args.getString("class")?.contains("setupProcessDeath") == true
+    }
+
+    private fun cleanupFixture(fixture: ProcessDeathFixture) {
+        appContext.deleteDatabase(fixture.dbName)
+        runCatching { rtdbAdminDeleteOrder(fixture.orderId) }
+    }
+
+    private data class ProcessDeathFixture(
+        val pidBefore: Int,
+        val dbName: String,
+        val orderId: String,
+        val expectedUid: String,
+    )
+
+    private suspend fun setupProcessDeathScenario(
+        commitServerBeforeKill: Boolean,
+        persistToHarnessPrefs: Boolean,
+    ): ProcessDeathFixture {
         val ep = debugEntryPoint()
         val firebaseAuth = ep.firebaseAuth()
         val firebaseDb = ep.firebaseDatabase()
@@ -248,43 +305,58 @@ class CheckoutProcessDeathInstrumentedTest {
             cartRepo.addItem(owner, food2, 1, "Thêm sau khi gửi")
 
             val pidBefore = Process.myPid()
-            appContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putInt(KEY_PID_BEFORE, pidBefore)
-                .putString(KEY_DB_NAME, dbName)
-                .putString(KEY_ORDER_ID, orderId)
-                .putString(KEY_UID, uid)
-                .putBoolean(KEY_COMMITTED_BEFORE_KILL, commitServerBeforeKill)
-                .commit()
+            if (persistToHarnessPrefs) {
+                val runId =
+                    InstrumentationRegistry.getArguments().getString("task6_run_id").orEmpty()
+                appContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt(KEY_PID_BEFORE, pidBefore)
+                    .putString(KEY_DB_NAME, dbName)
+                    .putString(KEY_ORDER_ID, orderId)
+                    .putString(KEY_UID, uid)
+                    .putString(KEY_RUN_ID, runId)
+                    .putBoolean(KEY_COMMITTED_BEFORE_KILL, commitServerBeforeKill)
+                    .commit()
+            }
 
             android.util.Log.i(
                 "Task6ProcessDeath",
-                "SETUP_READY pidBefore=$pidBefore orderId=$orderId committedBeforeKill=$commitServerBeforeKill",
+                "SETUP_READY pidBefore=$pidBefore orderId=$orderId committedBeforeKill=$commitServerBeforeKill persisted=$persistToHarnessPrefs",
             )
             menuKeeper.cancel()
             catKeeper.cancel()
             foodKeeper.cancel()
             settingsKeeper.cancel()
             offsetKeeper.cancel()
+            return ProcessDeathFixture(
+                pidBefore = pidBefore,
+                dbName = dbName,
+                orderId = orderId,
+                expectedUid = uid,
+            )
         } finally {
             roomDb.close()
             scope.cancel()
         }
     }
 
-    private suspend fun verifyRecoveryInternal(requireNewPid: Boolean) {
+    private suspend fun verifyRecoveryInternal(
+        fixture: ProcessDeathFixture,
+        requireNewPid: Boolean,
+        clearHarnessPrefs: Boolean,
+    ) {
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val pidBefore = prefs.getInt(KEY_PID_BEFORE, -1)
+        val pidBefore = fixture.pidBefore
         val pidAfter = Process.myPid()
         if (requireNewPid) {
             assertTrue("pidBefore must be recorded", pidBefore > 0)
             assertNotEquals("OS PID must change after force-stop", pidBefore, pidAfter)
         }
 
-        val dbName = requireNotNull(prefs.getString(KEY_DB_NAME, null))
-        val orderId = requireNotNull(prefs.getString(KEY_ORDER_ID, null))
-        val expectedUid = requireNotNull(prefs.getString(KEY_UID, null))
+        val dbName = fixture.dbName
+        val orderId = fixture.orderId
+        val expectedUid = fixture.expectedUid
 
         val ep = debugEntryPoint()
         val firebaseAuth = ep.firebaseAuth()
@@ -317,18 +389,37 @@ class CheckoutProcessDeathInstrumentedTest {
             val foodKeeper = scope.launch { foodRepo.foodsState.collect {} }
             val settingsKeeper = scope.launch { foodRepo.storeSettingsState.collect {} }
             val offsetKeeper = scope.launch { foodRepo.serverTimeOffsetMillis.collect {} }
-            withTimeout(15_000L) {
-                foodRepo.isRtdbConnected.first { it }
-                foodRepo.menuSyncState.first { it is MenuSyncState.Verified }
-                foodRepo.categoriesState.first { it is DataStreamState.Success }
-                foodRepo.foodsState.first { it is DataStreamState.Success }
-                foodRepo.storeSettingsState.first {
-                    it is DataStreamState.Success && it.data != null
+            var waitingStage = "isRtdbConnected"
+            try {
+                withTimeout(15_000L) {
+                    waitingStage = "isRtdbConnected"
+                    foodRepo.isRtdbConnected.first { it }
+                    waitingStage = "menuSyncState"
+                    foodRepo.menuSyncState.first { it is MenuSyncState.Verified }
+                    waitingStage = "categoriesState"
+                    foodRepo.categoriesState.first { it is DataStreamState.Success }
+                    waitingStage = "foodsState"
+                    foodRepo.foodsState.first { it is DataStreamState.Success }
+                    waitingStage = "storeSettingsState"
+                    foodRepo.storeSettingsState.first {
+                        it is DataStreamState.Success && it.data != null
+                    }
+                    waitingStage = "serverTimeOffsetMillis"
+                    foodRepo.serverTimeOffsetMillis.first { it != null }
+                    waitingStage = "sessionState(expectedUid=$expectedUid)"
+                    sessionManager.sessionState.first {
+                        it is UserSessionState.Customer && it.user.uid == expectedUid
+                    }
                 }
-                foodRepo.serverTimeOffsetMillis.first { it != null }
-                sessionManager.sessionState.first {
-                    it is UserSessionState.Customer && it.user.uid == expectedUid
-                }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                throw AssertionError(
+                    "verifyRecoveryInternal timed out at stage=$waitingStage " +
+                        "(connected=${foodRepo.isRtdbConnected.value}, " +
+                        "menu=${foodRepo.menuSyncState.value}, " +
+                        "session=${sessionManager.sessionState.value}, " +
+                        "requireNewPid=$requireNewPid)",
+                    e,
+                )
             }
 
             // Confirm PendingCheckout survived process death in Room SQLite
@@ -389,7 +480,9 @@ class CheckoutProcessDeathInstrumentedTest {
             roomDb.close()
             scope.cancel()
             appContext.deleteDatabase(dbName)
-            prefs.edit().clear().commit()
+            if (clearHarnessPrefs) {
+                prefs.edit().clear().commit()
+            }
             runCatching { rtdbAdminDeleteOrder(orderId) }
         }
     }
@@ -400,6 +493,7 @@ class CheckoutProcessDeathInstrumentedTest {
         private const val KEY_DB_NAME = "db_name"
         private const val KEY_ORDER_ID = "order_id"
         private const val KEY_UID = "uid"
+        private const val KEY_RUN_ID = "run_id"
         private const val KEY_COMMITTED_BEFORE_KILL = "committed_before_kill"
     }
 }
