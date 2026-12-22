@@ -1,6 +1,6 @@
 package com.example.foodapp.feature.order
 
-import androidx.annotation.StringRes
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,18 +23,29 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
@@ -42,20 +53,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.core.ui.components.EmptyStateView
 import com.example.foodapp.core.ui.components.ErrorStateView
+import com.example.foodapp.core.ui.components.FoodAppBanner
 import com.example.foodapp.core.ui.components.FoodAppPrimaryButton
 import com.example.foodapp.core.ui.components.FoodAppScreenHeader
 import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.LoadingStateView
-import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderItem
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderStatusEvent
+import com.example.foodapp.domain.model.OrderTransitionRules
 import com.example.foodapp.domain.model.PaymentStatus
 import com.example.foodapp.domain.model.UserRole
 import java.text.SimpleDateFormat
@@ -70,12 +83,21 @@ fun OrderDetailRoute(
     viewModel: OrderDetailViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     OrderDetailScreen(
         uiState = uiState,
         onBackClick = onBackClick,
         onRetry = viewModel::retry,
         onBackToHome = onBackToHome,
+        onConfirmTransition = viewModel::performTransition,
+        onConfirmTransitionWithContext = viewModel::performTransition,
+        onCallStore = { phone ->
+            if (phone.isNotBlank()) {
+                val dialIntent = Intent(Intent.ACTION_DIAL, "tel:$phone".toUri())
+                runCatching { context.startActivity(dialIntent) }
+            }
+        },
     )
 }
 
@@ -85,6 +107,19 @@ fun OrderDetailScreen(
     onBackClick: () -> Unit,
     onRetry: () -> Unit,
     onBackToHome: () -> Unit,
+    onConfirmTransition: (OrderStatus, String) -> Unit = { _, _ -> },
+    onCallStore: (String) -> Unit = {},
+    onConfirmTransitionWithContext:
+        ((
+            expectedOrderId: String,
+            expectedFromStatus: OrderStatus,
+            targetStatus: OrderStatus,
+            reason: String,
+            expectedViewerUid: String,
+            expectedViewerRole: UserRole,
+            expectedSessionGeneration: Long,
+        ) -> Unit)? =
+        null,
 ) {
     Scaffold(
         containerColor = colorResource(R.color.black2),
@@ -134,8 +169,11 @@ fun OrderDetailScreen(
 
             is OrderDetailUiState.Content -> {
                 OrderDetailContent(
-                    order = uiState.order,
+                    content = uiState,
                     onBackToHome = onBackToHome,
+                    onConfirmTransition = onConfirmTransition,
+                    onConfirmTransitionWithContext = onConfirmTransitionWithContext,
+                    onCallStore = onCallStore,
                     modifier =
                         Modifier.fillMaxSize()
                             .padding(innerPadding)
@@ -149,18 +187,131 @@ fun OrderDetailScreen(
 
 @Composable
 private fun OrderDetailContent(
-    order: Order,
+    content: OrderDetailUiState.Content,
     onBackToHome: () -> Unit,
+    onConfirmTransition: (OrderStatus, String) -> Unit,
+    onConfirmTransitionWithContext:
+        ((
+            expectedOrderId: String,
+            expectedFromStatus: OrderStatus,
+            targetStatus: OrderStatus,
+            reason: String,
+            expectedViewerUid: String,
+            expectedViewerRole: UserRole,
+            expectedSessionGeneration: Long,
+        ) -> Unit)?,
+    onCallStore: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val order = content.order
     val formattedCreatedAt = remember(order.createdAt) { formatVietnamDateTime(order.createdAt) }
+    val formattedPaidAt = remember(order.paidAt) { order.paidAt?.let(::formatVietnamDateTime) }
+    val formattedCompletedAt =
+        remember(order.completedAt) { order.completedAt?.let(::formatVietnamDateTime) }
     val totalQuantity = remember(order.items) { order.items.sumOf { it.quantity } }
+
+    var pendingDialogOrderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDialogFromStatusName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDialogTargetName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDialogViewerUid by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDialogViewerRoleName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDialogSessionGen by rememberSaveable { mutableStateOf<Long?>(null) }
+    var dialogReason by rememberSaveable { mutableStateOf("") }
+    var dialogReasonError by rememberSaveable { mutableStateOf(false) }
+
+    fun dismissTransitionDialog() {
+        pendingDialogOrderId = null
+        pendingDialogFromStatusName = null
+        pendingDialogTargetName = null
+        pendingDialogViewerUid = null
+        pendingDialogViewerRoleName = null
+        pendingDialogSessionGen = null
+        dialogReason = ""
+        dialogReasonError = false
+    }
+
+    val pendingDialogTarget =
+        pendingDialogTargetName?.let { name -> OrderStatus.entries.firstOrNull { it.name == name } }
+    val pendingDialogFromStatus =
+        pendingDialogFromStatusName?.let { name ->
+            OrderStatus.entries.firstOrNull { it.name == name }
+        }
+    val isDialogContextValid =
+        pendingDialogTarget != null &&
+            pendingDialogFromStatus != null &&
+            pendingDialogOrderId == order.orderId &&
+            pendingDialogFromStatus == order.status &&
+            pendingDialogViewerUid == content.viewerUid &&
+            pendingDialogViewerRoleName == content.viewerRole.name &&
+            pendingDialogSessionGen == content.sessionGeneration &&
+            pendingDialogTarget in content.allowedActions
+
+    // Automatically close confirmation dialog & clear draft reason whenever orderId, source
+    // status, actor UID, role, session generation, or allowed actions change.
+    LaunchedEffect(
+        order.orderId,
+        order.status,
+        content.viewerUid,
+        content.viewerRole,
+        content.sessionGeneration,
+        content.allowedActions,
+    ) {
+        if (pendingDialogTargetName != null && !isDialogContextValid) {
+            dismissTransitionDialog()
+        }
+    }
+
+    val terminalReason =
+        remember(order.status, order.statusHistory) {
+            if (OrderTransitionRules.requiresReason(order.status)) {
+                order.statusHistory.lastOrNull { it.status == order.status }?.reason.orEmpty()
+            } else {
+                ""
+            }
+        }
 
     LazyColumn(
         modifier = modifier.testTag("order_detail_content"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        content.feedbackMessageResId?.let { msgRes ->
+            item(key = "order_feedback") {
+                FoodAppBanner(
+                    message = stringResource(msgRes),
+                    isError = content.isFeedbackError,
+                    modifier = Modifier.testTag("order_detail_feedback_banner"),
+                )
+            }
+        }
+
+        if (terminalReason.isNotBlank()) {
+            item(key = "order_reason_banner") {
+                Surface(
+                    color = Color(0xFF3A1A1A),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("order_detail_reason_banner"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text =
+                                stringResource(
+                                    R.string.order_detail_reason_banner_title,
+                                    stringResource(orderStatusLabelRes(order.status)),
+                                ),
+                            color = colorResource(R.color.orange),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(text = terminalReason, color = Color.White, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+
         item(key = "order_header") {
             Surface(
                 color = colorResource(R.color.black3),
@@ -215,7 +366,100 @@ private fun OrderDetailContent(
                                 colorResource(R.color.orange)
                             },
                     )
+                    formattedPaidAt?.let { paidStr ->
+                        DetailMetaRow(
+                            label = stringResource(R.string.order_detail_paid_at),
+                            value = paidStr,
+                        )
+                    }
+                    formattedCompletedAt?.let { completedStr ->
+                        DetailMetaRow(
+                            label = stringResource(R.string.order_detail_completed_at),
+                            value = completedStr,
+                        )
+                    }
                 }
+            }
+        }
+
+        if (content.allowedActions.isNotEmpty()) {
+            item(key = "order_actions") {
+                Surface(
+                    color = colorResource(R.color.black3),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("order_detail_actions_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (content.viewerRole == UserRole.ADMIN) {
+                            Text(
+                                text = stringResource(R.string.order_detail_admin_actions_title),
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        for (actionStatus in content.allowedActions) {
+                            val isDestructive = OrderTransitionRules.requiresReason(actionStatus)
+                            val labelRes =
+                                when {
+                                    content.viewerRole == UserRole.CUSTOMER &&
+                                        actionStatus == OrderStatus.CANCELLED ->
+                                        R.string.order_detail_cancel_button
+                                    actionStatus == OrderStatus.CONFIRMED ->
+                                        R.string.order_action_confirm
+                                    actionStatus == OrderStatus.REJECTED ->
+                                        R.string.order_action_reject
+                                    actionStatus == OrderStatus.PREPARING ->
+                                        R.string.order_action_prepare
+                                    actionStatus == OrderStatus.DELIVERING ->
+                                        R.string.order_action_deliver
+                                    actionStatus == OrderStatus.COMPLETED ->
+                                        R.string.order_action_complete_cod
+                                    actionStatus == OrderStatus.DELIVERY_FAILED ->
+                                        R.string.order_action_delivery_failed
+                                    else -> R.string.order_action_admin_cancel
+                                }
+                            FoodAppPrimaryButton(
+                                text = stringResource(labelRes),
+                                onClick = {
+                                    pendingDialogOrderId = order.orderId
+                                    pendingDialogFromStatusName = order.status.name
+                                    pendingDialogTargetName = actionStatus.name
+                                    pendingDialogViewerUid = content.viewerUid
+                                    pendingDialogViewerRoleName = content.viewerRole.name
+                                    pendingDialogSessionGen = content.sessionGeneration
+                                    dialogReason = ""
+                                    dialogReasonError = false
+                                },
+                                isLoading = content.isTransitioning,
+                                enabled = !content.isTransitioning,
+                                containerColor =
+                                    if (isDestructive) {
+                                        Color(0xFFD32F2F)
+                                    } else {
+                                        colorResource(R.color.green)
+                                    },
+                                contentColor = Color.White,
+                                modifier = Modifier.testTag("order_action_${actionStatus.name}"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (content.viewerRole == UserRole.CUSTOMER && content.storePhone.isNotBlank()) {
+            item(key = "order_call_store") {
+                FoodAppPrimaryButton(
+                    text = stringResource(R.string.order_detail_call_store, content.storePhone),
+                    onClick = { onCallStore(content.storePhone) },
+                    containerColor = colorResource(R.color.black3),
+                    contentColor = colorResource(R.color.orange),
+                    modifier = Modifier.testTag("order_detail_call_store_button"),
+                )
             }
         }
 
@@ -375,6 +619,164 @@ private fun OrderDetailContent(
             )
         }
     }
+
+    if (pendingDialogTarget != null && isDialogContextValid) {
+        val requiresReason = OrderTransitionRules.requiresReason(pendingDialogTarget)
+        val titleRes =
+            when (pendingDialogTarget) {
+                OrderStatus.CANCELLED -> R.string.order_dialog_cancel_title
+                OrderStatus.REJECTED -> R.string.order_dialog_reject_title
+                OrderStatus.DELIVERY_FAILED -> R.string.order_dialog_delivery_failed_title
+                OrderStatus.COMPLETED -> R.string.order_dialog_complete_cod_title
+                else -> R.string.order_dialog_confirm_title
+            }
+        val messageText =
+            if (pendingDialogTarget == OrderStatus.COMPLETED) {
+                stringResource(
+                    R.string.order_dialog_complete_cod_message,
+                    VndFormatter.format(order.totalAmountVnd),
+                )
+            } else {
+                stringResource(
+                    R.string.order_dialog_confirm_message,
+                    stringResource(orderStatusLabelRes(pendingDialogTarget)),
+                )
+            }
+        AlertDialog(
+            onDismissRequest = {
+                if (!content.isTransitioning) {
+                    dismissTransitionDialog()
+                }
+            },
+            containerColor = colorResource(R.color.black3),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = {
+                Text(
+                    text = stringResource(titleRes),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = messageText,
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 14.sp,
+                    )
+                    if (requiresReason) {
+                        OutlinedTextField(
+                            value = dialogReason,
+                            onValueChange = {
+                                if (it.length <= OrderTransitionRules.MAX_REASON_LENGTH) {
+                                    dialogReason = it
+                                    if (dialogReasonError && it.isNotBlank()) {
+                                        dialogReasonError = false
+                                    }
+                                }
+                            },
+                            label = { Text(stringResource(R.string.order_dialog_reason_label)) },
+                            placeholder = {
+                                Text(stringResource(R.string.order_dialog_reason_hint))
+                            },
+                            isError = dialogReasonError,
+                            supportingText =
+                                if (dialogReasonError) {
+                                    {
+                                        Text(
+                                            text =
+                                                stringResource(
+                                                    R.string.order_reason_required_error
+                                                ),
+                                            color = colorResource(R.color.orange),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            maxLines = 3,
+                            colors =
+                                OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedBorderColor = colorResource(R.color.orange),
+                                    unfocusedBorderColor = Color.White.copy(alpha = 0.3f),
+                                    focusedLabelColor = colorResource(R.color.orange),
+                                    unfocusedLabelColor = Color.White.copy(alpha = 0.7f),
+                                ),
+                            modifier = Modifier.fillMaxWidth().testTag("order_reason_input"),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val capturedOrderId = pendingDialogOrderId
+                        val capturedFrom = pendingDialogFromStatus
+                        val capturedTarget = pendingDialogTarget
+                        val capturedUid = pendingDialogViewerUid
+                        val capturedRoleName = pendingDialogViewerRoleName
+                        val capturedGen = pendingDialogSessionGen
+                        val stillValid =
+                            capturedOrderId == order.orderId &&
+                                capturedFrom == order.status &&
+                                capturedUid == content.viewerUid &&
+                                capturedRoleName == content.viewerRole.name &&
+                                capturedGen == content.sessionGeneration &&
+                                capturedTarget in content.allowedActions
+                        if (!stillValid || capturedFrom == null || capturedGen == null) {
+                            dismissTransitionDialog()
+                            return@Button
+                        }
+                        val trimmed = OrderTransitionRules.normalizeReason(dialogReason)
+                        if (requiresReason && trimmed.isEmpty()) {
+                            dialogReasonError = true
+                            return@Button
+                        }
+                        dismissTransitionDialog()
+                        if (onConfirmTransitionWithContext != null) {
+                            onConfirmTransitionWithContext(
+                                capturedOrderId,
+                                capturedFrom,
+                                capturedTarget,
+                                trimmed,
+                                capturedUid,
+                                content.viewerRole,
+                                capturedGen,
+                            )
+                        } else {
+                            onConfirmTransition(capturedTarget, trimmed)
+                        }
+                    },
+                    enabled = !content.isTransitioning,
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor =
+                                if (requiresReason) Color(0xFFD32F2F)
+                                else colorResource(R.color.green),
+                            contentColor = Color.White,
+                        ),
+                    modifier = Modifier.testTag("order_dialog_confirm_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.order_dialog_confirm_button),
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { dismissTransitionDialog() },
+                    enabled = !content.isTransitioning,
+                    modifier = Modifier.testTag("order_dialog_dismiss_button"),
+                ) {
+                    Text(text = stringResource(R.string.cart_dialog_cancel), color = Color.White)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -525,19 +927,6 @@ private fun DetailMetaRow(
         )
     }
 }
-
-@StringRes
-internal fun orderStatusLabelRes(status: OrderStatus): Int =
-    when (status) {
-        OrderStatus.PENDING -> R.string.order_status_pending
-        OrderStatus.CONFIRMED -> R.string.order_status_confirmed
-        OrderStatus.PREPARING -> R.string.order_status_preparing
-        OrderStatus.DELIVERING -> R.string.order_status_delivering
-        OrderStatus.COMPLETED -> R.string.order_status_completed
-        OrderStatus.CANCELLED -> R.string.order_status_cancelled
-        OrderStatus.REJECTED -> R.string.order_status_rejected
-        OrderStatus.DELIVERY_FAILED -> R.string.order_status_delivery_failed
-    }
 
 internal fun formatVietnamDateTime(epochMillis: Long): String {
     val formatter = SimpleDateFormat("HH:mm dd/MM/yyyy", Locale.forLanguageTag("vi-VN"))
