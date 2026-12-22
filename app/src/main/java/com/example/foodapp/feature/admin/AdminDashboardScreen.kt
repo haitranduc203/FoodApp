@@ -1,6 +1,7 @@
 package com.example.foodapp.feature.admin
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,6 +43,9 @@ import com.example.foodapp.domain.model.UserSessionState
 fun AdminDashboardScreen(
     adminSession: UserSessionState.Admin,
     isActionInProgress: Boolean,
+    unreadNotificationCount: Int = 0,
+    onOpenOrders: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
     onOpenChangePassword: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -99,7 +103,30 @@ fun AdminDashboardScreen(
 
             FoodAppBanner(message = stringResource(R.string.admin_entry_notice), isError = false)
 
-            AdminPlaceholderCard(title = stringResource(R.string.admin_module_orders))
+            AdminActionCard(
+                title = stringResource(R.string.admin_module_orders),
+                badgeText = stringResource(R.string.admin_module_open),
+                badgeColor = colorResource(R.color.green),
+                onClick = onOpenOrders,
+                modifier = Modifier.testTag("admin_module_orders_card"),
+            )
+            AdminActionCard(
+                title = stringResource(R.string.admin_notifications_button),
+                badgeText =
+                    if (unreadNotificationCount > 0) {
+                        "$unreadNotificationCount"
+                    } else {
+                        stringResource(R.string.admin_module_open)
+                    },
+                badgeColor =
+                    if (unreadNotificationCount > 0) {
+                        colorResource(R.color.orange)
+                    } else {
+                        colorResource(R.color.black2)
+                    },
+                onClick = onOpenNotifications,
+                modifier = Modifier.testTag("admin_module_notifications_card"),
+            )
             AdminPlaceholderCard(title = stringResource(R.string.admin_module_menu))
             AdminPlaceholderCard(title = stringResource(R.string.admin_module_stats))
             AdminPlaceholderCard(title = stringResource(R.string.admin_module_settings))
@@ -169,6 +196,44 @@ fun AdminDashboardScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun AdminActionCard(
+    title: String,
+    badgeText: String,
+    badgeColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = colorResource(R.color.black3),
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+            Text(
+                text = badgeText,
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier =
+                    Modifier.background(badgeColor, RoundedCornerShape(50.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 

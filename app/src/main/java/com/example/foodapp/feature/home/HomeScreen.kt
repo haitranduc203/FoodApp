@@ -46,6 +46,8 @@ fun HomeRoute(
     onOpenFavorites: () -> Unit = {},
     onOpenOrders: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
+    unreadNotificationCount: Int = 0,
+    onOpenNotifications: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val storeSettingsState by viewModel.storeSettingsState.collectAsStateWithLifecycle()
@@ -64,6 +66,8 @@ fun HomeRoute(
         onOpenFavorites = onOpenFavorites,
         onOpenOrders = onOpenOrders,
         onOpenProfile = onOpenProfile,
+        unreadNotificationCount = unreadNotificationCount,
+        onOpenNotifications = onOpenNotifications,
         cartBadgeCount = cartBadgeCount,
         onRetryCategories = viewModel::retryCategories,
         onRetryFeaturedFoods = viewModel::retryFeaturedFoods,
@@ -87,6 +91,8 @@ fun HomeScreen(
     onOpenFavorites: () -> Unit = {},
     onOpenOrders: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
+    unreadNotificationCount: Int = 0,
+    onOpenNotifications: () -> Unit = {},
     cartBadgeCount: Int = 0,
     menuSyncState: MenuSyncState = MenuSyncState.Verified(0L),
     onRetryMenuSync: () -> Unit = {},
@@ -119,6 +125,8 @@ fun HomeScreen(
                     storeSettingsState = storeSettingsState,
                     onRetryStoreSettings = onRetryStoreSettings,
                     onOpenProfile = onOpenProfile,
+                    unreadNotificationCount = unreadNotificationCount,
+                    onOpenNotifications = onOpenNotifications,
                 )
             }
             if (

@@ -4,11 +4,13 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.foodapp.R
+import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.SessionEvent
 import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.repository.OrderRepository
 import com.example.foodapp.domain.session.CartIsolationState
 import com.example.foodapp.domain.session.UserSessionManager
+import com.example.foodapp.domain.usecase.ObserveOrderNotificationsUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -39,6 +41,7 @@ class SessionViewModel
 private constructor(
     private val userSessionManager: UserSessionManager,
     private val orderRepository: OrderRepository?,
+    private val observeOrderNotificationsUseCase: ObserveOrderNotificationsUseCase?,
     @Suppress("UNUSED_PARAMETER") unused: Unit,
 ) : ViewModel() {
 
@@ -46,19 +49,42 @@ private constructor(
     constructor(
         userSessionManager: UserSessionManager,
         orderRepository: OrderRepository,
+        observeOrderNotificationsUseCase: ObserveOrderNotificationsUseCase,
     ) : this(
         userSessionManager = userSessionManager,
         orderRepository = orderRepository,
+        observeOrderNotificationsUseCase = observeOrderNotificationsUseCase,
         unused = Unit,
     )
 
     internal constructor(
         userSessionManager: UserSessionManager
-    ) : this(userSessionManager = userSessionManager, orderRepository = null, unused = Unit)
+    ) : this(
+        userSessionManager = userSessionManager,
+        orderRepository = null,
+        observeOrderNotificationsUseCase = null,
+        unused = Unit,
+    )
 
     val sessionState: StateFlow<UserSessionState> = userSessionManager.sessionState
     val cartIsolationState: StateFlow<CartIsolationState> = userSessionManager.cartIsolationState
     val sessionEvents: SharedFlow<SessionEvent> = userSessionManager.sessionEvents
+
+    val unreadNotificationCount: StateFlow<Int> =
+        (observeOrderNotificationsUseCase?.observe()
+                ?: flowOf(DataStreamState.Success(emptyList())))
+            .map { state ->
+                when (state) {
+                    is DataStreamState.Success -> state.data.count { !it.isRead }
+                    else -> 0
+                }
+            }
+            .distinctUntilChanged()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = 0,
+            )
 
     val activePendingCheckoutOrderId: StateFlow<String?> =
         userSessionManager.sessionState

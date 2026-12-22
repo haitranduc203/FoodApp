@@ -275,7 +275,6 @@
     <string name="auth_required_order">Vui lòng đăng nhập để xem và theo dõi đơn hàng.</string>
     <string name="auth_required_address">Vui lòng đăng nhập để quản lý sổ địa chỉ.</string>
     <string name="feature_favorite_coming_soon">Tính năng Yêu thích sẽ ra mắt ở giai đoạn tiếp theo.</string>
-    <string name="feature_order_coming_soon">Tính năng Đơn hàng sẽ ra mắt ở giai đoạn tiếp theo.</string>
     <string name="session_admin_role_revoked">Quyền quản trị của tài khoản này đã thay đổi. Đã chuyển về giao diện khách hàng.</string>
 
     <!-- Task 6: Checkout COD, Recovery & Order Detail -->
@@ -392,4 +391,70 @@
     <string name="order_status_delivery_failed">Giao thất bại</string>
     <string name="order_payment_unpaid">Chưa thanh toán (COD)</string>
     <string name="order_payment_paid">Đã thanh toán COD</string>
+
+    <!-- Task 7: Customer Orders, Order Actions, Admin Orders & Notifications -->
+    <string name="orders_title">Đơn hàng của tôi</string>
+    <string name="orders_filter_all">Tất cả</string>
+    <string name="orders_filter_in_progress">Đang xử lý</string>
+    <string name="orders_filter_completed">Hoàn thành</string>
+    <string name="orders_filter_ended_other">Đã hủy / Khác</string>
+    <string name="orders_empty">Bạn chưa có đơn hàng nào.</string>
+    <string name="orders_empty_filtered">Không có đơn hàng nào trong nhóm này.</string>
+    <string name="orders_load_error">Không thể tải danh sách đơn hàng. Vui lòng thử lại.</string>
+    <string name="orders_card_item_count">%1$d món</string>
+    <string name="orders_card_code_prefix">Mã đơn: %1$s</string>
+    <string name="orders_card_recipient">%1$s • %2$s</string>
+
+    <string name="order_detail_call_store">Gọi quán (%1$s)</string>
+    <string name="order_detail_cancel_button">Hủy đơn hàng</string>
+    <string name="order_detail_reason_banner_title">Lý do %1$s</string>
+    <string name="order_detail_paid_at">Thu tiền lúc</string>
+    <string name="order_detail_completed_at">Hoàn thành lúc</string>
+    <string name="order_detail_admin_actions_title">Thao tác xử lý đơn</string>
+
+    <string name="order_action_confirm">Xác nhận đơn</string>
+    <string name="order_action_reject">Từ chối đơn</string>
+    <string name="order_action_prepare">Bắt đầu chế biến</string>
+    <string name="order_action_deliver">Bắt đầu giao hàng</string>
+    <string name="order_action_complete_cod">Hoàn thành &amp; đã thu COD</string>
+    <string name="order_action_delivery_failed">Giao thất bại</string>
+    <string name="order_action_admin_cancel">Hủy đơn hàng</string>
+
+    <string name="order_dialog_confirm_title">Xác nhận thao tác</string>
+    <string name="order_dialog_cancel_title">Xác nhận hủy đơn hàng</string>
+    <string name="order_dialog_reject_title">Từ chối đơn hàng</string>
+    <string name="order_dialog_delivery_failed_title">Ghi nhận giao thất bại</string>
+    <string name="order_dialog_complete_cod_title">Xác nhận hoàn thành &amp; thu COD</string>
+    <string name="order_dialog_confirm_message">Chuyển trạng thái đơn sang \"%1$s\"?</string>
+    <string name="order_dialog_complete_cod_message">Xác nhận đã giao xong và thu đủ %1$s tiền mặt (COD) từ khách hàng?</string>
+    <string name="order_dialog_reason_label">Lý do (bắt buộc)</string>
+    <string name="order_dialog_reason_hint">Nhập lý do cụ thể…</string>
+    <string name="order_dialog_confirm_button">Xác nhận</string>
+
+    <string name="order_reason_required_error">Vui lòng nhập lý do trước khi xác nhận.</string>
+    <string name="order_reason_too_long_error">Lý do không được vượt quá 300 ký tự.</string>
+    <string name="order_transition_success">Đã cập nhật trạng thái đơn hàng.</string>
+    <string name="order_transition_conflict">Đơn hàng đã được cập nhật bởi thao tác khác. Vui lòng kiểm tra trạng thái mới nhất.</string>
+    <string name="order_transition_unauthorized">Bạn không còn quyền thực hiện thao tác này.</string>
+    <string name="order_transition_offline">Đang mất kết nối mạng. Vui lòng thử lại khi có mạng.</string>
+    <string name="order_transition_failed">Không thể cập nhật đơn hàng. Vui lòng thử lại.</string>
+
+    <string name="admin_orders_title">Quản lý đơn hàng</string>
+    <string name="admin_orders_search_hint">Tìm mã đơn hoặc số điện thoại…</string>
+    <string name="admin_orders_empty">Chưa có đơn hàng nào.</string>
+    <string name="admin_orders_empty_filtered">Không tìm thấy đơn hàng phù hợp.</string>
+    <string name="admin_orders_load_error">Không thể tải hàng đợi đơn hàng. Vui lòng thử lại.</string>
+    <string name="admin_module_open">Mở ngay</string>
+    <string name="admin_notifications_button">Thông báo đơn hàng</string>
+
+    <string name="notifications_title">Thông báo</string>
+    <string name="notifications_mark_all_read">Đọc tất cả</string>
+    <string name="notifications_empty">Bạn chưa có thông báo nào.</string>
+    <string name="notifications_load_error">Không thể tải thông báo. Vui lòng thử lại.</string>
+    <string name="notifications_item_title">Đơn #%1$s • %2$s</string>
+    <string name="notifications_item_reason">Lý do: %1$s</string>
+    <plurals name="notifications_unread_badge_cd">
+        <item quantity="other">Thông báo, %1$d chưa đọc</item>
+    </plurals>
+    <string name="auth_redirect_notifications_notice">Vui lòng đăng nhập để xem thông báo đơn hàng.</string>
 </resources>

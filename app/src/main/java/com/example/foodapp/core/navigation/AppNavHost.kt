@@ -31,6 +31,7 @@ import com.example.foodapp.domain.model.UserRole
 import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.feature.address.AddressBookRoute
 import com.example.foodapp.feature.admin.AdminDashboardScreen
+import com.example.foodapp.feature.admin.AdminOrdersRoute
 import com.example.foodapp.feature.auth.ChangePasswordRoute
 import com.example.foodapp.feature.auth.ForgotPasswordRoute
 import com.example.foodapp.feature.auth.LoginRoute
@@ -40,6 +41,8 @@ import com.example.foodapp.feature.checkout.CheckoutRoute
 import com.example.foodapp.feature.fooddetail.FoodDetailRoute
 import com.example.foodapp.feature.home.HomeRoute
 import com.example.foodapp.feature.itemlist.ItemListRoute
+import com.example.foodapp.feature.notification.NotificationsRoute
+import com.example.foodapp.feature.order.CustomerOrdersRoute
 import com.example.foodapp.feature.order.OrderDetailRoute
 import com.example.foodapp.feature.profile.ProfileRoute
 import kotlinx.coroutines.launch
@@ -52,6 +55,8 @@ fun AppNavHost(
 ) {
     val sessionState by sessionViewModel.sessionState.collectAsStateWithLifecycle()
     val isSessionActionBusy by sessionViewModel.isActionInProgress.collectAsStateWithLifecycle()
+    val unreadNotificationCount by
+        sessionViewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val resources = LocalResources.current
@@ -93,6 +98,9 @@ fun AppNavHost(
             is UserSessionState.Admin -> {
                 val allowedForAdmin =
                     currentRoute == Screen.AdminDashboard.route ||
+                        currentRoute == Screen.AdminOrders.route ||
+                        currentRoute == Screen.OrderDetail.route ||
+                        currentRoute == Screen.Notifications.route ||
                         currentRoute == Screen.ChangePassword.route
                 if (currentRoute != null && !allowedForAdmin) {
                     navController.navigateClearingBackStack(Screen.AdminDashboard.route)
@@ -100,7 +108,10 @@ fun AppNavHost(
             }
 
             is UserSessionState.Customer -> {
-                if (currentRoute == Screen.AdminDashboard.route) {
+                if (
+                    currentRoute == Screen.AdminDashboard.route ||
+                        currentRoute == Screen.AdminOrders.route
+                ) {
                     navController.navigateClearingBackStack(Screen.Home.route)
                 }
             }
@@ -108,10 +119,13 @@ fun AppNavHost(
             UserSessionState.Guest -> {
                 val protectedForGuest =
                     currentRoute == Screen.AdminDashboard.route ||
+                        currentRoute == Screen.AdminOrders.route ||
                         currentRoute == Screen.Addresses.route ||
                         currentRoute == Screen.ChangePassword.route ||
                         currentRoute == Screen.Checkout.route ||
-                        currentRoute == Screen.OrderDetail.route
+                        currentRoute == Screen.Orders.route ||
+                        currentRoute == Screen.OrderDetail.route ||
+                        currentRoute == Screen.Notifications.route
                 if (protectedForGuest) {
                     navController.navigateClearingBackStack(Screen.Home.route)
                 }
@@ -145,6 +159,10 @@ fun AppNavHost(
             Screen.REDIRECT_CART -> navController.navigateToCartSingleTop()
             Screen.REDIRECT_CHECKOUT ->
                 navController.navigate(Screen.Checkout.route) { launchSingleTop = true }
+            Screen.REDIRECT_ORDERS ->
+                navController.navigate(Screen.Orders.route) { launchSingleTop = true }
+            Screen.REDIRECT_NOTIFICATIONS ->
+                navController.navigate(Screen.Notifications.route) { launchSingleTop = true }
             Screen.REDIRECT_ADDRESSES ->
                 navController.navigate(Screen.Addresses.route) { launchSingleTop = true }
             Screen.REDIRECT_PROFILE ->
@@ -213,15 +231,35 @@ fun AppNavHost(
                             onOpenOrders = {
                                 if (sessionState is UserSessionState.Guest) {
                                     navController.navigate(
-                                        Screen.Login.path(reason = Screen.REASON_ORDER)
+                                        Screen.Login.path(
+                                            redirect = Screen.REDIRECT_ORDERS,
+                                            reason = Screen.REASON_ORDER,
+                                        )
                                     )
                                 } else {
-                                    showTransientNotice(R.string.feature_order_coming_soon)
+                                    navController.navigate(Screen.Orders.route) {
+                                        launchSingleTop = true
+                                    }
                                 }
                             },
                             onOpenProfile = {
                                 navController.navigate(Screen.Profile.route) {
                                     launchSingleTop = true
+                                }
+                            },
+                            unreadNotificationCount = unreadNotificationCount,
+                            onOpenNotifications = {
+                                if (sessionState is UserSessionState.Guest) {
+                                    navController.navigate(
+                                        Screen.Login.path(
+                                            redirect = Screen.REDIRECT_NOTIFICATIONS,
+                                            reason = Screen.REASON_NOTIFICATIONS,
+                                        )
+                                    )
+                                } else {
+                                    navController.navigate(Screen.Notifications.route) {
+                                        launchSingleTop = true
+                                    }
                                 }
                             },
                         )
@@ -357,6 +395,39 @@ fun AppNavHost(
                         }
                     }
 
+                    composable(route = Screen.Orders.route) {
+                        if (sessionState is UserSessionState.Customer) {
+                            CustomerOrdersRoute(
+                                onBackClick = { navController.navigateUp() },
+                                onOpenOrderDetail = { orderId ->
+                                    navController.navigate(Screen.OrderDetail.path(orderId)) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                            )
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+
+                    composable(route = Screen.Notifications.route) {
+                        if (
+                            sessionState is UserSessionState.Customer ||
+                                sessionState is UserSessionState.Admin
+                        ) {
+                            NotificationsRoute(
+                                onBackClick = { navController.navigateUp() },
+                                onOpenOrderDetail = { orderId ->
+                                    navController.navigate(Screen.OrderDetail.path(orderId)) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                            )
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+
                     composable(
                         route = Screen.OrderDetail.route,
                         arguments =
@@ -370,10 +441,16 @@ fun AppNavHost(
                             sessionState is UserSessionState.Customer ||
                                 sessionState is UserSessionState.Admin
                         ) {
+                            val homeTarget =
+                                if (sessionState is UserSessionState.Admin) {
+                                    Screen.AdminDashboard.route
+                                } else {
+                                    Screen.Home.route
+                                }
                             OrderDetailRoute(
                                 onBackClick = { navController.navigateUp() },
                                 onBackToHome = {
-                                    navController.navigateClearingBackStack(Screen.Home.route)
+                                    navController.navigateClearingBackStack(homeTarget)
                                 },
                             )
                         } else {
@@ -404,6 +481,8 @@ fun AppNavHost(
                                 Screen.REASON_FAVORITE -> R.string.auth_required_favorite
                                 Screen.REASON_ORDER -> R.string.auth_required_order
                                 Screen.REASON_ADDRESS -> R.string.auth_required_address
+                                Screen.REASON_NOTIFICATIONS ->
+                                    R.string.auth_redirect_notifications_notice
                                 else -> null
                             }
                         LoginRoute(
@@ -540,6 +619,17 @@ fun AppNavHost(
                             AdminDashboardScreen(
                                 adminSession = adminState,
                                 isActionInProgress = isSessionActionBusy,
+                                unreadNotificationCount = unreadNotificationCount,
+                                onOpenOrders = {
+                                    navController.navigate(Screen.AdminOrders.route) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onOpenNotifications = {
+                                    navController.navigate(Screen.Notifications.route) {
+                                        launchSingleTop = true
+                                    }
+                                },
                                 onOpenChangePassword = {
                                     navController.navigate(Screen.ChangePassword.route) {
                                         launchSingleTop = true
@@ -548,6 +638,21 @@ fun AppNavHost(
                                 onSignOut = {
                                     sessionViewModel.signOut()
                                     navController.navigateClearingBackStack(Screen.Home.route)
+                                },
+                            )
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+
+                    composable(route = Screen.AdminOrders.route) {
+                        if (sessionState is UserSessionState.Admin) {
+                            AdminOrdersRoute(
+                                onBackClick = { navController.navigateUp() },
+                                onOpenOrderDetail = { orderId ->
+                                    navController.navigate(Screen.OrderDetail.path(orderId)) {
+                                        launchSingleTop = true
+                                    }
                                 },
                             )
                         } else {

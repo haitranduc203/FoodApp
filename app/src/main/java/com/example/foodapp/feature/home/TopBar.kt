@@ -26,7 +26,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.core.ui.VndFormatter
+import com.example.foodapp.core.ui.components.CartBadgeBox
 import com.example.foodapp.core.ui.components.StoreSettingsErrorBanner
 import com.example.foodapp.core.ui.components.StoreSettingsLoadingBanner
 import com.example.foodapp.domain.model.StoreSettings
@@ -44,6 +48,8 @@ fun TopBar(
     storeSettingsState: StoreSettingsUiState = StoreSettingsUiState.Empty,
     onRetryStoreSettings: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
+    unreadNotificationCount: Int = 0,
+    onOpenNotifications: () -> Unit = {},
 ) {
     Column(modifier = Modifier.padding(top = 48.dp).padding(horizontal = 16.dp).fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -93,11 +99,25 @@ fun TopBar(
                         .height(50.dp)
                         .background(colorResource(R.color.black3), CircleShape),
             )
-            Image(
-                painter = painterResource(R.drawable.bell_icon),
-                contentDescription = stringResource(R.string.cd_notifications),
-                modifier = Modifier.clickable {},
-            )
+            val notifDesc =
+                if (unreadNotificationCount > 0) {
+                    pluralStringResource(
+                        R.plurals.notifications_unread_badge_cd,
+                        unreadNotificationCount,
+                        unreadNotificationCount,
+                    )
+                } else {
+                    stringResource(R.string.cd_notifications)
+                }
+            CartBadgeBox(
+                totalQuantity = unreadNotificationCount,
+                modifier =
+                    Modifier.testTag("home_notifications_button")
+                        .semantics(mergeDescendants = true) { contentDescription = notifDesc }
+                        .clickable(onClick = onOpenNotifications),
+            ) {
+                Image(painter = painterResource(R.drawable.bell_icon), contentDescription = null)
+            }
         }
 
         when (storeSettingsState) {
