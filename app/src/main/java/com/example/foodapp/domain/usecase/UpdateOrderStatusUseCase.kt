@@ -5,6 +5,7 @@ import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderTransitionRequest
 import com.example.foodapp.domain.model.OrderTransitionResult
 import com.example.foodapp.domain.model.OrderTransitionRules
+import com.example.foodapp.domain.model.SessionWriteGuard
 import com.example.foodapp.domain.model.UserRole
 import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.repository.OrderRepository
@@ -95,11 +96,17 @@ constructor(
         }
 
         return try {
-            // Re-verify session & role right before invoking RTDB transaction
-            if (!isSessionStillAuthorized(actorUid, actorRole, genBefore)) {
+            val writeGuard = SessionWriteGuard {
+                isSessionStillAuthorized(actorUid, actorRole, genBefore)
+            }
+            // Re-verify live session, role, and generation right before entering repository.
+            if (!writeGuard.isWriteStillAuthorized()) {
                 return OrderTransitionResult.Unauthorized
             }
 
+            // Pass the synchronous SessionWriteGuard down to the repository so it is re-evaluated
+            // after every suspension point (notably readSnapshotOnce) and immediately before
+            // handing updateChildren() to the Firebase SDK.
             val result =
                 orderRepository.transitionOrderStatus(
                     OrderTransitionRequest(
@@ -109,10 +116,16 @@ constructor(
                         actorUid = actorUid,
                         actorRole = actorRole,
                         reason = normalizedReason,
+                        expectedSessionGeneration = genBefore,
+                        sessionWriteGuard = writeGuard,
                     )
                 )
 
-            if (!isSessionStillAuthorized(actorUid, actorRole, genBefore)) {
+            // Distinguish writes that were NOT sent (aborted pre-write -> Unauthorized) from
+            // writes that Firebase already accepted and committed (Success). Never mask an
+            // already-committed server write as Unauthorized; UI ViewModels still guard their own
+            // overlay state by sessionGeneration so new sessions never see stale notifications.
+            if (result !is OrderTransitionResult.Success && !writeGuard.isWriteStillAuthorized()) {
                 return OrderTransitionResult.Unauthorized
             }
             result

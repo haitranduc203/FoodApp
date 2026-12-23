@@ -16,7 +16,9 @@ import com.example.foodapp.BuildConfig
 import com.example.foodapp.core.ui.theme.FoodAppTheme
 import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.repository.CartRepositoryImpl
+import com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl
 import com.example.foodapp.data.repository.FirebaseOrderRepositoryImpl
+import com.example.foodapp.data.repository.FirebaseUserRepositoryImpl
 import com.example.foodapp.data.repository.FoodRepositoryImpl
 import com.example.foodapp.di.CartFoundationDebugEntryPoint
 import com.example.foodapp.di.FirebaseModule
@@ -38,6 +40,7 @@ import com.example.foodapp.domain.model.PaymentStatus
 import com.example.foodapp.domain.model.UserAddress
 import com.example.foodapp.domain.model.UserRole
 import com.example.foodapp.domain.model.UserSessionState
+import com.example.foodapp.domain.session.UserSessionManager
 import com.example.foodapp.domain.usecase.CheckoutCoordinator
 import com.example.foodapp.domain.usecase.CheckoutSubmitOutcome
 import com.example.foodapp.domain.usecase.ObserveOrderNotificationsUseCase
@@ -932,6 +935,405 @@ class Task7OrderManagementInstrumentedTest {
                 runCatching { rtdbAdminPatch("Orders/$id", null, method = "DELETE") }
             }
             runCatching { rtdbAdminPatch("Roles/$adminUid", null, method = "DELETE") }
+        }
+    }
+
+    @Test
+    fun task73_p201_realRtdbEmulator_sameUidReloginAndRoleRevokeRegrant_abortBeforeWriteVerifiedByRest() =
+        runBlocking {
+            val ep = debugEntryPoint()
+            val firebaseDb = ep.firebaseDatabase()
+            val authRepo = ep.authRepository()
+            val sessionManager = ep.userSessionManager()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val roomDb =
+                Room.inMemoryDatabaseBuilder(appContext, AppDatabase::class.java)
+                    .addMigrations(*AppDatabase.ALL_MIGRATIONS)
+                    .build()
+            val adminEmail = "t73_guard_admin_${UUID.randomUUID().toString().take(8)}@example.com"
+            val createdOrders = mutableListOf<String>()
+            var adminUid: String? = null
+            try {
+                val connCtrl = FirebaseModule.provideFirebaseConnectionController()
+                connCtrl.reconnect(firebaseDb, "task73_guard_init")
+                val foodRepo =
+                    FoodRepositoryImpl(
+                        firebaseDatabase = firebaseDb,
+                        applicationScope = scope,
+                        connectionController = connCtrl,
+                    )
+                val keepers =
+                    listOf(
+                        scope.launch { foodRepo.isRtdbConnected.collect {} },
+                        scope.launch { foodRepo.menuSyncState.collect {} },
+                        scope.launch { foodRepo.categoriesState.collect {} },
+                        scope.launch { foodRepo.foodsState.collect {} },
+                        scope.launch { foodRepo.storeSettingsState.collect {} },
+                    )
+                withTimeout(15_000L) {
+                    foodRepo.isRtdbConnected.first { it }
+                    foodRepo.menuSyncState.first { it is MenuSyncState.Verified }
+                }
+
+                sessionManager.signOut()
+                assertTrue(
+                    sessionManager.register("Admin Guard", adminEmail, "0907777777", "password123")
+                        is AuthResult.Success
+                )
+                val aUid =
+                    (sessionManager.sessionState.first { it is UserSessionState.Customer }
+                            as UserSessionState.Customer)
+                        .user
+                        .uid
+                adminUid = aUid
+                assertEquals(200, rtdbAdminPatch("Roles/$aUid", "\"ADMIN\""))
+                withTimeout(15_000L) {
+                    sessionManager.sessionState.first { it is UserSessionState.Admin }
+                }
+
+                val orderRepo =
+                    FirebaseOrderRepositoryImpl(
+                        firebaseDatabase = firebaseDb,
+                        database = roomDb,
+                        currentAuthUidProvider = { authRepo.currentUser()?.uid },
+                        isRtdbConnectedProvider = { foodRepo.isRtdbConnected.value },
+                        clockMillis = ::noonVietnamMillis,
+                    )
+                val updateUseCase = UpdateOrderStatusUseCase(orderRepo, sessionManager)
+
+                fun fetchUncachedRestOrder(orderId: String): org.json.JSONObject {
+                    val url =
+                        URL(
+                            "http://${BuildConfig.FIREBASE_EMULATOR_HOST}:${BuildConfig.FIREBASE_EMULATOR_PORT}/Orders/$orderId.json?ns=demo-uilovefoodapp-default-rtdb"
+                        )
+                    val conn = (url.openConnection() as HttpURLConnection)
+                    conn.useCaches = false
+                    conn.setRequestProperty("Authorization", "Bearer owner")
+                    conn.connectTimeout = 5_000
+                    conn.readTimeout = 5_000
+                    return try {
+                        org.json.JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+
+                // Case 1: Same-UID signOut -> signIn mid-read MUST abort CANCELLED before write
+                val oidRelogin = UUID.randomUUID().toString()
+                createdOrders.add(oidRelogin)
+                val now1 = noonVietnamMillis()
+                val order1Json =
+                    """
+                    {"orderId":"$oidRelogin","userId":"cust_t73","paymentMethod":"COD","paymentStatus":"UNPAID","status":"CONFIRMED","subtotal":89000,"shippingFee":15000,"totalAmount":104000,"note":"","createdAt":$now1,"deliveryAddress":{"addressId":"a1","recipientName":"A","phone":"0901234567","addressLine":"125 NTMK","note":""},"items":{"item_0":{"foodId":"food_001","foodName":"Pizza","imagePath":"","unitPriceVnd":89000,"quantity":1,"note":"","lineTotalVnd":89000}},"statusHistory":{"evt_created":{"eventId":"evt_created","status":"PENDING","timestamp":$now1,"actorUid":"cust_t73","actorRole":"CUSTOMER","reason":""},"evt_confirmed":{"eventId":"evt_confirmed","status":"CONFIRMED","fromStatus":"PENDING","timestamp":$now1,"actorUid":"$aUid","actorRole":"ADMIN","reason":""}}}
+                    """
+                        .trimIndent()
+                assertEquals(200, rtdbAdminPatch("Orders/$oidRelogin", order1Json))
+
+                val queued1 = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val gate1 = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val disp1 =
+                    object : kotlinx.coroutines.CoroutineDispatcher() {
+                        override fun dispatch(
+                            context: kotlin.coroutines.CoroutineContext,
+                            block: Runnable,
+                        ) {
+                            queued1.complete(Unit)
+                            scope.launch {
+                                gate1.await()
+                                block.run()
+                            }
+                        }
+                    }
+                val gen1 = sessionManager.currentSessionGeneration
+                val lateCancel =
+                    async(disp1, start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        updateUseCase(
+                            orderId = oidRelogin,
+                            expectedFromStatus = OrderStatus.CONFIRMED,
+                            targetStatus = OrderStatus.CANCELLED,
+                            rawReason = "stale same-uid cancel",
+                            expectedActorUid = aUid,
+                            expectedActorRole = UserRole.ADMIN,
+                            expectedSessionGeneration = gen1,
+                        )
+                    }
+                try {
+                    withTimeout(10_000L) { queued1.await() }
+                    assertTrue(!lateCancel.isCompleted)
+                    sessionManager.signOut()
+                    assertTrue(
+                        sessionManager.signIn(adminEmail, "password123") is AuthResult.Success
+                    )
+                    withTimeout(15_000L) {
+                        sessionManager.sessionState.first {
+                            it is UserSessionState.Admin && it.user.uid == aUid
+                        }
+                        foodRepo.isRtdbConnected.first { it }
+                    }
+                    assertTrue(gen1 != sessionManager.currentSessionGeneration)
+                } finally {
+                    gate1.complete(Unit)
+                }
+                assertEquals(OrderTransitionResult.Unauthorized, lateCancel.await())
+                val rest1 = fetchUncachedRestOrder(oidRelogin)
+                assertEquals("CONFIRMED", rest1.getString("status"))
+                assertEquals("UNPAID", rest1.getString("paymentStatus"))
+                assertTrue(!rest1.getJSONObject("statusHistory").has("evt_cancelled"))
+
+                // Case 2: Role revoked -> re-granted on same UID mid-read MUST abort COMPLETED+PAID
+                val oidRevoke = UUID.randomUUID().toString()
+                createdOrders.add(oidRevoke)
+                val now2 = noonVietnamMillis() + 2_000L
+                val order2Json =
+                    """
+                    {"orderId":"$oidRevoke","userId":"cust_t73","paymentMethod":"COD","paymentStatus":"UNPAID","status":"DELIVERING","subtotal":89000,"shippingFee":15000,"totalAmount":104000,"note":"","createdAt":$now2,"deliveryAddress":{"addressId":"a1","recipientName":"A","phone":"0901234567","addressLine":"125 NTMK","note":""},"items":{"item_0":{"foodId":"food_001","foodName":"Pizza","imagePath":"","unitPriceVnd":89000,"quantity":1,"note":"","lineTotalVnd":89000}},"statusHistory":{"evt_created":{"eventId":"evt_created","status":"PENDING","timestamp":$now2,"actorUid":"cust_t73","actorRole":"CUSTOMER","reason":""},"evt_confirmed":{"eventId":"evt_confirmed","status":"CONFIRMED","fromStatus":"PENDING","timestamp":$now2,"actorUid":"$aUid","actorRole":"ADMIN","reason":""},"evt_preparing":{"eventId":"evt_preparing","status":"PREPARING","fromStatus":"CONFIRMED","timestamp":$now2,"actorUid":"$aUid","actorRole":"ADMIN","reason":""},"evt_delivering":{"eventId":"evt_delivering","status":"DELIVERING","fromStatus":"PREPARING","timestamp":$now2,"actorUid":"$aUid","actorRole":"ADMIN","reason":""}}}
+                    """
+                        .trimIndent()
+                assertEquals(200, rtdbAdminPatch("Orders/$oidRevoke", order2Json))
+
+                val queued2 = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val gate2 = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val disp2 =
+                    object : kotlinx.coroutines.CoroutineDispatcher() {
+                        override fun dispatch(
+                            context: kotlin.coroutines.CoroutineContext,
+                            block: Runnable,
+                        ) {
+                            queued2.complete(Unit)
+                            scope.launch {
+                                gate2.await()
+                                block.run()
+                            }
+                        }
+                    }
+                val gen2 = sessionManager.currentSessionGeneration
+                val lateComplete =
+                    async(disp2, start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        updateUseCase(
+                            orderId = oidRevoke,
+                            expectedFromStatus = OrderStatus.DELIVERING,
+                            targetStatus = OrderStatus.COMPLETED,
+                            rawReason = "",
+                            expectedActorUid = aUid,
+                            expectedActorRole = UserRole.ADMIN,
+                            expectedSessionGeneration = gen2,
+                        )
+                    }
+                try {
+                    withTimeout(10_000L) { queued2.await() }
+                    assertTrue(!lateComplete.isCompleted)
+                    assertEquals(200, rtdbAdminPatch("Roles/$aUid", null, method = "DELETE"))
+                    withTimeout(15_000L) {
+                        sessionManager.sessionState.first { it is UserSessionState.Customer }
+                    }
+                    assertEquals(200, rtdbAdminPatch("Roles/$aUid", "\"ADMIN\""))
+                    withTimeout(15_000L) {
+                        sessionManager.sessionState.first { it is UserSessionState.Admin }
+                    }
+                    assertTrue(gen2 != sessionManager.currentSessionGeneration)
+                } finally {
+                    gate2.complete(Unit)
+                }
+                assertEquals(OrderTransitionResult.Unauthorized, lateComplete.await())
+                val rest2 = fetchUncachedRestOrder(oidRevoke)
+                assertEquals("DELIVERING", rest2.getString("status"))
+                assertEquals("UNPAID", rest2.getString("paymentStatus"))
+                assertTrue(!rest2.getJSONObject("statusHistory").has("evt_completed"))
+
+                keepers.forEach { it.cancel() }
+            } finally {
+                createdOrders.forEach { id ->
+                    runCatching { rtdbAdminPatch("Orders/$id", null, method = "DELETE") }
+                }
+                adminUid?.let {
+                    runCatching { rtdbAdminPatch("Roles/$it", null, method = "DELETE") }
+                }
+                runCatching { sessionManager.signOut() }
+                roomDb.close()
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun task74_p201_realRtdbEmulator_foregroundPromotionThenRealtimeRevocation_revokesImmediatelyAndBlocksPendingWrite():
+        Unit = runBlocking {
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(8)
+        val appName = "foodapp_t74_$suffix"
+        val isoApp =
+            com.google.firebase.FirebaseApp.initializeApp(
+                appContext,
+                com.google.firebase.FirebaseApp.getInstance().options,
+                appName,
+            )
+        val isoAuth =
+            com.google.firebase.auth.FirebaseAuth.getInstance(isoApp).apply {
+                useEmulator(
+                    BuildConfig.FIREBASE_EMULATOR_HOST,
+                    BuildConfig.FIREBASE_AUTH_EMULATOR_PORT,
+                )
+            }
+        val isoDb =
+            com.google.firebase.database.FirebaseDatabase.getInstance(
+                    isoApp,
+                    BuildConfig.FIREBASE_DATABASE_URL,
+                )
+                .apply {
+                    useEmulator(
+                        BuildConfig.FIREBASE_EMULATOR_HOST,
+                        BuildConfig.FIREBASE_EMULATOR_PORT,
+                    )
+                    com.example.foodapp.di.FirebaseModule.DebugEmulatorFirebaseConnectionController
+                        .installEmulatorCachedHostGuard(this)
+                }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val roomDb =
+            Room.inMemoryDatabaseBuilder(appContext, AppDatabase::class.java)
+                .addMigrations(*AppDatabase.ALL_MIGRATIONS)
+                .build()
+        val seenUpgrade = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val allowUpgrade = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val deliveredRevoke = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val baseUserRepo = FirebaseUserRepositoryImpl(isoDb)
+        val gatedUserRepo =
+            object : com.example.foodapp.domain.repository.UserRepository by baseUserRepo {
+                override fun observeUserRole(
+                    uid: String
+                ): kotlinx.coroutines.flow.Flow<AuthResult<UserRole>> =
+                    kotlinx.coroutines.flow.flow {
+                        baseUserRepo.observeUserRole(uid).collect { roleRes ->
+                            if (
+                                roleRes == AuthResult.Success(UserRole.ADMIN) &&
+                                    !allowUpgrade.isCompleted
+                            ) {
+                                seenUpgrade.complete(Unit)
+                                allowUpgrade.await()
+                            }
+                            emit(roleRes)
+                            if (
+                                allowUpgrade.isCompleted &&
+                                    roleRes == AuthResult.Success(UserRole.CUSTOMER)
+                            ) {
+                                deliveredRevoke.complete(Unit)
+                            }
+                        }
+                    }
+            }
+        val authRepo = FirebaseAuthRepositoryImpl(isoAuth, scope)
+        val foodRepo = FoodRepositoryImpl(isoDb, scope)
+        val cartRepo = CartRepositoryImpl(roomDb, roomDb.cartDao())
+        val sessionManager = UserSessionManager(authRepo, gatedUserRepo, cartRepo, scope)
+        val orderRepo =
+            FirebaseOrderRepositoryImpl(
+                firebaseDatabase = isoDb,
+                database = roomDb,
+                currentAuthUidProvider = { authRepo.currentUser()?.uid },
+                isRtdbConnectedProvider = { foodRepo.isRtdbConnected.value },
+                clockMillis = ::noonVietnamMillis,
+            )
+        val updateUseCase = UpdateOrderStatusUseCase(orderRepo, sessionManager)
+        var uid: String? = null
+        val oid = UUID.randomUUID().toString()
+        val keeper = scope.launch { foodRepo.isRtdbConnected.collect {} }
+
+        try {
+            com.example.foodapp.di.FirebaseModule.provideFirebaseConnectionController()
+                .reconnect(isoDb, "task74_iso_init")
+            withTimeout(15_000L) {
+                foodRepo.isRtdbConnected.first { it }
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+            assertEquals(
+                AuthResult.Success(UserRole.CUSTOMER),
+                sessionManager.register(
+                    fullName = "Task74 User",
+                    email = "t74_$suffix@example.com",
+                    phone = "0901234567",
+                    password = "password123",
+                ),
+            )
+            uid = (sessionManager.sessionState.value as UserSessionState.Customer).user.uid
+            val currentUid = uid!!
+
+            // Seed CONFIRMED order for pending-write revocation check
+            val now = noonVietnamMillis()
+            val orderJson =
+                """
+                    {"orderId":"$oid","userId":"cust_t74","paymentMethod":"COD","paymentStatus":"UNPAID","status":"CONFIRMED","subtotal":89000,"shippingFee":15000,"totalAmount":104000,"note":"","createdAt":$now,"deliveryAddress":{"addressId":"a1","recipientName":"A","phone":"0901234567","addressLine":"125 NTMK","note":""},"items":{"item_0":{"foodId":"food_001","foodName":"Pizza","imagePath":"","unitPriceVnd":89000,"quantity":1,"note":"","lineTotalVnd":89000}},"statusHistory":{"evt_created":{"eventId":"evt_created","status":"PENDING","timestamp":$now,"actorUid":"cust_t74","actorRole":"CUSTOMER","reason":""},"evt_confirmed":{"eventId":"evt_confirmed","status":"CONFIRMED","fromStatus":"PENDING","timestamp":$now,"actorUid":"$currentUid","actorRole":"ADMIN","reason":""}}}
+                    """
+                    .trimIndent()
+            assertEquals(200, rtdbAdminPatch("Orders/$oid", orderJson))
+
+            // Promote on RTDB while delaying realtime event so foreground wins first
+            assertEquals(200, rtdbAdminPatch("Roles/$currentUid", "\"ADMIN\""))
+            withTimeout(15_000L) { seenUpgrade.await() }
+            sessionManager.onAppForegrounded()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Admin }
+            }
+            val adminGen = sessionManager.currentSessionGeneration
+
+            // Start a pending admin write suspended before updateChildren()
+            val queued = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val gatedDisp =
+                object : kotlinx.coroutines.CoroutineDispatcher() {
+                    override fun dispatch(
+                        context: kotlin.coroutines.CoroutineContext,
+                        block: Runnable,
+                    ) {
+                        queued.complete(Unit)
+                        scope.launch {
+                            gate.await()
+                            block.run()
+                        }
+                    }
+                }
+            val pendingWrite =
+                async(gatedDisp, start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    updateUseCase(
+                        orderId = oid,
+                        expectedFromStatus = OrderStatus.CONFIRMED,
+                        targetStatus = OrderStatus.CANCELLED,
+                        rawReason = "stale cancel after fg promotion revoke",
+                        expectedActorUid = currentUid,
+                        expectedActorRole = UserRole.ADMIN,
+                        expectedSessionGeneration = adminGen,
+                    )
+                }
+            try {
+                withTimeout(10_000L) { queued.await() }
+                allowUpgrade.complete(Unit)
+                assertEquals(200, rtdbAdminPatch("Roles/$currentUid", "\"CUSTOMER\""))
+                withTimeout(15_000L) {
+                    deliveredRevoke.await()
+                    sessionManager.sessionState.first { it is UserSessionState.Customer }
+                }
+            } finally {
+                gate.complete(Unit)
+            }
+            assertEquals(OrderTransitionResult.Unauthorized, pendingWrite.await())
+            assertTrue(sessionManager.sessionState.value is UserSessionState.Customer)
+
+            // Re-grant ADMIN realtime on the same session without restarting app
+            assertEquals(200, rtdbAdminPatch("Roles/$currentUid", "\"ADMIN\""))
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Admin }
+            }
+        } finally {
+            keeper.cancel()
+            runCatching { rtdbAdminPatch("Orders/$oid", null, method = "DELETE") }
+            uid?.let { runCatching { rtdbAdminPatch("Roles/$it", null, method = "DELETE") } }
+            runCatching { isoAuth.signOut() }
+            runCatching { isoDb.goOffline() }
+            scope.cancel()
+            roomDb.close()
+            runCatching { isoApp.delete() }
+            runCatching {
+                appContext.deleteSharedPreferences(
+                    "${com.example.foodapp.domain.session.SharedPrefsSessionRevocationStore.DEFAULT_PREFS_NAME}_$appName"
+                )
+            }
+            runCatching { appContext.deleteSharedPreferences("foodapp_revocation_backup_$appName") }
         }
     }
 }

@@ -15,6 +15,7 @@ import com.example.foodapp.domain.model.PaymentMethod
 import com.example.foodapp.domain.model.PaymentStatus
 import com.example.foodapp.domain.model.StoreSettings
 import com.example.foodapp.domain.model.UserRole
+import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.session.UserSessionManager
 import com.example.foodapp.feature.admin.AdminOrderFilter
 import com.example.foodapp.feature.admin.AdminOrdersUiState
@@ -576,41 +577,231 @@ class Task7OrderManagementUnitTest {
             env.login("cust-a", "a@example.com", UserRole.CUSTOMER)
             advanceUntilIdle()
 
-            for (bad in
+            // Exact 31-codepoint blank/separator table shared 1-to-1 with database.rules.json
+            val sharedBlankCodePoints =
                 listOf(
+                    0x0009,
+                    0x000A,
+                    0x000B,
+                    0x000C,
+                    0x000D,
+                    0x001C,
+                    0x001D,
+                    0x001E,
+                    0x001F,
+                    0x0020,
+                    0x0085,
+                    0x00A0,
+                    0x1680,
+                    0x2000,
+                    0x2001,
+                    0x2002,
+                    0x2003,
+                    0x2004,
+                    0x2005,
+                    0x2006,
+                    0x2007,
+                    0x2008,
+                    0x2009,
+                    0x200A,
+                    0x200B,
+                    0x2028,
+                    0x2029,
+                    0x202F,
+                    0x205F,
+                    0x3000,
+                    0xFEFF,
+                )
+            for (cp in sharedBlankCodePoints) {
+                val single = Character.toString(cp)
+                assertEquals(
+                    "Code point U+${cp.toString(16).uppercase()} must normalize to empty",
                     "",
-                    "   ",
-                    "\t\n\r ",
-                    "\u00A0",
-                    "\u3000",
-                    "\u00A0\u3000\u200B\uFEFF \t\n",
-                    "x".repeat(301),
-                )) {
-                val res =
-                    env.updateOrderStatusUseCase(
-                        orderId = orderId,
-                        expectedFromStatus = OrderStatus.PENDING,
-                        targetStatus = OrderStatus.CANCELLED,
-                        rawReason = bad,
-                    )
-                assertTrue(
-                    "Expected ValidationError for bad reason '${bad.take(12)}', got $res",
-                    res is OrderTransitionResult.ValidationError,
+                    OrderTransitionRules.normalizeReason(single),
                 )
             }
 
-            // Valid Vietnamese reason with surrounding whitespace is trimmed and accepted
+            // Verify all 3 reason-required statuses reject every blank/separator code point + >300
+            val reasonTargets =
+                listOf(
+                    Triple(OrderStatus.PENDING, OrderStatus.CANCELLED, UserRole.CUSTOMER),
+                    Triple(OrderStatus.PENDING, OrderStatus.REJECTED, UserRole.ADMIN),
+                    Triple(OrderStatus.DELIVERING, OrderStatus.DELIVERY_FAILED, UserRole.ADMIN),
+                )
+            for ((fromStatus, targetStatus, role) in reasonTargets) {
+                env.sessionManager.signOut()
+                if (role == UserRole.ADMIN) {
+                    env.login("admin-reason", "admin_reason@example.com", UserRole.ADMIN)
+                } else {
+                    env.login("cust-a", "a@example.com", UserRole.CUSTOMER)
+                }
+                val targetOrderId = "77777777-7777-4777-8777-7777777777${targetStatus.ordinal}"
+                env.orderRepo.seedServerOrder(
+                    sampleOrder(orderId = targetOrderId, uid = "cust-a", status = fromStatus)
+                )
+                val badSamples =
+                    sharedBlankCodePoints.map { Character.toString(it) } +
+                        listOf(
+                            "",
+                            "\u0085\u001C\u001D\u001E\u001F\u00A0\u3000\u200B\uFEFF \t\n",
+                            "a".repeat(301),
+                        )
+                for (bad in badSamples) {
+                    val res =
+                        env.updateOrderStatusUseCase(
+                            orderId = targetOrderId,
+                            expectedFromStatus = fromStatus,
+                            targetStatus = targetStatus,
+                            rawReason = bad,
+                        )
+                    assertTrue(
+                        "Expected ValidationError for $targetStatus bad reason, got $res",
+                        res is OrderTransitionResult.ValidationError,
+                    )
+                }
+            }
+
+            // Valid single-line, multiline Vietnamese, and exact 300-char reason are accepted
+            env.sessionManager.signOut()
+            env.login("cust-a", "a@example.com", UserRole.CUSTOMER)
+            assertEquals(
+                "Hết nguyên liệu Giao lại sau",
+                OrderTransitionRules.normalizeReason("Hết nguyên liệu\nGiao lại sau"),
+            )
+            assertEquals(300, OrderTransitionRules.normalizeReason("ă".repeat(300)).length)
             val ok =
                 env.updateOrderStatusUseCase(
                     orderId = orderId,
                     expectedFromStatus = OrderStatus.PENDING,
                     targetStatus = OrderStatus.CANCELLED,
-                    rawReason = "\u00A0  Khách đổi ý đặt món khác \u3000\n",
+                    rawReason = "\u0085\u00A0  Khách đổi ý đặt món khác \u3000\u001F\n",
                 )
             assertTrue("Expected Success, got $ok", ok is OrderTransitionResult.Success)
             assertEquals(
                 "Khách đổi ý đặt món khác",
                 (ok as OrderTransitionResult.Success).updatedOrder.statusHistory.last().reason,
+            )
+        }
+
+    @Test
+    fun task73_p201_sessionWriteGuardBlocksStaleSameUidReloginRoleRevokeRegrantAndCompletedCod() =
+        runTest(testDispatcher) {
+            val env = Env(backgroundScope)
+
+            // 1. Same-UID relogin (A -> signOut -> signIn(A)) while paused before repository write
+            val oidCancel = "91111111-1111-4111-8111-111111111111"
+            env.orderRepo.seedServerOrder(
+                sampleOrder(orderId = oidCancel, uid = "cust-a", status = OrderStatus.CONFIRMED)
+            )
+            env.login("admin-1", "admin1@example.com", UserRole.ADMIN)
+            val genBeforeRelogin = env.sessionManager.currentSessionGeneration
+
+            val cancelPaused = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val cancelResume = kotlinx.coroutines.CompletableDeferred<Unit>()
+            env.orderRepo.customTransitionHandler = { req ->
+                cancelPaused.complete(Unit)
+                cancelResume.await()
+                if (req.sessionWriteGuard?.isWriteStillAuthorized() == false) {
+                    OrderTransitionResult.Unauthorized
+                } else {
+                    env.orderRepo.customTransitionHandler = null
+                    env.orderRepo.transitionOrderStatus(req)
+                }
+            }
+
+            val staleCancel =
+                backgroundScope.launch {
+                    val res =
+                        env.updateOrderStatusUseCase(
+                            orderId = oidCancel,
+                            expectedFromStatus = OrderStatus.CONFIRMED,
+                            targetStatus = OrderStatus.CANCELLED,
+                            rawReason = "Old admin session",
+                            expectedActorUid = "admin-1",
+                            expectedActorRole = UserRole.ADMIN,
+                            expectedSessionGeneration = genBeforeRelogin,
+                        )
+                    assertEquals(OrderTransitionResult.Unauthorized, res)
+                }
+            cancelPaused.await()
+            env.sessionManager.signOut()
+            env.login("admin-1", "admin1@example.com", UserRole.ADMIN)
+            assertTrue(env.sessionManager.currentSessionGeneration != genBeforeRelogin)
+            cancelResume.complete(Unit)
+            staleCancel.join()
+
+            val orderAfterRelogin =
+                env.orderRepo.allServerOrders().first { it.orderId == oidCancel }
+            assertEquals(OrderStatus.CONFIRMED, orderAfterRelogin.status)
+            assertTrue(orderAfterRelogin.statusHistory.none { it.eventId == "evt_cancelled" })
+
+            // 2. Role revoked (ADMIN -> CUSTOMER) then re-granted (CUSTOMER -> ADMIN) on same UID
+            // MUST invalidate old generation and block COMPLETED + PAID write!
+            val oidComplete = "92222222-2222-4222-8222-222222222222"
+            env.orderRepo.seedServerOrder(
+                sampleOrder(orderId = oidComplete, uid = "cust-a", status = OrderStatus.DELIVERING)
+            )
+            val genBeforeRevoke = env.sessionManager.currentSessionGeneration
+            val completePaused = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val completeResume = kotlinx.coroutines.CompletableDeferred<Unit>()
+            env.orderRepo.customTransitionHandler = { req ->
+                completePaused.complete(Unit)
+                completeResume.await()
+                if (req.sessionWriteGuard?.isWriteStillAuthorized() == false) {
+                    OrderTransitionResult.Unauthorized
+                } else {
+                    env.orderRepo.customTransitionHandler = null
+                    env.orderRepo.transitionOrderStatus(req)
+                }
+            }
+
+            val staleComplete =
+                backgroundScope.launch {
+                    val res =
+                        env.updateOrderStatusUseCase(
+                            orderId = oidComplete,
+                            expectedFromStatus = OrderStatus.DELIVERING,
+                            targetStatus = OrderStatus.COMPLETED,
+                            rawReason = "",
+                            expectedActorUid = "admin-1",
+                            expectedActorRole = UserRole.ADMIN,
+                            expectedSessionGeneration = genBeforeRevoke,
+                        )
+                    assertEquals(OrderTransitionResult.Unauthorized, res)
+                }
+            completePaused.await()
+            env.userRepo.rolesByUid["admin-1"] = UserRole.CUSTOMER
+            advanceUntilIdle()
+            env.userRepo.rolesByUid["admin-1"] = UserRole.ADMIN
+            advanceUntilIdle()
+            assertTrue(env.sessionManager.currentSessionGeneration != genBeforeRevoke)
+            completeResume.complete(Unit)
+            staleComplete.join()
+
+            val orderAfterRevoke =
+                env.orderRepo.allServerOrders().first { it.orderId == oidComplete }
+            assertEquals(OrderStatus.DELIVERING, orderAfterRevoke.status)
+            assertEquals(PaymentStatus.UNPAID, orderAfterRevoke.paymentStatus)
+            assertNull(orderAfterRevoke.paidAt)
+            assertTrue(orderAfterRevoke.statusHistory.none { it.eventId == "evt_completed" })
+
+            // 3. Unchanged valid session succeeds normally
+            env.orderRepo.customTransitionHandler = null
+            val freshGen = env.sessionManager.currentSessionGeneration
+            val validComplete =
+                env.updateOrderStatusUseCase(
+                    orderId = oidComplete,
+                    expectedFromStatus = OrderStatus.DELIVERING,
+                    targetStatus = OrderStatus.COMPLETED,
+                    rawReason = "",
+                    expectedActorUid = "admin-1",
+                    expectedActorRole = UserRole.ADMIN,
+                    expectedSessionGeneration = freshGen,
+                )
+            assertTrue(validComplete is OrderTransitionResult.Success)
+            assertEquals(
+                PaymentStatus.PAID,
+                (validComplete as OrderTransitionResult.Success).updatedOrder.paymentStatus,
             )
         }
 
@@ -676,4 +867,221 @@ class Task7OrderManagementUnitTest {
             assertEquals(OrderTransitionResult.Unauthorized, useCaseRes)
             assertEquals(OrderStatus.CONFIRMED, env.orderRepo.allServerOrders().single().status)
         }
+
+    @Test
+    fun task74_p201_foregroundAndRealtimeRoleTransitions_multiCycleRevocationSameUidReloginAndWriteGuard() =
+        runTest(testDispatcher) {
+            val auth = FakeAuthRepository()
+            var reloadFailure: com.example.foodapp.domain.model.AuthError? = null
+            val authRepo =
+                object : com.example.foodapp.domain.repository.AuthRepository by auth {
+                    override suspend fun reloadCurrentUser():
+                        com.example.foodapp.domain.model.AuthResult<
+                            com.example.foodapp.domain.model.AuthUser?
+                        > =
+                        reloadFailure?.let { com.example.foodapp.domain.model.AuthResult.Error(it) }
+                            ?: auth.reloadCurrentUser()
+                }
+            val realTime = FakeUserRepository()
+            val uid = "role-74-uid"
+            var oneShotRole: com.example.foodapp.domain.model.AuthResult<UserRole> =
+                com.example.foodapp.domain.model.AuthResult.Success(UserRole.CUSTOMER)
+            var staleFlowEmitter:
+                kotlinx.coroutines.flow.MutableSharedFlow<
+                    com.example.foodapp.domain.model.AuthResult<UserRole>
+                >? =
+                null
+            val delegateRepo =
+                object : com.example.foodapp.domain.repository.UserRepository by realTime {
+                    override suspend fun getUserRole(
+                        uid: String
+                    ): com.example.foodapp.domain.model.AuthResult<UserRole> = oneShotRole
+
+                    override fun observeUserRole(
+                        uid: String
+                    ): kotlinx.coroutines.flow.Flow<
+                        com.example.foodapp.domain.model.AuthResult<UserRole>
+                    > = staleFlowEmitter ?: realTime.observeUserRole(uid)
+                }
+            val manager =
+                UserSessionManager(authRepo, delegateRepo, FakeCartRepository(), backgroundScope)
+            val orderRepo = FakeOrderRepository()
+            val updateUseCase = UpdateOrderStatusUseCase(orderRepo, manager)
+            val events = mutableListOf<com.example.foodapp.domain.model.SessionEvent>()
+            val eventJob =
+                backgroundScope.launch { manager.sessionEvents.collect { events.add(it) } }
+
+            realTime.rolesByUid[uid] = UserRole.CUSTOMER
+            auth.seedAccount(email = "role74@example.com", password = "password123", uid = uid)
+            manager.signIn("role74@example.com", "password123")
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Customer)
+
+            // Cycle 1: Foreground promotes CUSTOMER -> ADMIN, late realtime ADMIN arrives, then
+            // realtime revokes ADMIN -> CUSTOMER and invalidates pending write guard.
+            val genCustomer = manager.currentSessionGeneration
+            oneShotRole = com.example.foodapp.domain.model.AuthResult.Success(UserRole.ADMIN)
+            manager.onAppForegrounded()
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Admin)
+            val genAdminAfterFg = manager.currentSessionGeneration
+            assertTrue(genAdminAfterFg > genCustomer)
+
+            // Queue a write captured at genAdminAfterFg and revoke ADMIN realtime mid-flight
+            val orderId = "74747474-7474-4747-8747-747474747474"
+            orderRepo.seedServerOrder(
+                sampleOrder(orderId = orderId, uid = "cust-74", status = OrderStatus.CONFIRMED)
+            )
+            orderRepo.customTransitionHandler = { req ->
+                // Simulate late realtime ADMIN followed by realtime CUSTOMER revocation before
+                // write
+                realTime.rolesByUid[uid] = UserRole.ADMIN
+                realTime.rolesByUid[uid] = UserRole.CUSTOMER
+                advanceUntilIdle()
+                if (req.sessionWriteGuard?.isWriteStillAuthorized() == false) {
+                    OrderTransitionResult.Unauthorized
+                } else {
+                    orderRepo.customTransitionHandler = null
+                    orderRepo.transitionOrderStatus(req)
+                }
+            }
+            val revokedWrite =
+                updateUseCase(
+                    orderId = orderId,
+                    expectedFromStatus = OrderStatus.CONFIRMED,
+                    targetStatus = OrderStatus.CANCELLED,
+                    rawReason = "pending write before revoke",
+                    expectedActorUid = uid,
+                    expectedActorRole = UserRole.ADMIN,
+                    expectedSessionGeneration = genAdminAfterFg,
+                )
+            advanceUntilIdle()
+            assertEquals(OrderTransitionResult.Unauthorized, revokedWrite)
+            assertTrue(manager.sessionState.value is UserSessionState.Customer)
+            assertTrue(
+                events.contains(com.example.foodapp.domain.model.SessionEvent.AdminRoleRevoked)
+            )
+            assertEquals(OrderStatus.CONFIRMED, orderRepo.allServerOrders().single().status)
+
+            // Cycle 2: Listener promotes back to ADMIN, then foreground demotes to CUSTOMER,
+            // then realtime re-grants ADMIN without restarting app.
+            realTime.rolesByUid[uid] = UserRole.ADMIN
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Admin)
+
+            oneShotRole = com.example.foodapp.domain.model.AuthResult.Success(UserRole.CUSTOMER)
+            manager.onAppForegrounded()
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Customer)
+
+            realTime.rolesByUid[uid] = UserRole.CUSTOMER
+            realTime.rolesByUid[uid] = UserRole.ADMIN
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Admin)
+
+            // Cycle 3: Same-UID logout -> login; stale emitter from prior session MUST be ignored.
+            val oldEmitter =
+                kotlinx.coroutines.flow.MutableSharedFlow<
+                    com.example.foodapp.domain.model.AuthResult<UserRole>
+                >(
+                    extraBufferCapacity = 4
+                )
+            staleFlowEmitter = oldEmitter
+            manager.signOut()
+            advanceUntilIdle()
+            oneShotRole = com.example.foodapp.domain.model.AuthResult.Success(UserRole.ADMIN)
+            manager.signIn("role74@example.com", "password123")
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Admin)
+
+            val freshEmitter =
+                kotlinx.coroutines.flow.MutableSharedFlow<
+                    com.example.foodapp.domain.model.AuthResult<UserRole>
+                >(
+                    extraBufferCapacity = 4
+                )
+            staleFlowEmitter = freshEmitter
+            manager.signOut()
+            advanceUntilIdle()
+            manager.signIn("role74@example.com", "password123")
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Admin)
+
+            // Stale emission from oldEmitter MUST NOT demote new session
+            oldEmitter.tryEmit(
+                com.example.foodapp.domain.model.AuthResult.Success(UserRole.CUSTOMER)
+            )
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Admin)
+
+            // Fresh emission from freshEmitter demotes immediately
+            freshEmitter.tryEmit(
+                com.example.foodapp.domain.model.AuthResult.Success(UserRole.CUSTOMER)
+            )
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Customer)
+
+            // Cycle 4: Reload error on foreground while ADMIN fails closed and advances generation
+            freshEmitter.tryEmit(
+                com.example.foodapp.domain.model.AuthResult.Success(UserRole.ADMIN)
+            )
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.Admin)
+            val genBeforeReloadError = manager.currentSessionGeneration
+            reloadFailure = com.example.foodapp.domain.model.AuthError.NetworkError
+            manager.onAppForegrounded()
+            advanceUntilIdle()
+            assertTrue(manager.sessionState.value is UserSessionState.RoleVerificationFailed)
+            assertTrue(manager.currentSessionGeneration > genBeforeReloadError)
+
+            eventJob.cancel()
+        }
+
+    @Test
+    fun task74_firebaseAuth_mapsInvalidRefreshTokenAndExpiredSessionFirebaseExceptionsToSessionExpired() {
+        val invalidRefresh =
+            IllegalStateException("An internal error has occurred. [ INVALID_REFRESH_TOKEN ]")
+        assertEquals(
+            com.example.foodapp.domain.model.AuthError.SessionExpired,
+            com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl.mapAuthException(
+                invalidRefresh,
+                isReload = true,
+            ),
+        )
+        assertEquals(
+            com.example.foodapp.domain.model.AuthError.SessionExpired,
+            com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl.mapAuthException(
+                RuntimeException("wrapped", invalidRefresh),
+                isReload = false,
+            ),
+        )
+        assertEquals(
+            com.example.foodapp.domain.model.AuthError.SessionExpired,
+            com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl.mapAuthException(
+                IllegalStateException("Server error [ TOKEN_EXPIRED ]"),
+                isReload = true,
+            ),
+        )
+        assertEquals(
+            com.example.foodapp.domain.model.AuthError.SessionExpired,
+            com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl.mapAuthException(
+                IllegalStateException("Server error [ USER_DISABLED ]"),
+                isReload = false,
+            ),
+        )
+        assertEquals(
+            com.example.foodapp.domain.model.AuthError.SessionExpired,
+            com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl.mapAuthException(
+                IllegalStateException("Server error [ USER_NOT_FOUND ]"),
+                isReload = true,
+            ),
+        )
+        assertEquals(
+            com.example.foodapp.domain.model.AuthError.Unknown,
+            com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl.mapAuthException(
+                IllegalStateException("Unrelated internal error"),
+                isReload = true,
+            ),
+        )
+    }
 }

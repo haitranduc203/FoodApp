@@ -873,7 +873,11 @@ internal constructor(
         }
 
         val activeUidBefore = currentAuthUidProvider()?.trim()
-        if (activeUidBefore.isNullOrEmpty() || activeUidBefore != cleanUid) {
+        if (
+            activeUidBefore.isNullOrEmpty() ||
+                activeUidBefore != cleanUid ||
+                request.sessionWriteGuard?.isWriteStillAuthorized() == false
+        ) {
             return OrderTransitionResult.Unauthorized
         }
         if (!isRtdbConnectedProvider()) {
@@ -914,9 +918,14 @@ internal constructor(
                 )
             }
 
-            // Re-verify active Auth UID after readSnapshotOnce suspension point (P2-02)
+            // Re-verify active Auth UID and live session generation/role after readSnapshotOnce
+            // suspension point (Task 7.3 P2-01).
             val activeUidBeforeWrite = currentAuthUidProvider()?.trim()
-            if (activeUidBeforeWrite.isNullOrEmpty() || activeUidBeforeWrite != cleanUid) {
+            if (
+                activeUidBeforeWrite.isNullOrEmpty() ||
+                    activeUidBeforeWrite != cleanUid ||
+                    request.sessionWriteGuard?.isWriteStillAuthorized() == false
+            ) {
                 return OrderTransitionResult.Unauthorized
             }
 
@@ -944,6 +953,19 @@ internal constructor(
 
             withTimeout(rtdbTimeoutMillis) {
                 suspendCancellableCoroutine<Unit> { cont ->
+                    // Final synchronous session write-guard right before handing the PATCH to
+                    // Firebase SDK (zero suspension points between check and updateChildren).
+                    // Once updateChildren is invoked, coroutine cancellation cannot recall the
+                    // network write; server state is reconciled authoritatively via live listener.
+                    val liveUid = currentAuthUidProvider()?.trim()
+                    if (
+                        liveUid.isNullOrEmpty() ||
+                            liveUid != cleanUid ||
+                            request.sessionWriteGuard?.isWriteStillAuthorized() == false
+                    ) {
+                        cont.resumeWithException(OrderSessionAbortedBeforeWriteException())
+                        return@suspendCancellableCoroutine
+                    }
                     orderRef.updateChildren(updates) { error, _ ->
                         if (!cont.isActive) return@updateChildren
                         if (error != null) {
@@ -969,6 +991,8 @@ internal constructor(
                     detail = "Order state changed concurrently",
                 )
             }
+        } catch (_: OrderSessionAbortedBeforeWriteException) {
+            OrderTransitionResult.Unauthorized
         } catch (e: TimeoutCancellationException) {
             OrderTransitionResult.Failure(code = OrderErrorCode.TIMEOUT, detail = e.message)
         } catch (e: CancellationException) {
@@ -976,6 +1000,9 @@ internal constructor(
         } catch (e: OrderRtdbErrorException) {
             when (mapDatabaseErrorCode(e.error.code)) {
                 OrderErrorCode.PERMISSION_DENIED -> {
+                    if (request.sessionWriteGuard?.isWriteStillAuthorized() == false) {
+                        return OrderTransitionResult.Unauthorized
+                    }
                     // Concurrent race (e.g., Customer cancel vs Admin confirm, or duplicate COD
                     // completion) is rejected by RTDB Rules with PERMISSION_DENIED. Re-read order
                     // state to distinguish a real status conflict from revoked authorization.
@@ -1179,6 +1206,8 @@ internal constructor(
 
     private class OrderRtdbErrorException(val error: DatabaseError) :
         Exception(error.message, error.toException())
+
+    private class OrderSessionAbortedBeforeWriteException : RuntimeException()
 
     companion object {
         const val NODE_ORDERS: String = "Orders"

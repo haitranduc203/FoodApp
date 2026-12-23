@@ -422,6 +422,9 @@ class FakeOrderRepository(
             OrderTransitionRules.eventIdForTargetStatus(request.targetStatus)
                 ?: return OrderTransitionResult.InvalidTransition("Unsupported target status")
         return mutex.withLock {
+            if (request.sessionWriteGuard?.isWriteStillAuthorized() == false) {
+                return@withLock OrderTransitionResult.Unauthorized
+            }
             val existing =
                 serverOrders[request.orderId]
                     ?: return@withLock OrderTransitionResult.Conflict(

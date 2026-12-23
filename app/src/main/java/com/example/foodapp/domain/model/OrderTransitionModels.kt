@@ -66,21 +66,56 @@ object OrderTransitionRules {
             OrderStatus.PENDING -> null
         }
 
-    private val UNICODE_WHITESPACE_REGEX =
+    /**
+     * Exact 31-codepoint blank/whitespace/separator set shared 1-to-1 with `database.rules.json`:
+     * ASCII whitespace (`U+0009..U+000D`, `U+0020`), ASCII separators (`U+001C..U+001F`), C1 NEL
+     * (`U+0085`), NBSP (`U+00A0`), Ogham (`U+1680`), Unicode spaces (`U+2000..U+200A`), ZWSP
+     * (`U+200B`), Line/Paragraph separators (`U+2028`, `U+2029`), narrow/math/ideographic spaces
+     * (`U+202F`, `U+205F`, `U+3000`), and BOM (`U+FEFF`).
+     */
+    private val BLANK_REASON_CHAR_REGEX =
         Regex(
-            "[\\s\\u000B\\u00A0\\u1680\\u2000-\\u200B\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+"
+            "[\\t\\n\\r\\f\\u000B\\u001C-\\u001F \\u0085\\u00A0\\u1680\\u2000-\\u200B\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+"
         )
 
-    private fun isAnyWhitespace(ch: Char): Boolean =
-        ch.isWhitespace() ||
-            Character.isSpaceChar(ch) ||
-            ch == '\u000B' ||
-            ch == '\u00A0' ||
-            ch == '\u200B' ||
-            ch == '\uFEFF'
+    internal fun isBlankReasonChar(ch: Char): Boolean =
+        when (ch) {
+            '\t',
+            '\n',
+            '\u000B',
+            '\u000C',
+            '\r',
+            '\u001C',
+            '\u001D',
+            '\u001E',
+            '\u001F',
+            ' ',
+            '\u0085',
+            '\u00A0',
+            '\u1680',
+            '\u200B',
+            '\u2028',
+            '\u2029',
+            '\u202F',
+            '\u205F',
+            '\u3000',
+            '\uFEFF' -> true
+            in '\u2000'..'\u200A' -> true
+            else -> false
+        }
 
     fun normalizeReason(raw: String): String =
-        raw.trim(::isAnyWhitespace).replace(UNICODE_WHITESPACE_REGEX, " ")
+        raw.trim(::isBlankReasonChar).replace(BLANK_REASON_CHAR_REGEX, " ")
+}
+
+/**
+ * Synchronous write-boundary guard evaluated immediately before handing a remote write to the
+ * Firebase SDK (after every suspension point such as pre-write server reads). Kept as a functional
+ * interface on [OrderTransitionRequest] so [com.example.foodapp.domain.repository.OrderRepository]
+ * stays decoupled from [com.example.foodapp.domain.session.UserSessionManager] without DI cycles.
+ */
+fun interface SessionWriteGuard {
+    fun isWriteStillAuthorized(): Boolean
 }
 
 data class OrderTransitionRequest(
@@ -90,6 +125,8 @@ data class OrderTransitionRequest(
     val actorUid: String,
     val actorRole: UserRole,
     val reason: String = "",
+    val expectedSessionGeneration: Long? = null,
+    val sessionWriteGuard: SessionWriteGuard? = null,
 )
 
 sealed interface OrderTransitionResult {
