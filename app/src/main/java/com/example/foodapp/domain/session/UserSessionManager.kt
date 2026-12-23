@@ -199,6 +199,9 @@ internal constructor(
     private val pendingRegistrationRef = AtomicReference<PendingRegistrationData?>(null)
     private val recentlyAuthenticatedUidRef = AtomicReference<String?>(null)
     @Volatile private var roleObserverJob: Job? = null
+    private var activeRoleObserverToken: Any? = null
+    private var activeRoleObserverUid: String? = null
+    private var activeRoleObserverGeneration: Long = -1L
     @Volatile private var activeVerificationJob: Job? = null
     @Volatile private var postDemotionProfileSyncJob: Job? = null
 
@@ -1039,6 +1042,7 @@ internal constructor(
                                     current is UserSessionState.Admin &&
                                     current.user.uid == expectedUid
                             ) {
+                                nextTransitionGeneration()
                                 stopSessionAuxJobsLocked()
                                 _sessionState.value =
                                     UserSessionState.RoleVerificationFailed(
@@ -1649,14 +1653,20 @@ internal constructor(
 
     private fun startRoleObserverLocked(user: AuthUser, generation: Long) {
         roleObserverJob?.cancel()
+        val token = Any()
+        activeRoleObserverToken = token
+        activeRoleObserverUid = user.uid
+        activeRoleObserverGeneration = generation
         roleObserverJob =
             applicationScope.launch {
                 userRepository.observeUserRole(user.uid).collect { roleRes ->
                     transitionMutex.withLock {
-                        if (currentSessionGeneration != generation) return@withLock
+                        if (activeRoleObserverToken !== token) return@withLock
+                        val expectedGen = activeRoleObserverGeneration
+                        if (currentSessionGeneration != expectedGen) return@withLock
                         applyLiveRoleUpdateLocked(
                             expectedUid = user.uid,
-                            generation = generation,
+                            generation = expectedGen,
                             roleRes = roleRes,
                         )
                     }
@@ -1664,9 +1674,26 @@ internal constructor(
             }
     }
 
+    private fun syncActiveRoleObserverGenerationLocked(
+        expectedUid: String,
+        fromGeneration: Long,
+        toGeneration: Long,
+    ) {
+        if (
+            activeRoleObserverToken != null &&
+                activeRoleObserverUid == expectedUid &&
+                activeRoleObserverGeneration == fromGeneration
+        ) {
+            activeRoleObserverGeneration = toGeneration
+        }
+    }
+
     private fun stopSessionAuxJobsLocked() {
         roleObserverJob?.cancel()
         roleObserverJob = null
+        activeRoleObserverToken = null
+        activeRoleObserverUid = null
+        activeRoleObserverGeneration = -1L
         postDemotionProfileSyncJob?.cancel()
         postDemotionProfileSyncJob = null
     }
@@ -1675,16 +1702,20 @@ internal constructor(
         expectedUid: String,
         generation: Long,
         roleRes: AuthResult<UserRole>,
-    ) {
-        if (currentSessionGeneration != generation) return
+    ): Long {
+        if (currentSessionGeneration != generation) return generation
         when (val current = _sessionState.value) {
             is UserSessionState.Admin -> {
-                if (current.user.uid != expectedUid) return
+                if (current.user.uid != expectedUid) return generation
                 when (roleRes) {
                     is AuthResult.Success -> {
                         if (roleRes.data == UserRole.CUSTOMER) {
-                            // CRITICAL (P2-02): Revoke ADMIN immediately BEFORE any network
-                            // profile sync so admin UI & back stack are cleared without delay.
+                            // CRITICAL (P2-02 / Task 7.3 P2-01): Revoke ADMIN immediately and
+                            // advance sessionGeneration BEFORE any network profile sync so both
+                            // UI/back stack and in-flight write guards invalidate immediately,
+                            // even if ADMIN is later re-granted to the same UID.
+                            val nextGen = nextTransitionGeneration()
+                            syncActiveRoleObserverGenerationLocked(expectedUid, generation, nextGen)
                             _sessionState.value =
                                 UserSessionState.Customer(
                                     user = current.user,
@@ -1693,39 +1724,48 @@ internal constructor(
                                     mergeStatus = GuestCartMergeStatus.None,
                                 )
                             _sessionEvents.tryEmit(SessionEvent.AdminRoleRevoked)
-                            schedulePostDemotionProfileSyncLocked(current.user, generation)
+                            schedulePostDemotionProfileSyncLocked(current.user, nextGen)
+                            return nextGen
                         }
                     }
                     is AuthResult.Error -> {
                         // Fail-closed: never retain ADMIN access when role verification fails.
+                        val nextGen = nextTransitionGeneration()
                         stopSessionAuxJobsLocked()
                         _sessionState.value =
                             UserSessionState.RoleVerificationFailed(current.user, roleRes.error)
+                        return nextGen
                     }
                 }
             }
             is UserSessionState.Customer -> {
-                if (current.user.uid != expectedUid) return
+                if (current.user.uid != expectedUid) return generation
                 when (roleRes) {
                     is AuthResult.Success -> {
                         if (roleRes.data == UserRole.ADMIN) {
+                            val nextGen = nextTransitionGeneration()
+                            syncActiveRoleObserverGenerationLocked(expectedUid, generation, nextGen)
                             postDemotionProfileSyncJob?.cancel()
                             postDemotionProfileSyncJob = null
                             _sessionState.value =
                                 UserSessionState.Admin(current.user, current.profile)
+                            return nextGen
                         }
                     }
                     is AuthResult.Error -> {
                         if (roleRes.error != AuthError.NetworkError) {
+                            val nextGen = nextTransitionGeneration()
                             stopSessionAuxJobsLocked()
                             _sessionState.value =
                                 UserSessionState.RoleVerificationFailed(current.user, roleRes.error)
+                            return nextGen
                         }
                     }
                 }
             }
             else -> Unit
         }
+        return generation
     }
 
     private fun schedulePostDemotionProfileSyncLocked(user: AuthUser, generation: Long) {

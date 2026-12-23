@@ -5,8 +5,11 @@ import com.example.foodapp.BuildConfig
 import com.example.foodapp.data.repository.FirebaseConnectionController
 import com.example.foodapp.data.repository.OrderServerRestConfig
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.Logger
+import com.google.firebase.database.ValueEventListener
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -66,6 +69,7 @@ object FirebaseModule {
                         BuildConfig.FIREBASE_EMULATOR_HOST,
                         BuildConfig.FIREBASE_EMULATOR_PORT,
                     )
+                    DebugEmulatorFirebaseConnectionController.installEmulatorCachedHostGuard(db)
                     cachedEmulatorDatabase = db
                 }
         }
@@ -114,6 +118,32 @@ object FirebaseModule {
          * `goOffline()` (`interrupt`) and `goOnline()` (`resume`) resets `cachedHost` to `null` so
          * the next WebSocket attempt uses the configured `HostInfo` (`10.0.2.2:<port>`).
          */
+        /**
+         * Proactively clears `PersistentConnectionImpl.cachedHost` (`"127.0.0.1:<port>"`) after
+         * every RTDB Emulator handshake (`connected == true`) and on disconnect (`connected ==
+         * false`), without ever calling `goOnline()`. That way, when `FirebaseAuth` triggers
+         * `interrupt("token_refresh")` + `resume("token_refresh")` on login/register/logout or
+         * after an idle disconnect, the SDK immediately reconnects to `10.0.2.2:<port>` instead of
+         * looping on `ECONNREFUSED` against `127.0.0.1:<port>` inside the AVD.
+         */
+        internal fun installEmulatorCachedHostGuard(firebaseDatabase: FirebaseDatabase) {
+            val configuredHost = BuildConfig.FIREBASE_EMULATOR_HOST.lowercase()
+            if (configuredHost == "127.0.0.1" || configuredHost == "localhost") {
+                return
+            }
+            firebaseDatabase
+                .getReference(".info/connected")
+                .addValueEventListener(
+                    object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            clearPoisonedEmulatorCachedHostIfNeeded(firebaseDatabase)
+                        }
+
+                        override fun onCancelled(error: DatabaseError) = Unit
+                    }
+                )
+        }
+
         internal fun clearPoisonedEmulatorCachedHostIfNeeded(firebaseDatabase: FirebaseDatabase) {
             val configuredHost = BuildConfig.FIREBASE_EMULATOR_HOST.lowercase()
             if (configuredHost == "127.0.0.1" || configuredHost == "localhost") {

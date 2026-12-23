@@ -1174,6 +1174,12 @@ class FirebaseSdkEmulatorIntegrationTest {
         )
         return FirebaseDatabase.getInstance("https://$testNs.firebaseio.com").apply {
             useEmulator(host, port)
+            FirebaseModule.DebugEmulatorFirebaseConnectionController.installEmulatorCachedHostGuard(
+                this
+            )
+            FirebaseModule.DebugEmulatorFirebaseConnectionController.installEmulatorCachedHostGuard(
+                this
+            )
         }
     }
 

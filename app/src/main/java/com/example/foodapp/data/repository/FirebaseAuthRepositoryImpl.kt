@@ -400,12 +400,39 @@ constructor(
                     }
                 }
                 else ->
-                    if (isStaleKeepAliveTransportError(e) || e is IOException) {
-                        AuthError.NetworkError
-                    } else {
-                        AuthError.Unknown
+                    when {
+                        hasExpiredSessionCause(e, isReload) -> AuthError.SessionExpired
+                        isStaleKeepAliveTransportError(e) || e is IOException ->
+                            AuthError.NetworkError
+                        else -> AuthError.Unknown
                     }
             }
+
+        internal fun hasExpiredSessionCause(e: Throwable, isReload: Boolean = false): Boolean {
+            var current: Throwable? = e
+            var depth = 0
+            while (current != null && depth < 8) {
+                val msg = current.message?.uppercase().orEmpty()
+                if (msg.isNotEmpty()) {
+                    if (
+                        msg.contains("INVALID_REFRESH_TOKEN") ||
+                            msg.contains("TOKEN_EXPIRED") ||
+                            msg.contains("USER_TOKEN_EXPIRED") ||
+                            msg.contains("INVALID_USER_TOKEN") ||
+                            msg.contains("USER_DISABLED") ||
+                            msg.contains("CREDENTIAL_TOO_OLD_LOGIN_AGAIN")
+                    ) {
+                        return true
+                    }
+                    if (isReload && msg.contains("USER_NOT_FOUND")) {
+                        return true
+                    }
+                }
+                current = current.cause
+                depth++
+            }
+            return false
+        }
 
         internal fun isStaleKeepAliveTransportError(e: Throwable): Boolean {
             var current: Throwable? = e

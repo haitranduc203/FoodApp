@@ -33,8 +33,10 @@ import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.core.ui.theme.FoodAppTheme
 import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.repository.CartRepositoryImpl
+import com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl
 import com.example.foodapp.data.repository.FirebaseUserRepositoryImpl
 import com.example.foodapp.di.CartFoundationDebugEntryPoint
+import com.example.foodapp.di.FirebaseModule
 import com.example.foodapp.domain.model.AuthError
 import com.example.foodapp.domain.model.AuthResult
 import com.example.foodapp.domain.model.AuthUser
@@ -59,6 +61,7 @@ import com.example.foodapp.domain.session.CartIsolationLockReadResult
 import com.example.foodapp.domain.session.CartIsolationLockStore
 import com.example.foodapp.domain.session.CartIsolationState
 import com.example.foodapp.domain.session.SharedPrefsCartIsolationLockStore
+import com.example.foodapp.domain.session.SharedPrefsSessionRevocationStore
 import com.example.foodapp.domain.session.UserSessionManager
 import com.example.foodapp.domain.usecase.ActiveGuestCartState
 import com.example.foodapp.domain.usecase.CalculateCartEstimateUseCase
@@ -81,7 +84,12 @@ import com.example.foodapp.feature.cart.CartScreenUiState
 import com.example.foodapp.feature.cart.CartViewModel
 import com.example.foodapp.feature.profile.ProfileScreen
 import com.example.foodapp.feature.profile.ProfileUiState
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ValueEventListener
 import dagger.hilt.android.EntryPointAccessors
 import java.net.HttpURLConnection
 import java.net.URL
@@ -94,8 +102,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -493,13 +503,12 @@ class AuthSessionAndCartMergeInstrumentedTest {
         var uid: String? = null
 
         try {
-            sessionManager.signOut()
+            ensureRtdbOnlineAndGuestReady(database, sessionManager)
             withContext(Dispatchers.IO) { db.clearAllTables() }
 
-            assertEquals(
-                AuthResult.Success(UserRole.CUSTOMER),
-                sessionManager.register("Khách Địa Chỉ", email, "0901234567", "PassAddr1"),
-            )
+            val registerRes =
+                sessionManager.register("Khách Địa Chỉ", email, "0901234567", "PassAddr1")
+            assertAuthCustomerSuccess("task51_p206.register", registerRes, sessionManager, database)
             uid = (sessionManager.sessionState.value as UserSessionState.Customer).user.uid
 
             val a =
@@ -686,15 +695,10 @@ class AuthSessionAndCartMergeInstrumentedTest {
         Unit = runBlocking {
         val appContext =
             InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val entryPoint =
-            EntryPointAccessors.fromApplication(
-                appContext,
-                CartFoundationDebugEntryPoint::class.java,
-            )
-        val authRepo = entryPoint.authRepository()
-        val userRepo = entryPoint.userRepository()
-        val globalSessionManager = entryPoint.userSessionManager()
         val suffix = UUID.randomUUID().toString().take(8)
+        val isolatedEnv = IsolatedFirebaseTestEnv(appContext, "t52_$suffix")
+        val authRepo = isolatedEnv.authRepo
+        val userRepo = isolatedEnv.userRepo
         val dbName = "task52_p101_isolation_$suffix.db"
         val emailA = "t52_a_$suffix@lovefood.test"
         val emailB = "t52_b_$suffix@lovefood.test"
@@ -707,7 +711,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
         var scope2: CoroutineScope? = null
 
         try {
-            globalSessionManager.signOut()
+            isolatedEnv.awaitReady()
             appContext.deleteDatabase(dbName)
 
             db1 =
@@ -833,7 +837,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
             runCatching { db1?.close() }
             runCatching { scope2?.cancel() }
             runCatching { db2?.close() }
-            runCatching { globalSessionManager.signOut() }
+            isolatedEnv.close()
             runCatching { appContext.deleteDatabase(dbName) }
             uidA?.let {
                 runCatching { rtdbAdminDelete("/Users/$it") }
@@ -851,15 +855,10 @@ class AuthSessionAndCartMergeInstrumentedTest {
         Unit = runBlocking {
         val appContext =
             InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val entryPoint =
-            EntryPointAccessors.fromApplication(
-                appContext,
-                CartFoundationDebugEntryPoint::class.java,
-            )
-        val authRepo = entryPoint.authRepository()
-        val userRepo = entryPoint.userRepository()
-        val globalSessionManager = entryPoint.userSessionManager()
         val suffix = UUID.randomUUID().toString().take(8)
+        val isolatedEnv = IsolatedFirebaseTestEnv(appContext, "t53_$suffix")
+        val authRepo = isolatedEnv.authRepo
+        val userRepo = isolatedEnv.userRepo
         val dbName = "task53_recovery_$suffix.db"
         val emailA = "t53_a_$suffix@lovefood.test"
         val emailB = "t53_b_$suffix@lovefood.test"
@@ -874,7 +873,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
         var scope2: CoroutineScope? = null
 
         try {
-            globalSessionManager.signOut()
+            isolatedEnv.awaitReady()
             lockStore.clearPendingOwnerKey()
             appContext.deleteDatabase(dbName)
 
@@ -1092,7 +1091,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
             runCatching { db2?.close() }
             runCatching { lockStore.clearPendingOwnerKey() }
             runCatching { appContext.deleteSharedPreferences(lockPrefsName) }
-            runCatching { globalSessionManager.signOut() }
+            isolatedEnv.close()
             runCatching { appContext.deleteDatabase(dbName) }
             uidA?.let {
                 runCatching { rtdbAdminDelete("/Users/$it") }
@@ -1334,15 +1333,10 @@ class AuthSessionAndCartMergeInstrumentedTest {
         Unit = runBlocking {
         val appContext =
             InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val entryPoint =
-            EntryPointAccessors.fromApplication(
-                appContext,
-                CartFoundationDebugEntryPoint::class.java,
-            )
-        val authRepo = entryPoint.authRepository()
-        val userRepo = entryPoint.userRepository()
-        val globalSessionManager = entryPoint.userSessionManager()
         val suffix = UUID.randomUUID().toString().take(8)
+        val isolatedEnv = IsolatedFirebaseTestEnv(appContext, "t54_$suffix")
+        val authRepo = isolatedEnv.authRepo
+        val userRepo = isolatedEnv.userRepo
         val dbName = "task54_recovery_$suffix.db"
         val lockPrefsName = "task54_lock_$suffix"
         val emailA = "t54_a_$suffix@lovefood.test"
@@ -1357,7 +1351,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
         var scope2: CoroutineScope? = null
 
         try {
-            globalSessionManager.signOut()
+            isolatedEnv.awaitReady()
             assertTrue(lockStore.clearPendingOwnerKey())
             appContext.deleteDatabase(dbName)
 
@@ -1546,8 +1540,9 @@ class AuthSessionAndCartMergeInstrumentedTest {
             runCatching { scope2?.cancel() }
             runCatching { db2?.close() }
             runCatching { lockStore.clearPendingOwnerKey() }
-            runCatching { globalSessionManager.signOut() }
+            isolatedEnv.close()
             runCatching { appContext.deleteDatabase(dbName) }
+            runCatching { appContext.deleteSharedPreferences(lockPrefsName) }
             uidA?.let {
                 runCatching { rtdbAdminDelete("/Users/$it") }
                 runCatching { rtdbAdminDelete("/Roles/$it") }
@@ -1673,15 +1668,10 @@ class AuthSessionAndCartMergeInstrumentedTest {
         Unit = runBlocking {
         val appContext =
             InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val entryPoint =
-            EntryPointAccessors.fromApplication(
-                appContext,
-                CartFoundationDebugEntryPoint::class.java,
-            )
-        val authRepo = entryPoint.authRepository()
-        val userRepo = entryPoint.userRepository()
-        val globalSessionManager = entryPoint.userSessionManager()
         val suffix = UUID.randomUUID().toString().take(8)
+        val isolatedEnv = IsolatedFirebaseTestEnv(appContext, "t55_$suffix")
+        val authRepo = isolatedEnv.authRepo
+        val userRepo = isolatedEnv.userRepo
         val dbName = "task55_isolation_$suffix.db"
         val prefsName = "task55_lock_$suffix"
         val emailA = "t55_a_$suffix@lovefood.test"
@@ -1696,7 +1686,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
         var scope3: CoroutineScope? = null
 
         try {
-            globalSessionManager.signOut()
+            isolatedEnv.awaitReady()
             appContext.deleteDatabase(dbName)
             appContext.deleteSharedPreferences(prefsName)
 
@@ -1859,7 +1849,13 @@ class AuthSessionAndCartMergeInstrumentedTest {
             manager1.signOut()
 
             // Discard gConflict cleanly as A to leave A ready for Part 2
-            assertEquals(AuthResult.Success(UserRole.CUSTOMER), manager1.signIn(emailA, "Pass55A1"))
+            val reloginARes = manager1.signIn(emailA, "Pass55A1")
+            assertAuthCustomerSuccess(
+                "task55.part1_relogin_A",
+                reloginARes,
+                manager1,
+                isolatedEnv.database,
+            )
             assertTrue(
                 manager1.discardPendingGuestCart(gConflict.sessionId) is CartOperationResult.Success
             )
@@ -1976,7 +1972,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
             runCatching { scope2?.cancel() }
             runCatching { scope3?.cancel() }
             runCatching { db2?.close() }
-            runCatching { globalSessionManager.signOut() }
+            isolatedEnv.close()
             runCatching { appContext.deleteDatabase(dbName) }
             runCatching { appContext.deleteSharedPreferences(prefsName) }
             uidA?.let {
@@ -1994,14 +1990,10 @@ class AuthSessionAndCartMergeInstrumentedTest {
     fun task56_p301_composeCartRouteWithRealRoomAndRealPrefs_retryCancelFailureResetLandscapeAndRestart() {
         val appContext =
             InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val entryPoint =
-            EntryPointAccessors.fromApplication(
-                appContext,
-                CartFoundationDebugEntryPoint::class.java,
-            )
-        val authRepo = entryPoint.authRepository()
-        val userRepo = entryPoint.userRepository()
-        val globalSessionManager = entryPoint.userSessionManager()
+        val suffix = UUID.randomUUID().toString().take(8)
+        val isolatedEnv = IsolatedFirebaseTestEnv(appContext, "t56_$suffix")
+        val authRepo = isolatedEnv.authRepo
+        val userRepo = isolatedEnv.userRepo
         val foodRepo =
             object : FoodRepository {
                 override val categoriesState: StateFlow<DataStreamState<List<Category>>> =
@@ -2018,7 +2010,6 @@ class AuthSessionAndCartMergeInstrumentedTest {
                 override fun retryStoreSettings() {}
             }
 
-        val suffix = UUID.randomUUID().toString().take(8)
         val dbName = "task56_ui_recovery_$suffix.db"
         val prefsName = "task56_ui_lock_$suffix"
         val ownerA = CartOwner.Account("uid_t56_$suffix")
@@ -2029,7 +2020,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
         var scope2: CoroutineScope? = null
 
         try {
-            runBlocking { globalSessionManager.signOut() }
+            runBlocking { isolatedEnv.awaitReady() }
             appContext.deleteDatabase(dbName)
             appContext.deleteSharedPreferences(prefsName)
 
@@ -2273,7 +2264,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
             runCatching { db1?.close() }
             runCatching { scope2?.cancel() }
             runCatching { db2?.close() }
-            runCatching { runBlocking { globalSessionManager.signOut() } }
+            isolatedEnv.close()
             runCatching { appContext.deleteDatabase(dbName) }
             runCatching { appContext.deleteSharedPreferences(prefsName) }
         }
@@ -2448,6 +2439,98 @@ class AuthSessionAndCartMergeInstrumentedTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("cart_journal_reset_dialog").assertDoesNotExist()
         assertEquals(listOf("customer:uB|3|2"), confirmedContexts)
+    }
+
+    private inner class IsolatedFirebaseTestEnv(
+        private val appContext: android.content.Context,
+        suffix: String,
+    ) {
+        private val appName = "foodapp_isolated_$suffix"
+        private val app: FirebaseApp =
+            FirebaseApp.initializeApp(appContext, FirebaseApp.getInstance().options, appName)
+        val auth: FirebaseAuth =
+            FirebaseAuth.getInstance(app).apply {
+                useEmulator(
+                    BuildConfig.FIREBASE_EMULATOR_HOST,
+                    BuildConfig.FIREBASE_AUTH_EMULATOR_PORT,
+                )
+            }
+        val database: FirebaseDatabase =
+            FirebaseDatabase.getInstance(app, BuildConfig.FIREBASE_DATABASE_URL).apply {
+                useEmulator(BuildConfig.FIREBASE_EMULATOR_HOST, BuildConfig.FIREBASE_EMULATOR_PORT)
+                FirebaseModule.DebugEmulatorFirebaseConnectionController
+                    .installEmulatorCachedHostGuard(this)
+            }
+        private val envScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val authRepo: FirebaseAuthRepositoryImpl = FirebaseAuthRepositoryImpl(auth, envScope)
+        val userRepo: FirebaseUserRepositoryImpl = FirebaseUserRepositoryImpl(database)
+
+        suspend fun awaitReady() {
+            FirebaseModule.provideFirebaseConnectionController()
+                .reconnect(database, "isolated_env_init")
+            awaitRtdbConnected(database)
+        }
+
+        fun close() {
+            runCatching { auth.signOut() }
+            runCatching { database.goOffline() }
+            runCatching { envScope.cancel() }
+            runCatching { app.delete() }
+            runCatching {
+                appContext.deleteSharedPreferences(
+                    "${SharedPrefsSessionRevocationStore.DEFAULT_PREFS_NAME}_$appName"
+                )
+            }
+            runCatching { appContext.deleteSharedPreferences("foodapp_revocation_backup_$appName") }
+        }
+    }
+
+    private suspend fun awaitRtdbConnected(database: FirebaseDatabase) {
+        withTimeout(10_000L) {
+            callbackFlow<Boolean> {
+                    val ref = database.getReference(".info/connected")
+                    val listener =
+                        object : ValueEventListener {
+                            override fun onDataChange(snapshot: DataSnapshot) {
+                                trySend(snapshot.getValue(Boolean::class.java) == true)
+                            }
+
+                            override fun onCancelled(error: DatabaseError) {
+                                trySend(false)
+                            }
+                        }
+                    ref.addValueEventListener(listener)
+                    awaitClose { ref.removeEventListener(listener) }
+                }
+                .first { it }
+        }
+    }
+
+    private suspend fun ensureRtdbOnlineAndGuestReady(
+        database: FirebaseDatabase,
+        sessionManager: UserSessionManager,
+    ) {
+        FirebaseModule.provideFirebaseConnectionController().reconnect(database, "auth_test_ready")
+        awaitRtdbConnected(database)
+        sessionManager.signOut()
+        withTimeout(10_000L) { sessionManager.sessionState.first { it is UserSessionState.Guest } }
+    }
+
+    private fun assertAuthCustomerSuccess(
+        stage: String,
+        actual: AuthResult<UserRole>,
+        sessionManager: UserSessionManager,
+        database: FirebaseDatabase,
+    ) {
+        if (actual == AuthResult.Success(UserRole.CUSTOMER)) return
+        val stateName = sessionManager.sessionState.value::class.simpleName ?: "Unknown"
+        val gen = sessionManager.currentSessionGeneration
+        val isolationName = sessionManager.cartIsolationState.value::class.simpleName ?: "Unknown"
+        val appName = runCatching { database.app.name }.getOrDefault("unknown")
+        throw AssertionError(
+            "[$stage] expected=<Success(data=CUSTOMER)> but was=<$actual> " +
+                "(sessionState=$stateName, gen=$gen, isolation=$isolationName, firebaseApp=$appName)"
+        )
     }
 
     private fun rtdbAdminDelete(path: String) {
