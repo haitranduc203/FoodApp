@@ -64,6 +64,10 @@ sealed class Screen(val route: String) {
 
     data object AdminOrders : Screen("admin/orders")
 
+    data object AdminMenu : Screen("admin/menu")
+
+    data object AdminStoreSettings : Screen("admin/settings")
+
     companion object {
         const val REDIRECT_NONE = ""
         const val REDIRECT_CART = "cart"

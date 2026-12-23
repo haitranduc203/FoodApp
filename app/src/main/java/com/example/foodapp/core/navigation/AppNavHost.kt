@@ -31,7 +31,9 @@ import com.example.foodapp.domain.model.UserRole
 import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.feature.address.AddressBookRoute
 import com.example.foodapp.feature.admin.AdminDashboardScreen
+import com.example.foodapp.feature.admin.AdminMenuRoute
 import com.example.foodapp.feature.admin.AdminOrdersRoute
+import com.example.foodapp.feature.admin.AdminStoreSettingsRoute
 import com.example.foodapp.feature.auth.ChangePasswordRoute
 import com.example.foodapp.feature.auth.ForgotPasswordRoute
 import com.example.foodapp.feature.auth.LoginRoute
@@ -99,6 +101,8 @@ fun AppNavHost(
                 val allowedForAdmin =
                     currentRoute == Screen.AdminDashboard.route ||
                         currentRoute == Screen.AdminOrders.route ||
+                        currentRoute == Screen.AdminMenu.route ||
+                        currentRoute == Screen.AdminStoreSettings.route ||
                         currentRoute == Screen.OrderDetail.route ||
                         currentRoute == Screen.Notifications.route ||
                         currentRoute == Screen.ChangePassword.route
@@ -110,7 +114,9 @@ fun AppNavHost(
             is UserSessionState.Customer -> {
                 if (
                     currentRoute == Screen.AdminDashboard.route ||
-                        currentRoute == Screen.AdminOrders.route
+                        currentRoute == Screen.AdminOrders.route ||
+                        currentRoute == Screen.AdminMenu.route ||
+                        currentRoute == Screen.AdminStoreSettings.route
                 ) {
                     navController.navigateClearingBackStack(Screen.Home.route)
                 }
@@ -120,6 +126,8 @@ fun AppNavHost(
                 val protectedForGuest =
                     currentRoute == Screen.AdminDashboard.route ||
                         currentRoute == Screen.AdminOrders.route ||
+                        currentRoute == Screen.AdminMenu.route ||
+                        currentRoute == Screen.AdminStoreSettings.route ||
                         currentRoute == Screen.Addresses.route ||
                         currentRoute == Screen.ChangePassword.route ||
                         currentRoute == Screen.Checkout.route ||
@@ -625,6 +633,16 @@ fun AppNavHost(
                                         launchSingleTop = true
                                     }
                                 },
+                                onOpenMenu = {
+                                    navController.navigate(Screen.AdminMenu.route) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onOpenStoreSettings = {
+                                    navController.navigate(Screen.AdminStoreSettings.route) {
+                                        launchSingleTop = true
+                                    }
+                                },
                                 onOpenNotifications = {
                                     navController.navigate(Screen.Notifications.route) {
                                         launchSingleTop = true
@@ -655,6 +673,22 @@ fun AppNavHost(
                                     }
                                 },
                             )
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+
+                    composable(route = Screen.AdminMenu.route) {
+                        if (sessionState is UserSessionState.Admin) {
+                            AdminMenuRoute(onBackClick = { navController.navigateUp() })
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+
+                    composable(route = Screen.AdminStoreSettings.route) {
+                        if (sessionState is UserSessionState.Admin) {
+                            AdminStoreSettingsRoute(onBackClick = { navController.navigateUp() })
                         } else {
                             SessionLoadingScreen(messageResId = R.string.session_verifying_role)
                         }

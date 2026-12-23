@@ -45,6 +45,8 @@ fun AdminDashboardScreen(
     isActionInProgress: Boolean,
     unreadNotificationCount: Int = 0,
     onOpenOrders: () -> Unit = {},
+    onOpenMenu: () -> Unit = {},
+    onOpenStoreSettings: () -> Unit = {},
     onOpenNotifications: () -> Unit = {},
     onOpenChangePassword: () -> Unit,
     onSignOut: () -> Unit,
@@ -127,9 +129,21 @@ fun AdminDashboardScreen(
                 onClick = onOpenNotifications,
                 modifier = Modifier.testTag("admin_module_notifications_card"),
             )
-            AdminPlaceholderCard(title = stringResource(R.string.admin_module_menu))
+            AdminActionCard(
+                title = stringResource(R.string.admin_module_menu),
+                badgeText = stringResource(R.string.admin_module_open),
+                badgeColor = colorResource(R.color.green),
+                onClick = onOpenMenu,
+                modifier = Modifier.testTag("admin_module_menu_card"),
+            )
+            AdminActionCard(
+                title = stringResource(R.string.admin_module_settings),
+                badgeText = stringResource(R.string.admin_module_open),
+                badgeColor = colorResource(R.color.green),
+                onClick = onOpenStoreSettings,
+                modifier = Modifier.testTag("admin_module_settings_card"),
+            )
             AdminPlaceholderCard(title = stringResource(R.string.admin_module_stats))
-            AdminPlaceholderCard(title = stringResource(R.string.admin_module_settings))
 
             FoodAppPrimaryButton(
                 text = stringResource(R.string.profile_menu_change_password),
