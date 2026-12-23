@@ -2526,6 +2526,199 @@ test("TASK-7: Orders runTransaction full-node transitions, anti-tamper items/his
     assert.deepEqual(codes, [200, 401]);
   }
 
+  // 3b. Task 7.3 P3-01: Exact 31-codepoint blank/control/Unicode whitespace table rejected across
+  // CANCELLED, REJECTED, and DELIVERY_FAILED, while valid Vietnamese multiline & 300-char succeed
+  const sharedBlankCodePoints = [
+    0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x001c, 0x001d, 0x001e, 0x001f,
+    0x0020, 0x0085, 0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004,
+    0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029,
+    0x202f, 0x205f, 0x3000, 0xfeff,
+  ];
+  const orderReasonCancel = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01";
+  const orderReasonReject = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02";
+  const orderReasonFail = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb03";
+  assert.equal(
+    (
+      await req(`/Orders/${orderReasonCancel}`, "PUT", {
+        token: custAJwt,
+        body: makeOrderWithSv(orderReasonCancel, "cust_t7_a"),
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderReasonReject}`, "PUT", {
+        token: custAJwt,
+        body: makeOrderWithSv(orderReasonReject, "cust_t7_a"),
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderReasonFail}`, "PUT", {
+        token: custAJwt,
+        body: makeOrderWithSv(orderReasonFail, "cust_t7_a"),
+      })
+    ).status,
+    200,
+  );
+  // Advance orderReasonFail to DELIVERING
+  for (const [fromSt, toSt] of [
+    ["PENDING", "CONFIRMED"],
+    ["CONFIRMED", "PREPARING"],
+    ["PREPARING", "DELIVERING"],
+  ]) {
+    assert.equal(
+      (
+        await req(`/Orders/${orderReasonFail}`, "PATCH", {
+          token: adminJwt,
+          body: {
+            status: toSt,
+            [`statusHistory/evt_${toSt.toLowerCase()}`]: {
+              eventId: `evt_${toSt.toLowerCase()}`,
+              status: toSt,
+              fromStatus: fromSt,
+              timestamp: svTs,
+              actorUid: "admin_t7",
+              actorRole: "ADMIN",
+              reason: "",
+            },
+          },
+        })
+      ).status,
+      200,
+    );
+  }
+  for (const cp of sharedBlankCodePoints) {
+    const ch = String.fromCodePoint(cp);
+    assert.equal(
+      (
+        await req(`/Orders/${orderReasonCancel}`, "PATCH", {
+          token: custAJwt,
+          body: {
+            status: "CANCELLED",
+            "statusHistory/evt_cancelled": {
+              eventId: "evt_cancelled",
+              status: "CANCELLED",
+              fromStatus: "PENDING",
+              timestamp: svTs,
+              actorUid: "cust_t7_a",
+              actorRole: "CUSTOMER",
+              reason: ch,
+            },
+          },
+        })
+      ).status,
+      401,
+      `CANCELLED must reject U+${cp.toString(16)}`,
+    );
+    assert.equal(
+      (
+        await req(`/Orders/${orderReasonReject}`, "PATCH", {
+          token: adminJwt,
+          body: {
+            status: "REJECTED",
+            "statusHistory/evt_rejected": {
+              eventId: "evt_rejected",
+              status: "REJECTED",
+              fromStatus: "PENDING",
+              timestamp: svTs,
+              actorUid: "admin_t7",
+              actorRole: "ADMIN",
+              reason: ch,
+            },
+          },
+        })
+      ).status,
+      401,
+      `REJECTED must reject U+${cp.toString(16)}`,
+    );
+    assert.equal(
+      (
+        await req(`/Orders/${orderReasonFail}`, "PATCH", {
+          token: adminJwt,
+          body: {
+            status: "DELIVERY_FAILED",
+            "statusHistory/evt_delivery_failed": {
+              eventId: "evt_delivery_failed",
+              status: "DELIVERY_FAILED",
+              fromStatus: "DELIVERING",
+              timestamp: svTs,
+              actorUid: "admin_t7",
+              actorRole: "ADMIN",
+              reason: ch,
+            },
+          },
+        })
+      ).status,
+      401,
+      `DELIVERY_FAILED must reject U+${cp.toString(16)}`,
+    );
+  }
+  // 301-char rejected, multiline Vietnamese & exact 300-char accepted
+  assert.equal(
+    (
+      await req(`/Orders/${orderReasonCancel}`, "PATCH", {
+        token: custAJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled": {
+            eventId: "evt_cancelled",
+            status: "CANCELLED",
+            fromStatus: "PENDING",
+            timestamp: svTs,
+            actorUid: "cust_t7_a",
+            actorRole: "CUSTOMER",
+            reason: "a".repeat(301),
+          },
+        },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderReasonCancel}`, "PATCH", {
+        token: custAJwt,
+        body: {
+          status: "CANCELLED",
+          "statusHistory/evt_cancelled": {
+            eventId: "evt_cancelled",
+            status: "CANCELLED",
+            fromStatus: "PENDING",
+            timestamp: svTs,
+            actorUid: "cust_t7_a",
+            actorRole: "CUSTOMER",
+            reason: "Khách bận đột xuất\nHẹn đặt lại vào buổi tối",
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await req(`/Orders/${orderReasonReject}`, "PATCH", {
+        token: adminJwt,
+        body: {
+          status: "REJECTED",
+          "statusHistory/evt_rejected": {
+            eventId: "evt_rejected",
+            status: "REJECTED",
+            fromStatus: "PENDING",
+            timestamp: svTs,
+            actorUid: "admin_t7",
+            actorRole: "ADMIN",
+            reason: "ă".repeat(300),
+          },
+        },
+      })
+    ).status,
+    200,
+  );
+
   // 4. NotificationReads/{uid}/{orderId}/{eventId}: strict owner-only read/write, leaf must be boolean true
   assert.equal(
     (
@@ -2593,4 +2786,258 @@ test("TASK-7: Orders runTransaction full-node transitions, anti-tamper items/his
   await adminRequest(RULES_TEST_NAMESPACE, "/Roles/admin_t7", "DELETE");
   await adminRequest(RULES_TEST_NAMESPACE, "/Roles/cust_t7_a", "DELETE");
   await adminRequest(RULES_TEST_NAMESPACE, "/Roles/cust_t7_b", "DELETE");
+});
+
+test("TASK-8: Category, Foods, and StoreSettings .validate rules enforce schema, FK integrity, immutable createdAt, safe imagePath, and HH:mm hours", async () => {
+  await ensureEmulatorAvailable();
+  await importSeedToEmulator({
+    emulatorUrl: TEST_EMULATOR_URL,
+    namespace: RULES_TEST_NAMESPACE,
+  });
+
+  await adminRequest(RULES_TEST_NAMESPACE, "/Roles/admin_t8", "PUT", "ADMIN");
+  await adminRequest(RULES_TEST_NAMESPACE, "/Roles/cust_t8", "PUT", "CUSTOMER");
+
+  const adminJwt = makeEmulatorJwt("admin_t8");
+  const custJwt = makeEmulatorJwt("cust_t8");
+
+  const req = async (nodePath, method = "GET", { token = null, body } = {}) => {
+    const authParam = token ? `&auth=${encodeURIComponent(token)}` : "";
+    const opts = { method, redirect: "manual" };
+    if (body !== undefined) {
+      opts.headers = { "Content-Type": "application/json" };
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(
+      `${TEST_EMULATOR_URL}${nodePath}.json?${nsQuery}${authParam}`,
+      opts,
+    );
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+
+  try {
+    // 1. Valid Admin Category create & update
+    assert.equal(
+      (
+        await req("/Category/cat_t8_ok", "PUT", {
+          token: adminJwt,
+          body: {
+            id: "cat_t8_ok",
+            name: "Đồ Nướng",
+            imagePath: "file:///android_asset/category/cat_001_pizza.png",
+          },
+        })
+      ).status,
+      200,
+    );
+
+    // Invalid Category: mismatched id, empty name, insecure http:// imagePath, extra unknown field
+    assert.equal(
+      (
+        await req("/Category/cat_t8_bad1", "PUT", {
+          token: adminJwt,
+          body: {
+            id: "wrong_id",
+            name: "Bad",
+            imagePath: "https://cdn.example.com/a.png",
+          },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/Category/cat_t8_bad2", "PUT", {
+          token: adminJwt,
+          body: {
+            id: "cat_t8_bad2",
+            name: "Bad",
+            imagePath: "http://cdn.example.com/a.png",
+          },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/Category/cat_t8_bad3", "PUT", {
+          token: adminJwt,
+          body: {
+            id: "cat_t8_bad3",
+            name: "Bad",
+            imagePath: "https://cdn.example.com/a.png",
+            unexpected: true,
+          },
+        })
+      ).status,
+      401,
+    );
+
+    // Customer & Guest cannot write Category/Foods/StoreSettings
+    assert.equal(
+      (
+        await req("/Category/cat_t8_ok/name", "PUT", {
+          token: custJwt,
+          body: "Hacked",
+        })
+      ).status,
+      401,
+    );
+
+    // 2. Valid Admin Food create with ServerValue.TIMESTAMP
+    const svTs = { ".sv": "timestamp" };
+    assert.equal(
+      (
+        await req("/Foods/food_t8_ok", "PUT", {
+          token: adminJwt,
+          body: {
+            id: "food_t8_ok",
+            categoryId: "cat_t8_ok",
+            name: "Sườn Nướng Mật Ong",
+            description: "Nướng than hoa thơm lừng",
+            priceVnd: 95000,
+            imagePath: "file:///android_asset/food/food_001.jpg",
+            preparationTimeMinutes: 20,
+            calories: 650,
+            rating: 4.9,
+            isFeatured: true,
+            isAvailable: true,
+            isActive: true,
+            createdAt: svTs,
+            updatedAt: svTs,
+          },
+        })
+      ).status,
+      200,
+    );
+
+    const createdFood = (await req("/Foods/food_t8_ok", "GET")).data;
+    assert.ok(
+      typeof createdFood.createdAt === "number" && createdFood.createdAt > 0,
+    );
+
+    // Invalid Food: non-existent categoryId FK -> 401
+    assert.equal(
+      (
+        await req("/Foods/food_t8_bad_fk", "PUT", {
+          token: adminJwt,
+          body: {
+            id: "food_t8_bad_fk",
+            categoryId: "cat_does_not_exist",
+            name: "Món Lỗi FK",
+            description: "Mô tả",
+            priceVnd: 50000,
+            imagePath: "https://cdn.example.com/a.jpg",
+            preparationTimeMinutes: 10,
+            isFeatured: false,
+            isAvailable: true,
+            isActive: true,
+            createdAt: svTs,
+            updatedAt: svTs,
+          },
+        })
+      ).status,
+      401,
+    );
+
+    // Invalid Food: fractional or zero priceVnd -> 401
+    assert.equal(
+      (
+        await req("/Foods/food_t8_ok/priceVnd", "PUT", {
+          token: adminJwt,
+          body: 50000.5,
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/Foods/food_t8_ok/priceVnd", "PUT", {
+          token: adminJwt,
+          body: 0,
+        })
+      ).status,
+      401,
+    );
+
+    // Invalid Food: mutating createdAt on existing food -> 401
+    assert.equal(
+      (
+        await req("/Foods/food_t8_ok/createdAt", "PUT", {
+          token: adminJwt,
+          body: createdFood.createdAt - 1000,
+        })
+      ).status,
+      401,
+    );
+
+    // Invalid Food: path traversal in imagePath -> 401
+    assert.equal(
+      (
+        await req("/Foods/food_t8_ok/imagePath", "PUT", {
+          token: adminJwt,
+          body: "file:///android_asset/food/../secret.jpg",
+        })
+      ).status,
+      401,
+    );
+
+    // 3. StoreSettings valid & invalid payloads
+    assert.equal(
+      (
+        await req("/StoreSettings", "PATCH", {
+          token: adminJwt,
+          body: {
+            storeName: "Bếp Nhà LoveFood T8",
+            address: "123 Lê Lợi, Q1",
+            phone: "0901234567",
+            openingTime: "07:30",
+            closingTime: "22:30",
+            timezone: "Asia/Ho_Chi_Minh",
+            isAcceptingOrders: false,
+            shippingFeeVnd: 20000,
+            freeShippingThresholdVnd: 200000,
+            minimumOrderVnd: 40000,
+            estimatedPreparationMinutes: 25,
+            updatedAt: svTs,
+          },
+        })
+      ).status,
+      200,
+    );
+
+    // Invalid StoreSettings: bad HH:mm, negative shippingFeeVnd, unknown field -> 401
+    assert.equal(
+      (
+        await req("/StoreSettings/openingTime", "PUT", {
+          token: adminJwt,
+          body: "25:99",
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/StoreSettings/shippingFeeVnd", "PUT", {
+          token: adminJwt,
+          body: -1000,
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/StoreSettings/rogueField", "PUT", {
+          token: adminJwt,
+          body: "nope",
+        })
+      ).status,
+      401,
+    );
+  } finally {
+    await adminRequest(RULES_TEST_NAMESPACE, "/Foods/food_t8_ok", "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, "/Category/cat_t8_ok", "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, "/Roles/admin_t8", "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, "/Roles/cust_t8", "DELETE");
+  }
 });
