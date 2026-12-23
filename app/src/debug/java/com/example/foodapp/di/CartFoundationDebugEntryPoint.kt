@@ -3,6 +3,7 @@ package com.example.foodapp.di
 import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.local.dao.CartDao
 import com.example.foodapp.data.local.dao.PendingCheckoutDao
+import com.example.foodapp.domain.repository.AdminCatalogRepository
 import com.example.foodapp.domain.repository.AuthRepository
 import com.example.foodapp.domain.repository.CartRepository
 import com.example.foodapp.domain.repository.FoodRepository
@@ -50,4 +51,6 @@ interface CartFoundationDebugEntryPoint {
     fun userRepository(): UserRepository
 
     fun userSessionManager(): UserSessionManager
+
+    fun adminCatalogRepository(): AdminCatalogRepository
 }

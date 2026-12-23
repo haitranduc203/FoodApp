@@ -1,10 +1,12 @@
 package com.example.foodapp.di
 
 import com.example.foodapp.data.repository.CartRepositoryImpl
+import com.example.foodapp.data.repository.FirebaseAdminCatalogRepositoryImpl
 import com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl
 import com.example.foodapp.data.repository.FirebaseOrderRepositoryImpl
 import com.example.foodapp.data.repository.FirebaseUserRepositoryImpl
 import com.example.foodapp.data.repository.FoodRepositoryImpl
+import com.example.foodapp.domain.repository.AdminCatalogRepository
 import com.example.foodapp.domain.repository.AuthRepository
 import com.example.foodapp.domain.repository.CartRepository
 import com.example.foodapp.domain.repository.FoodRepository
@@ -49,4 +51,10 @@ abstract class RepositoryModule {
     abstract fun bindOrderRepository(
         orderRepositoryImpl: FirebaseOrderRepositoryImpl
     ): OrderRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindAdminCatalogRepository(
+        adminCatalogRepositoryImpl: FirebaseAdminCatalogRepositoryImpl
+    ): AdminCatalogRepository
 }
