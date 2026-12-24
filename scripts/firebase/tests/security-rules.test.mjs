@@ -1943,8 +1943,8 @@ test("TASK-7: Orders runTransaction full-node transitions, anti-tamper items/his
     const items = {};
     for (let i = 0; i < itemCount; i++) {
       items[`item_${i}`] = {
-        foodId: i % 2 === 0 ? "food_001" : "food_002",
-        foodName: i % 2 === 0 ? "Pizza Margherita" : "Pizza Pepperoni",
+        foodId: "food_001",
+        foodName: "Pizza Margherita",
         imagePath: "file:///android_asset/food/margherita.jpg",
         unitPriceVnd: 89000,
         quantity: 1,
@@ -1954,7 +1954,8 @@ test("TASK-7: Orders runTransaction full-node transitions, anti-tamper items/his
     }
     base.items = items;
     base.subtotal = itemCount * 89000;
-    base.totalAmount = base.subtotal;
+    base.shippingFee = base.subtotal >= 150000 ? 0 : 15000;
+    base.totalAmount = base.subtotal + base.shippingFee;
     return base;
   };
 
@@ -3039,5 +3040,758 @@ test("TASK-8: Category, Foods, and StoreSettings .validate rules enforce schema,
     await adminRequest(RULES_TEST_NAMESPACE, "/Category/cat_t8_ok", "DELETE");
     await adminRequest(RULES_TEST_NAMESPACE, "/Roles/admin_t8", "DELETE");
     await adminRequest(RULES_TEST_NAMESPACE, "/Roles/cust_t8", "DELETE");
+  }
+});
+
+test("TASK-8.1 (P2-01, P2-03, P3-01): Block physical deletion, enforce validation parity, and enforce server-side checkout guards", async () => {
+  await ensureEmulatorAvailable();
+  await importSeedToEmulator({
+    emulatorUrl: TEST_EMULATOR_URL,
+    namespace: RULES_TEST_NAMESPACE,
+  });
+
+  const adminUid = "admin_t81";
+  const custUid = "cust_t81";
+  await adminRequest(
+    RULES_TEST_NAMESPACE,
+    `/Roles/${adminUid}`,
+    "PUT",
+    "ADMIN",
+  );
+  await adminRequest(
+    RULES_TEST_NAMESPACE,
+    `/Roles/${custUid}`,
+    "PUT",
+    "CUSTOMER",
+  );
+
+  const adminJwt = makeEmulatorJwt(adminUid);
+  const custJwt = makeEmulatorJwt(custUid);
+  const svTs = { ".sv": "timestamp" };
+
+  const req = async (nodePath, method = "GET", { token = null, body } = {}) => {
+    const authParam = token ? `&auth=${encodeURIComponent(token)}` : "";
+    const opts = { method, redirect: "manual" };
+    if (body !== undefined) {
+      opts.headers = { "Content-Type": "application/json" };
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(
+      `${TEST_EMULATOR_URL}${nodePath}.json?${nsQuery}${authParam}`,
+      opts,
+    );
+    const text = await res.text();
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+    return { status: res.status, data };
+  };
+
+  try {
+    // --- P2-03: Block ALL physical deletion by ADMIN (DELETE, PUT null, PATCH null, parent overwrite) ---
+    assert.equal(
+      (await req("/Category/cat_001", "DELETE", { token: adminJwt })).status,
+      401,
+    );
+    assert.equal(
+      (await req("/Category/cat_001", "PUT", { token: adminJwt, body: null }))
+        .status,
+      401,
+    );
+    assert.equal(
+      (await req("/Category", "DELETE", { token: adminJwt })).status,
+      401,
+    );
+    assert.equal(
+      (await req("/Category", "PUT", { token: adminJwt, body: {} })).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/Category", "PATCH", {
+          token: adminJwt,
+          body: { cat_001: null },
+        })
+      ).status,
+      401,
+    );
+
+    assert.equal(
+      (await req("/Foods/food_001", "DELETE", { token: adminJwt })).status,
+      401,
+    );
+    assert.equal(
+      (await req("/Foods/food_001", "PUT", { token: adminJwt, body: null }))
+        .status,
+      401,
+    );
+    assert.equal(
+      (await req("/Foods", "DELETE", { token: adminJwt })).status,
+      401,
+    );
+    assert.equal(
+      (await req("/Foods", "PUT", { token: adminJwt, body: {} })).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/Foods", "PATCH", {
+          token: adminJwt,
+          body: { food_001: null },
+        })
+      ).status,
+      401,
+    );
+
+    assert.equal(
+      (await req("/StoreSettings", "DELETE", { token: adminJwt })).status,
+      401,
+    );
+    assert.equal(
+      (await req("/StoreSettings", "PUT", { token: adminJwt, body: null }))
+        .status,
+      401,
+    );
+
+    // Multi-location root PATCH trying to delete linked category or food -> 401
+    assert.equal(
+      (
+        await req("/", "PATCH", {
+          token: adminJwt,
+          body: { "Category/cat_001": null, "Foods/food_001/name": "Tampered" },
+        })
+      ).status,
+      401,
+    );
+
+    // Verify all records still exist intact after deletion attempts
+    assert.equal((await req("/Category/cat_001/id", "GET")).data, "cat_001");
+    assert.equal(
+      (await req("/Foods/food_001/categoryId", "GET")).data,
+      "cat_001",
+    );
+    assert.equal(
+      (await req("/StoreSettings/isAcceptingOrders", "GET")).data,
+      true,
+    );
+
+    // --- P3-01: Validation parity (imagePath, opening==closing, phone, timezone) ---
+    for (const badImg of [
+      "https://",
+      "https:///only-path.png",
+      "https://user:pass@example.com/a.jpg",
+      "https://example.com/has space.jpg",
+      "file:///android_asset/",
+      "file:///android_asset/food/",
+      "file:///android_asset/food/../secret.png",
+      "file:///android_asset/food/./a.png",
+      "file:///android_asset/food/a.png?v=1",
+      "http://example.com/insecure.jpg",
+    ]) {
+      assert.equal(
+        (
+          await req("/Foods/food_001/imagePath", "PUT", {
+            token: adminJwt,
+            body: badImg,
+          })
+        ).status,
+        401,
+        `Expected 401 for bad food imagePath: ${badImg}`,
+      );
+      assert.equal(
+        (
+          await req("/Category/cat_001/imagePath", "PUT", {
+            token: adminJwt,
+            body: badImg,
+          })
+        ).status,
+        401,
+        `Expected 401 for bad category imagePath: ${badImg}`,
+      );
+    }
+    assert.equal(
+      (
+        await req("/Foods/food_001/imagePath", "PUT", {
+          token: adminJwt,
+          body: "https://cdn.example.com:8443/menu/pizza-1.jpg",
+        })
+      ).status,
+      200,
+    );
+
+    // openingTime === closingTime -> 401
+    assert.equal(
+      (
+        await req("/StoreSettings/closingTime", "PUT", {
+          token: adminJwt,
+          body: "08:00",
+        })
+      ).status,
+      401,
+    );
+    // Phone with only dashes/spaces or too few digits -> 401
+    assert.equal(
+      (
+        await req("/StoreSettings/phone", "PUT", {
+          token: adminJwt,
+          body: "--------",
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/StoreSettings/phone", "PUT", {
+          token: adminJwt,
+          body: "12345",
+        })
+      ).status,
+      401,
+    );
+    // Blank or invalid timezone -> 401
+    assert.equal(
+      (
+        await req("/StoreSettings/timezone", "PUT", {
+          token: adminJwt,
+          body: "   ",
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/StoreSettings/timezone", "PUT", {
+          token: adminJwt,
+          body: "Asia/Ho Chi Minh",
+        })
+      ).status,
+      401,
+    );
+
+    // --- P2-01: Server-side Order creation guards ---
+    const makeOrderPayload = (
+      orderId,
+      { unitPrice = 89000, qty = 1, shippingFee = 15000 } = {},
+    ) => {
+      const subtotal = unitPrice * qty;
+      return {
+        orderId,
+        userId: custUid,
+        paymentMethod: "COD",
+        paymentStatus: "UNPAID",
+        status: "PENDING",
+        subtotal,
+        shippingFee,
+        totalAmount: subtotal + shippingFee,
+        note: "Test P2-01",
+        createdAt: svTs,
+        deliveryAddress: {
+          addressId: "addr_1",
+          recipientName: "Khách T81",
+          phone: "0901234567",
+          addressLine: "123 Lê Lợi, Q1",
+          note: "",
+        },
+        items: {
+          item_0: {
+            foodId: "food_001",
+            foodName: "Pizza Margherita",
+            imagePath: "file:///android_asset/food/margherita.jpg",
+            unitPriceVnd: unitPrice,
+            quantity: qty,
+            note: "",
+            lineTotalVnd: subtotal,
+          },
+        },
+        statusHistory: {
+          evt_created: {
+            eventId: "evt_created",
+            status: "PENDING",
+            timestamp: svTs,
+            actorUid: custUid,
+            actorRole: "CUSTOMER",
+            reason: "",
+          },
+        },
+      };
+    };
+
+    // 1. Store paused -> creating order MUST be rejected (401)
+    assert.equal(
+      (
+        await req("/StoreSettings/isAcceptingOrders", "PUT", {
+          token: adminJwt,
+          body: false,
+        })
+      ).status,
+      200,
+    );
+    const pausedOrderId = "11111111-8100-4111-8111-111111111111";
+    assert.equal(
+      (
+        await req(`/Orders/${pausedOrderId}`, "PUT", {
+          token: custJwt,
+          body: makeOrderPayload(pausedOrderId),
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/StoreSettings/isAcceptingOrders", "PUT", {
+          token: adminJwt,
+          body: true,
+        })
+      ).status,
+      200,
+    );
+
+    // 2. Wrong shipping fee (0 when subtotal 89000 < 150000) -> 401
+    const badShipOrderId = "22222222-8100-4111-8111-222222222222";
+    assert.equal(
+      (
+        await req(`/Orders/${badShipOrderId}`, "PUT", {
+          token: custJwt,
+          body: makeOrderPayload(badShipOrderId, { shippingFee: 0 }),
+        })
+      ).status,
+      401,
+    );
+
+    // 3. Hidden food (isActive=false) -> 401
+    assert.equal(
+      (
+        await req("/Foods/food_001/isActive", "PUT", {
+          token: adminJwt,
+          body: false,
+        })
+      ).status,
+      200,
+    );
+    const hiddenFoodOrderId = "33333333-8100-4111-8111-333333333333";
+    assert.equal(
+      (
+        await req(`/Orders/${hiddenFoodOrderId}`, "PUT", {
+          token: custJwt,
+          body: makeOrderPayload(hiddenFoodOrderId),
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/Foods/food_001/isActive", "PUT", {
+          token: adminJwt,
+          body: true,
+        })
+      ).status,
+      200,
+    );
+
+    // 4. Below minimum order (minimumOrderVnd raised to 100000 > 89000) -> 401
+    assert.equal(
+      (
+        await req("/StoreSettings/minimumOrderVnd", "PUT", {
+          token: adminJwt,
+          body: 100000,
+        })
+      ).status,
+      200,
+    );
+    const belowMinOrderId = "44444444-8100-4111-8111-444444444444";
+    assert.equal(
+      (
+        await req(`/Orders/${belowMinOrderId}`, "PUT", {
+          token: custJwt,
+          body: makeOrderPayload(belowMinOrderId),
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/StoreSettings/minimumOrderVnd", "PUT", {
+          token: adminJwt,
+          body: 30000,
+        })
+      ).status,
+      200,
+    );
+
+    // 5. Out-of-stock food -> 401
+    assert.equal(
+      (
+        await req("/Foods/food_001/isAvailable", "PUT", {
+          token: adminJwt,
+          body: false,
+        })
+      ).status,
+      200,
+    );
+    const oosOrderId = "55555555-8100-4111-8111-555555555555";
+    assert.equal(
+      (
+        await req(`/Orders/${oosOrderId}`, "PUT", {
+          token: custJwt,
+          body: makeOrderPayload(oosOrderId),
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/Foods/food_001/isAvailable", "PUT", {
+          token: adminJwt,
+          body: true,
+        })
+      ).status,
+      200,
+    );
+
+    // 6. Valid order succeeds (200), and subsequent price/pause changes do NOT break existing order transition
+    const validOrderId = "66666666-8100-4111-8111-666666666666";
+    assert.equal(
+      (
+        await req(`/Orders/${validOrderId}`, "PUT", {
+          token: custJwt,
+          body: makeOrderPayload(validOrderId),
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await req("/StoreSettings/isAcceptingOrders", "PUT", {
+          token: adminJwt,
+          body: false,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await req("/Foods/food_001/priceVnd", "PUT", {
+          token: adminJwt,
+          body: 99000,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await req(`/Orders/${validOrderId}`, "PATCH", {
+          token: adminJwt,
+          body: {
+            status: "CONFIRMED",
+            "statusHistory/evt_confirmed": {
+              eventId: "evt_confirmed",
+              fromStatus: "PENDING",
+              status: "CONFIRMED",
+              timestamp: svTs,
+              actorUid: adminUid,
+              actorRole: "ADMIN",
+            },
+          },
+        })
+      ).status,
+      200,
+    );
+  } finally {
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      "/Orders/66666666-8100-4111-8111-666666666666",
+      "DELETE",
+    );
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${adminUid}`, "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custUid}`, "DELETE");
+  }
+});
+
+test("Task 9 (FAV-01..FAV-12): Favorites owner-only isolation, ServerValue.TIMESTAMP, hidden food guard, delete after hide, and PublicStats/BestSelling rules", async () => {
+  await ensureEmulatorAvailable();
+  await importSeedToEmulator({
+    emulatorUrl: TEST_EMULATOR_URL,
+    namespace: RULES_TEST_NAMESPACE,
+  });
+
+  const adminUid = "t9_admin_fav";
+  const custAUid = "t9_cust_fav_a";
+  const custBUid = "t9_cust_fav_b";
+  await adminRequest(
+    RULES_TEST_NAMESPACE,
+    `/Roles/${adminUid}`,
+    "PUT",
+    "ADMIN",
+  );
+  await adminRequest(
+    RULES_TEST_NAMESPACE,
+    `/Roles/${custAUid}`,
+    "PUT",
+    "CUSTOMER",
+  );
+  await adminRequest(
+    RULES_TEST_NAMESPACE,
+    `/Roles/${custBUid}`,
+    "PUT",
+    "CUSTOMER",
+  );
+
+  const adminJwt = makeEmulatorJwt(adminUid, "t9-admin@example.com");
+  const custAJwt = makeEmulatorJwt(custAUid, "t9-a@example.com");
+  const custBJwt = makeEmulatorJwt(custBUid, "t9-b@example.com");
+  const svTs = { ".sv": "timestamp" };
+
+  const req = async (
+    nodePath,
+    method,
+    { token = null, body = undefined } = {},
+  ) => {
+    const authPart = token ? `&auth=${encodeURIComponent(token)}` : "";
+    const res = await fetch(
+      `${TEST_EMULATOR_URL}${nodePath}.json?${nsQuery}${authPart}`,
+      {
+        method,
+        headers:
+          body !== undefined
+            ? { "Content-Type": "application/json; charset=utf-8" }
+            : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+    );
+    const text = await res.text();
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+    return { status: res.status, data };
+  };
+
+  try {
+    // 1. Guest denied read/write on Favorites root and child
+    assert.equal((await req("/Favorites", "GET")).status, 401);
+    assert.equal((await req(`/Favorites/${custAUid}`, "GET")).status, 401);
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_001`, "PUT", {
+          body: { foodId: "food_001", createdAt: svTs },
+        })
+      ).status,
+      401,
+    );
+
+    // 2. Customer A can add active food with ServerValue.TIMESTAMP
+    const addRes = await req(`/Favorites/${custAUid}/food_001`, "PUT", {
+      token: custAJwt,
+      body: { foodId: "food_001", createdAt: svTs },
+    });
+    assert.equal(addRes.status, 200);
+    const savedFav = (
+      await req(`/Favorites/${custAUid}/food_001`, "GET", { token: custAJwt })
+    ).data;
+    assert.equal(savedFav.foodId, "food_001");
+    assert.equal(typeof savedFav.createdAt, "number");
+
+    // 3. Idempotent re-write preserving exact createdAt succeeds
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_001`, "PUT", {
+          token: custAJwt,
+          body: { foodId: "food_001", createdAt: savedFav.createdAt },
+        })
+      ).status,
+      200,
+    );
+
+    // 4. Overwriting existing createdAt fails (immutable)
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_001`, "PUT", {
+          token: custAJwt,
+          body: { foodId: "food_001", createdAt: savedFav.createdAt - 1000 },
+        })
+      ).status,
+      401,
+    );
+
+    // 5. Spoofed client timestamp on create fails
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_002`, "PUT", {
+          token: custAJwt,
+          body: { foodId: "food_002", createdAt: 1700000000000 },
+        })
+      ).status,
+      401,
+    );
+
+    // 6. Extra field or mismatched foodId rejected
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_002`, "PUT", {
+          token: custAJwt,
+          body: { foodId: "food_002", createdAt: svTs, extra: true },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_002`, "PUT", {
+          token: custAJwt,
+          body: { foodId: "food_003", createdAt: svTs },
+        })
+      ).status,
+      401,
+    );
+
+    // 7. Non-existent or hidden (isActive=false) food cannot be added to Favorites
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_does_not_exist`, "PUT", {
+          token: custAJwt,
+          body: { foodId: "food_does_not_exist", createdAt: svTs },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/Foods/food_002/isActive", "PUT", {
+          token: adminJwt,
+          body: false,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_002`, "PUT", {
+          token: custAJwt,
+          body: { foodId: "food_002", createdAt: svTs },
+        })
+      ).status,
+      401,
+    );
+
+    // 8. Customer B and Admin cannot read/write/delete Customer A's Favorites
+    assert.equal(
+      (await req(`/Favorites/${custAUid}`, "GET", { token: custBJwt })).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_003`, "PUT", {
+          token: custBJwt,
+          body: { foodId: "food_003", createdAt: svTs },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_001`, "DELETE", {
+          token: custBJwt,
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (await req(`/Favorites/${custAUid}`, "GET", { token: adminJwt })).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_001`, "DELETE", {
+          token: adminJwt,
+        })
+      ).status,
+      401,
+    );
+
+    // 9. Owner CAN delete favorite even after Admin hides that food (isActive=false)
+    assert.equal(
+      (
+        await req("/Foods/food_001/isActive", "PUT", {
+          token: adminJwt,
+          body: false,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_001`, "DELETE", {
+          token: custAJwt,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_001`, "GET", {
+          token: custAJwt,
+        })
+      ).data,
+      null,
+    );
+
+    // 10. PublicStats/BestSelling: Guest & Customer can read, only Admin can write
+    assert.equal(
+      (
+        await req("/PublicStats/BestSelling", "PUT", {
+          token: adminJwt,
+          body: { food_003: 42 },
+        })
+      ).status,
+      200,
+    );
+    const guestStats = await req("/PublicStats/BestSelling", "GET");
+    assert.equal(guestStats.status, 200);
+    assert.deepEqual(guestStats.data, { food_003: 42 });
+    assert.equal(
+      (
+        await req("/PublicStats/BestSelling", "PUT", {
+          token: custAJwt,
+          body: { food_003: 999 },
+        })
+      ).status,
+      401,
+    );
+  } finally {
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      `/Favorites/${custAUid}`,
+      "DELETE",
+    );
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      `/Favorites/${custBUid}`,
+      "DELETE",
+    );
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      "/PublicStats/BestSelling",
+      "DELETE",
+    );
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      "/Foods/food_001/isActive",
+      "PUT",
+      true,
+    );
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      "/Foods/food_002/isActive",
+      "PUT",
+      true,
+    );
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${adminUid}`, "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custAUid}`, "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custBUid}`, "DELETE");
   }
 });

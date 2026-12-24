@@ -38,6 +38,8 @@ const TEST_NAMESPACE_REGEX =
 export const AUTHORIZED_ADMIN_WRITE_EXPRESSIONS = new Set([
   "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN'",
   'auth != null && root.child("Roles").child(auth.uid).val() === "ADMIN"',
+  "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN' && newData.exists()",
+  'auth != null && root.child("Roles").child(auth.uid).val() === "ADMIN" && newData.exists()',
 ]);
 
 export const AUTHORIZED_SELF_UID_EXPRESSIONS = new Set([
@@ -98,17 +100,23 @@ const ADMIN_WRITE_ALLOWED_PATHS = new Set([
   "StoreSettings",
   "PublicStats/BestSelling",
 ]);
+const ADMIN_ITEM_WRITE_ALLOWED_PATHS = new Set([
+  "Category/$categoryId",
+  "Foods/$foodId",
+]);
 const SELF_READ_ALLOWED_PATHS = new Set([
   "Roles/$uid",
   "Users/$uid",
   "Addresses/$uid",
   "OrderCancellations/$uid",
   "NotificationReads/$uid",
+  "Favorites/$uid",
 ]);
 const SELF_WRITE_ALLOWED_PATHS = new Set([
   "Users/$uid",
   "Addresses/$uid",
   "NotificationReads/$uid",
+  "Favorites/$uid",
 ]);
 
 export class ImportError extends Error {
@@ -555,6 +563,12 @@ export function validateRulesPolicy(parsed, sourceLabel = DEFAULT_RULES_PATH) {
           ) {
             fail(
               `Node "OrderCancellations/$uid/$orderId" has unsafe ".write" rule (${JSON.stringify(writeVal)}).`,
+            );
+          }
+        } else if (ADMIN_ITEM_WRITE_ALLOWED_PATHS.has(nodePath)) {
+          if (!isAuthorizedAdminWriteRule(writeVal)) {
+            fail(
+              `Admin item node "${nodePath}" has unsafe or non-allowlisted ".write" rule (${JSON.stringify(writeVal)}). Only boolean false or the exact admin-role check is permitted.`,
             );
           }
         } else if (
