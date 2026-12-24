@@ -332,6 +332,33 @@ internal constructor(
                 initialValue = DataStreamState.Loading,
             )
 
+    override val bestSellingCountsState: StateFlow<DataStreamState<Map<String, Long>>> =
+        callbackFlow<DataStreamState<Map<String, Long>>> {
+                val ref = firebaseDatabase.getReference(NODE_PUBLIC_STATS_BEST_SELLING)
+                val listener =
+                    object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            trySend(DataStreamState.Success(parseBestSellingSnapshot(snapshot)))
+                        }
+
+                        override fun onCancelled(error: DatabaseError) {
+                            // Popularity stats are optional fallback; never fail Search screen.
+                            LOGGER.log(
+                                Level.WARNING,
+                                "Read cancelled at /$NODE_PUBLIC_STATS_BEST_SELLING: ${error.message}",
+                            )
+                            trySend(DataStreamState.Success(emptyMap()))
+                        }
+                    }
+                ref.addValueEventListener(listener)
+                awaitClose { ref.removeEventListener(listener) }
+            }
+            .stateIn(
+                scope = applicationScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis),
+                initialValue = DataStreamState.Success(emptyMap()),
+            )
+
     override fun retryCategories() {
         verificationEpochCounter.incrementAndGet()
         startBoundedMenuResync(
@@ -1105,10 +1132,30 @@ internal constructor(
         return DataStreamState.Success(mapped)
     }
 
+    private fun parseBestSellingSnapshot(snapshot: DataSnapshot): Map<String, Long> {
+        if (!snapshot.exists()) return emptyMap()
+        val counts = LinkedHashMap<String, Long>()
+        for (child in snapshot.children) {
+            val foodId = child.key?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val raw = child.value
+            val soldCount: Long? =
+                when (raw) {
+                    is Map<*, *> -> (raw["soldCount"] as? Number)?.toLong()
+                    is Number -> raw.toLong()
+                    else -> null
+                }
+            if (soldCount != null && soldCount >= 0L) {
+                counts[foodId] = soldCount
+            }
+        }
+        return counts
+    }
+
     internal companion object {
         const val NODE_CATEGORY = "Category"
         const val NODE_FOODS = "Foods"
         const val NODE_STORE_SETTINGS = "StoreSettings"
+        const val NODE_PUBLIC_STATS_BEST_SELLING = "PublicStats/BestSelling"
         const val NODE_INFO_CONNECTED = ".info/connected"
         const val NODE_INFO_SERVER_TIME_OFFSET = ".info/serverTimeOffset"
         const val DEFAULT_STOP_TIMEOUT_MILLIS = 5_000L

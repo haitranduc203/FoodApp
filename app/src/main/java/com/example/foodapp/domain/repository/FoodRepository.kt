@@ -17,6 +17,13 @@ interface FoodRepository {
     val foodsState: StateFlow<DataStreamState<List<Food>>>
     val storeSettingsState: StateFlow<DataStreamState<StoreSettings?>>
 
+    /**
+     * Read-only shared stream of `PublicStats/BestSelling/{foodId}/soldCount` used for popularity
+     * sorting in Search (Task 9). Defaults to an empty map in test fakes when stats are absent.
+     */
+    val bestSellingCountsState: StateFlow<DataStreamState<Map<String, Long>>>
+        get() = MutableStateFlow(DataStreamState.Success(emptyMap()))
+
     val menuSyncState: StateFlow<MenuSyncState>
         get() = MutableStateFlow(MenuSyncState.Verified(0L))
 
