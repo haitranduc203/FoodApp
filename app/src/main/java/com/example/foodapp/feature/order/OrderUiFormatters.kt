@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,6 +74,8 @@ fun OrderSummaryCard(
     showRecipientInfo: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onReorderClick: (() -> Unit)? = null,
+    isReorderLoading: Boolean = false,
 ) {
     val (badgeBg, badgeFg) = orderStatusBadgeColors(order.status)
     val totalQty = remember(order.items) { order.items.sumOf { it.quantity } }
@@ -170,17 +174,41 @@ fun OrderSummaryCard(
                 } else {
                     R.string.order_payment_unpaid
                 }
-            Text(
-                text = stringResource(paymentLabelRes),
-                color =
-                    if (order.paymentStatus == PaymentStatus.PAID) {
-                        colorResource(R.color.green)
-                    } else {
-                        colorResource(R.color.orange)
-                    },
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(paymentLabelRes),
+                    color =
+                        if (order.paymentStatus == PaymentStatus.PAID) {
+                            colorResource(R.color.green)
+                        } else {
+                            colorResource(R.color.orange)
+                        },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (onReorderClick != null) {
+                    OutlinedButton(
+                        onClick = onReorderClick,
+                        enabled = !isReorderLoading,
+                        shape = RoundedCornerShape(20.dp),
+                        colors =
+                            ButtonDefaults.outlinedButtonColors(
+                                contentColor = colorResource(R.color.orange)
+                            ),
+                        modifier = Modifier.testTag("order_card_reorder_${order.orderId}"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reorder_action_button),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
         }
     }
 }

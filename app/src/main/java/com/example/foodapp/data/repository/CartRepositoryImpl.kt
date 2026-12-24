@@ -14,6 +14,8 @@ import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.CartRules
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.GuestSessionInactiveReason
+import com.example.foodapp.domain.model.ReorderCartAddition
+import com.example.foodapp.domain.model.ReorderCommitSummary
 import com.example.foodapp.domain.repository.CartRepository
 import java.util.UUID
 import javax.inject.Inject
@@ -1065,6 +1067,111 @@ internal constructor(
             throw IllegalStateException(
                 "Expected 1 active guest session parked PENDING_MERGE for sessionId=$guestSessionId, got $parked"
             )
+        }
+    }
+
+    override suspend fun addReorderItemsAtomic(
+        owner: CartOwner.Account,
+        items: List<ReorderCartAddition>,
+        isWriteStillValid: () -> Boolean,
+    ): CartOperationResult<ReorderCommitSummary> {
+        if (items.isEmpty()) {
+            return CartOperationResult.InvalidInput("Reorder items list must not be empty")
+        }
+        for (item in items) {
+            val invalidFoodReason = CartRules.validateFoodForCart(item.food)
+            if (invalidFoodReason != null) {
+                return CartOperationResult.InvalidFood(invalidFoodReason)
+            }
+            if (item.quantity < CartRules.MIN_LINE_QUANTITY) {
+                return CartOperationResult.InvalidQuantity(item.quantity)
+            }
+            if (item.quantity > CartRules.MAX_LINE_QUANTITY) {
+                return CartOperationResult.QuantityLimitExceeded(
+                    currentQuantity = 0,
+                    requestedQuantity = item.quantity,
+                )
+            }
+        }
+        if (!isWriteStillValid()) {
+            return CartOperationResult.WriteAborted
+        }
+
+        val ownerKey = owner.storageKey
+        return try {
+            transactionRunner.run {
+                if (!isWriteStillValid()) {
+                    throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
+                }
+                val now = clockMillis()
+                var addedLines = 0
+                var addedTotalQuantity = 0
+
+                for (addition in items) {
+                    if (!isWriteStillValid()) {
+                        throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
+                    }
+                    val normalizedNote = CartRules.normalizeNote(addition.normalizedNote)
+                    val existing =
+                        cartDao.findByOwnerFoodAndNote(ownerKey, addition.food.id, normalizedNote)
+                    if (existing != null) {
+                        val mergedQuantity =
+                            CartRules.addWithinLineLimit(existing.quantity, addition.quantity)
+                                ?: throw AbortOperationTransactionException(
+                                    CartOperationResult.QuantityLimitExceeded(
+                                        currentQuantity = existing.quantity,
+                                        requestedQuantity = addition.quantity,
+                                    )
+                                )
+                        val updated =
+                            existing.copy(
+                                foodName = addition.food.name,
+                                imagePath = addition.food.imagePath,
+                                unitPriceVnd = addition.food.priceVnd,
+                                quantity = mergedQuantity,
+                                updatedAt = now,
+                            )
+                        val affected = cartDao.update(updated)
+                        if (affected != 1) {
+                            throw IllegalStateException(
+                                "Expected 1 updated row for cartItemId=${existing.id}, got $affected"
+                            )
+                        }
+                    } else {
+                        val entity =
+                            CartEntity(
+                                ownerKey = ownerKey,
+                                foodId = addition.food.id,
+                                foodName = addition.food.name,
+                                imagePath = addition.food.imagePath,
+                                unitPriceVnd = addition.food.priceVnd,
+                                quantity = addition.quantity,
+                                normalizedNote = normalizedNote,
+                                createdAt = now,
+                                updatedAt = now,
+                            )
+                        cartDao.insert(entity)
+                    }
+                    addedLines++
+                    addedTotalQuantity += addition.quantity
+                }
+
+                if (!isWriteStillValid()) {
+                    throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
+                }
+                CartOperationResult.Success(
+                    ReorderCommitSummary(
+                        addedLineCount = addedLines,
+                        addedTotalQuantity = addedTotalQuantity,
+                    )
+                )
+            }
+        } catch (abort: AbortOperationTransactionException) {
+            abort.result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CartOperationResult.StorageError(e)
         }
     }
 

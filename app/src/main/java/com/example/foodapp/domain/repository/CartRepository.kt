@@ -5,6 +5,8 @@ import com.example.foodapp.domain.model.CartMergeResult
 import com.example.foodapp.domain.model.CartOperationResult
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.Food
+import com.example.foodapp.domain.model.ReorderCartAddition
+import com.example.foodapp.domain.model.ReorderCommitSummary
 import kotlinx.coroutines.flow.Flow
 
 interface CartRepository {
@@ -164,4 +166,16 @@ interface CartRepository {
             targetOwner = targetOwner,
             rejectOnPriceConflict = rejectOnPriceConflict,
         )
+
+    /**
+     * Atomically merges all reorder items into [owner]'s Room cart inside a single transaction,
+     * preserving existing cart lines and rolling back completely if any line fails validation or
+     * [isWriteStillValid] returns false.
+     */
+    suspend fun addReorderItemsAtomic(
+        owner: CartOwner.Account,
+        items: List<ReorderCartAddition>,
+        isWriteStillValid: () -> Boolean = { true },
+    ): CartOperationResult<ReorderCommitSummary> =
+        CartOperationResult.InvalidInput("Reorder atomic commit not implemented")
 }

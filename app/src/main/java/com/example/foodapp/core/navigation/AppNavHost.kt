@@ -11,7 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
@@ -40,6 +39,7 @@ import com.example.foodapp.feature.auth.LoginRoute
 import com.example.foodapp.feature.auth.RegisterRoute
 import com.example.foodapp.feature.cart.CartRoute
 import com.example.foodapp.feature.checkout.CheckoutRoute
+import com.example.foodapp.feature.favorite.FavoritesRoute
 import com.example.foodapp.feature.fooddetail.FoodDetailRoute
 import com.example.foodapp.feature.home.HomeRoute
 import com.example.foodapp.feature.itemlist.ItemListRoute
@@ -47,7 +47,7 @@ import com.example.foodapp.feature.notification.NotificationsRoute
 import com.example.foodapp.feature.order.CustomerOrdersRoute
 import com.example.foodapp.feature.order.OrderDetailRoute
 import com.example.foodapp.feature.profile.ProfileRoute
-import kotlinx.coroutines.launch
+import com.example.foodapp.feature.search.SearchRoute
 
 @Composable
 fun AppNavHost(
@@ -60,7 +60,6 @@ fun AppNavHost(
     val unreadNotificationCount by
         sessionViewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
     val resources = LocalResources.current
 
     LaunchedEffect(sessionViewModel, resources) {
@@ -133,6 +132,7 @@ fun AppNavHost(
                         currentRoute == Screen.Checkout.route ||
                         currentRoute == Screen.Orders.route ||
                         currentRoute == Screen.OrderDetail.route ||
+                        currentRoute == Screen.Favorites.route ||
                         currentRoute == Screen.Notifications.route
                 if (protectedForGuest) {
                     navController.navigateClearingBackStack(Screen.Home.route)
@@ -142,16 +142,6 @@ fun AppNavHost(
             UserSessionState.Initializing,
             is UserSessionState.VerifyingRole,
             is UserSessionState.RoleVerificationFailed -> Unit
-        }
-    }
-
-    fun showTransientNotice(messageResId: Int) {
-        coroutineScope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(
-                message = resources.getString(messageResId),
-                duration = SnackbarDuration.Short,
-            )
         }
     }
 
@@ -169,6 +159,8 @@ fun AppNavHost(
                 navController.navigate(Screen.Checkout.route) { launchSingleTop = true }
             Screen.REDIRECT_ORDERS ->
                 navController.navigate(Screen.Orders.route) { launchSingleTop = true }
+            Screen.REDIRECT_FAVORITES ->
+                navController.navigate(Screen.Favorites.route) { launchSingleTop = true }
             Screen.REDIRECT_NOTIFICATIONS ->
                 navController.navigate(Screen.Notifications.route) { launchSingleTop = true }
             Screen.REDIRECT_ADDRESSES ->
@@ -226,14 +218,24 @@ fun AppNavHost(
                             onOpenDetail = { foodId ->
                                 navController.navigate(Screen.Detail.path(foodId))
                             },
+                            onOpenSearch = {
+                                navController.navigate(Screen.Search.route) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onOpenCart = { navController.navigateToCartSingleTop() },
                             onOpenFavorites = {
                                 if (sessionState is UserSessionState.Guest) {
                                     navController.navigate(
-                                        Screen.Login.path(reason = Screen.REASON_FAVORITE)
+                                        Screen.Login.path(
+                                            redirect = Screen.REDIRECT_FAVORITES,
+                                            reason = Screen.REASON_FAVORITE,
+                                        )
                                     )
                                 } else {
-                                    showTransientNotice(R.string.feature_favorite_coming_soon)
+                                    navController.navigate(Screen.Favorites.route) {
+                                        launchSingleTop = true
+                                    }
                                 }
                             },
                             onOpenOrders = {
@@ -270,7 +272,44 @@ fun AppNavHost(
                                     }
                                 }
                             },
+                            onRequireLoginForFavorite = {
+                                navController.navigate(
+                                    Screen.Login.path(reason = Screen.REASON_FAVORITE)
+                                )
+                            },
                         )
+                    }
+
+                    composable(route = Screen.Search.route) {
+                        SearchRoute(
+                            onBackClick = { navController.navigateUp() },
+                            onOpenDetail = { foodId ->
+                                navController.navigate(Screen.Detail.path(foodId))
+                            },
+                            onRequireLoginForFavorite = {
+                                navController.navigate(
+                                    Screen.Login.path(reason = Screen.REASON_FAVORITE)
+                                )
+                            },
+                        )
+                    }
+
+                    composable(route = Screen.Favorites.route) {
+                        if (sessionState is UserSessionState.Customer) {
+                            FavoritesRoute(
+                                onBackClick = { navController.navigateUp() },
+                                onOpenDetail = { foodId ->
+                                    navController.navigate(Screen.Detail.path(foodId))
+                                },
+                                onExploreMenu = {
+                                    navController.navigate(Screen.Search.route) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                            )
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
                     }
 
                     composable(
@@ -305,14 +344,10 @@ fun AppNavHost(
                                 navController.navigate(Screen.Detail.path(nextFoodId))
                             },
                             onOpenCart = { navController.navigateToCartSingleTop() },
-                            onFavoriteClick = {
-                                if (sessionState is UserSessionState.Guest) {
-                                    navController.navigate(
-                                        Screen.Login.path(reason = Screen.REASON_FAVORITE)
-                                    )
-                                } else {
-                                    showTransientNotice(R.string.feature_favorite_coming_soon)
-                                }
+                            onRequireLoginForFavorite = {
+                                navController.navigate(
+                                    Screen.Login.path(reason = Screen.REASON_FAVORITE)
+                                )
                             },
                         )
                     }
@@ -412,6 +447,7 @@ fun AppNavHost(
                                         launchSingleTop = true
                                     }
                                 },
+                                onNavigateToCart = { navController.navigateToCartSingleTop() },
                             )
                         } else {
                             SessionLoadingScreen(messageResId = R.string.session_verifying_role)
@@ -460,6 +496,7 @@ fun AppNavHost(
                                 onBackToHome = {
                                     navController.navigateClearingBackStack(homeTarget)
                                 },
+                                onNavigateToCart = { navController.navigateToCartSingleTop() },
                             )
                         } else {
                             SessionLoadingScreen(messageResId = R.string.session_verifying_role)

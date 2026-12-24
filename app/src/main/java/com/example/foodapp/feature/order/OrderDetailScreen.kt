@@ -30,6 +30,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
@@ -80,13 +84,36 @@ import java.util.TimeZone
 fun OrderDetailRoute(
     onBackClick: () -> Unit,
     onBackToHome: () -> Unit,
+    onNavigateToCart: () -> Unit = {},
     viewModel: OrderDetailViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val reorderUiState by viewModel.reorderUiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val resources = LocalResources.current
+
+    LaunchedEffect(viewModel, resources) {
+        viewModel.reorderEvents.collect { event ->
+            when (event) {
+                is OrderDetailReorderEvent.NavigateToCart -> {
+                    onNavigateToCart()
+                }
+                is OrderDetailReorderEvent.ShowMessage -> {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = resources.getString(event.messageResId),
+                        duration = SnackbarDuration.Short,
+                    )
+                }
+            }
+        }
+    }
 
     OrderDetailScreen(
         uiState = uiState,
+        reorderUiState = reorderUiState,
+        snackbarHostState = snackbarHostState,
         onBackClick = onBackClick,
         onRetry = viewModel::retry,
         onBackToHome = onBackToHome,
@@ -98,6 +125,9 @@ fun OrderDetailRoute(
                 runCatching { context.startActivity(dialIntent) }
             }
         },
+        onRequestReorder = viewModel::requestReorder,
+        onConfirmReorder = viewModel::confirmReorder,
+        onDismissReorder = viewModel::dismissReorderDialog,
     )
 }
 
@@ -120,10 +150,16 @@ fun OrderDetailScreen(
             expectedSessionGeneration: Long,
         ) -> Unit)? =
         null,
+    reorderUiState: ReorderUiState = ReorderUiState.Idle,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    onRequestReorder: (() -> Unit)? = null,
+    onConfirmReorder: () -> Unit = {},
+    onDismissReorder: () -> Unit = {},
 ) {
     Scaffold(
         containerColor = colorResource(R.color.black2),
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             FoodAppScreenHeader(
                 title = stringResource(R.string.order_detail_title),
@@ -174,6 +210,8 @@ fun OrderDetailScreen(
                     onConfirmTransition = onConfirmTransition,
                     onConfirmTransitionWithContext = onConfirmTransitionWithContext,
                     onCallStore = onCallStore,
+                    isReorderLoading = reorderUiState is ReorderUiState.Loading,
+                    onRequestReorder = onRequestReorder,
                     modifier =
                         Modifier.fillMaxSize()
                             .padding(innerPadding)
@@ -182,6 +220,14 @@ fun OrderDetailScreen(
                 )
             }
         }
+    }
+
+    if (reorderUiState is ReorderUiState.Preview) {
+        ReorderPreviewDialog(
+            state = reorderUiState,
+            onConfirm = onConfirmReorder,
+            onDismiss = onDismissReorder,
+        )
     }
 }
 
@@ -202,6 +248,8 @@ private fun OrderDetailContent(
         ) -> Unit)?,
     onCallStore: (String) -> Unit,
     modifier: Modifier = Modifier,
+    isReorderLoading: Boolean = false,
+    onRequestReorder: (() -> Unit)? = null,
 ) {
     val order = content.order
     val formattedCreatedAt = remember(order.createdAt) { formatVietnamDateTime(order.createdAt) }
@@ -448,6 +496,20 @@ private fun OrderDetailContent(
                         }
                     }
                 }
+            }
+        }
+
+        if (content.viewerRole == UserRole.CUSTOMER && onRequestReorder != null) {
+            item(key = "order_reorder") {
+                FoodAppPrimaryButton(
+                    text = stringResource(R.string.reorder_detail_button),
+                    onClick = onRequestReorder,
+                    isLoading = isReorderLoading,
+                    enabled = !isReorderLoading && !content.isTransitioning,
+                    containerColor = colorResource(R.color.orange),
+                    contentColor = Color.Black,
+                    modifier = Modifier.testTag("order_detail_reorder_button"),
+                )
             }
         }
 

@@ -5,6 +5,10 @@ import java.net.URLEncoder
 sealed class Screen(val route: String) {
     data object Home : Screen("home")
 
+    data object Search : Screen("search")
+
+    data object Favorites : Screen("favorites")
+
     data object Items : Screen("itemsList/{id}/{title}") {
         const val ARG_ID = "id"
         const val ARG_TITLE = "title"
@@ -73,6 +77,7 @@ sealed class Screen(val route: String) {
         const val REDIRECT_CART = "cart"
         const val REDIRECT_CHECKOUT = "checkout"
         const val REDIRECT_ORDERS = "orders"
+        const val REDIRECT_FAVORITES = "favorites"
         const val REDIRECT_NOTIFICATIONS = "notifications"
         const val REDIRECT_ADDRESSES = "addresses"
         const val REDIRECT_PROFILE = "profile"

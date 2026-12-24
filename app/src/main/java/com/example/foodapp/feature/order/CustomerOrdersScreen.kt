@@ -17,11 +17,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
@@ -33,21 +39,48 @@ import com.example.foodapp.core.ui.components.EmptyStateView
 import com.example.foodapp.core.ui.components.ErrorStateView
 import com.example.foodapp.core.ui.components.FoodAppScreenHeader
 import com.example.foodapp.core.ui.components.LoadingStateView
+import com.example.foodapp.domain.model.Order
 
 @Composable
 fun CustomerOrdersRoute(
     onBackClick: () -> Unit,
     onOpenOrderDetail: (String) -> Unit,
+    onNavigateToCart: () -> Unit = {},
     viewModel: CustomerOrdersViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val reorderUiState by viewModel.reorderUiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val resources = LocalResources.current
+
+    LaunchedEffect(viewModel, resources) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is CustomerOrdersEvent.NavigateToCart -> {
+                    onNavigateToCart()
+                }
+                is CustomerOrdersEvent.ShowMessage -> {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = resources.getString(event.messageResId),
+                        duration = SnackbarDuration.Short,
+                    )
+                }
+            }
+        }
+    }
 
     CustomerOrdersScreen(
         uiState = uiState,
+        reorderUiState = reorderUiState,
+        snackbarHostState = snackbarHostState,
         onBackClick = onBackClick,
         onSelectFilter = viewModel::selectFilter,
         onRetry = viewModel::retry,
         onOpenOrderDetail = onOpenOrderDetail,
+        onReorderOrder = viewModel::requestReorder,
+        onConfirmReorder = viewModel::confirmReorder,
+        onDismissReorder = viewModel::dismissReorderDialog,
     )
 }
 
@@ -58,10 +91,16 @@ fun CustomerOrdersScreen(
     onSelectFilter: (CustomerOrderFilter) -> Unit,
     onRetry: () -> Unit,
     onOpenOrderDetail: (String) -> Unit,
+    reorderUiState: ReorderUiState = ReorderUiState.Idle,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    onReorderOrder: ((Order) -> Unit)? = null,
+    onConfirmReorder: () -> Unit = {},
+    onDismissReorder: () -> Unit = {},
 ) {
     Scaffold(
         containerColor = colorResource(R.color.black2),
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             FoodAppScreenHeader(
                 title = stringResource(R.string.orders_title),
@@ -158,6 +197,11 @@ fun CustomerOrdersScreen(
                                     order = order,
                                     showRecipientInfo = false,
                                     onClick = { onOpenOrderDetail(order.orderId) },
+                                    onReorderClick =
+                                        onReorderOrder?.let { handler -> { handler(order) } },
+                                    isReorderLoading =
+                                        reorderUiState is ReorderUiState.Loading &&
+                                            reorderUiState.orderId == order.orderId,
                                 )
                             }
                         }
@@ -165,5 +209,13 @@ fun CustomerOrdersScreen(
                 }
             }
         }
+    }
+
+    if (reorderUiState is ReorderUiState.Preview) {
+        ReorderPreviewDialog(
+            state = reorderUiState,
+            onConfirm = onConfirmReorder,
+            onDismiss = onDismissReorder,
+        )
     }
 }
