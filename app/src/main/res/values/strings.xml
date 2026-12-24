@@ -131,8 +131,6 @@
     <string name="cd_decrease_quantity">Giảm số lượng</string>
     <string name="cd_profile">Hồ sơ</string>
     <string name="cd_notifications">Thông báo</string>
-    <string name="cd_search">Tìm kiếm</string>
-    <string name="cd_favorite">Yêu thích</string>
 
     <!-- Task 5: Authentication, Session, Profile, Address & Admin -->
     <string name="session_initializing">Đang khôi phục phiên làm việc…</string>
@@ -274,7 +272,6 @@
     <string name="auth_required_favorite">Vui lòng đăng nhập để quản lý món yêu thích.</string>
     <string name="auth_required_order">Vui lòng đăng nhập để xem và theo dõi đơn hàng.</string>
     <string name="auth_required_address">Vui lòng đăng nhập để quản lý sổ địa chỉ.</string>
-    <string name="feature_favorite_coming_soon">Tính năng Yêu thích sẽ ra mắt ở giai đoạn tiếp theo.</string>
     <string name="session_admin_role_revoked">Quyền quản trị của tài khoản này đã thay đổi. Đã chuyển về giao diện khách hàng.</string>
 
     <!-- Task 6: Checkout COD, Recovery & Order Detail -->
@@ -562,4 +559,75 @@
     <string name="admin_write_error_unauthorized">Phiên quản trị không còn hợp lệ hoặc quyền ADMIN đã bị thu hồi.</string>
     <string name="admin_write_error_network">Không có kết nối máy chủ. Vui lòng kiểm tra mạng và thử lại.</string>
     <string name="admin_write_error_generic">Không thể lưu dữ liệu lên máy chủ. Vui lòng thử lại.</string>
+    <string name="admin_write_error_conflict">Dữ liệu đã được quản trị viên khác cập nhật. Vui lòng tải lại và kiểm tra trước khi lưu.</string>
+    <string name="admin_write_error_rejected_by_rules">Dữ liệu không đáp ứng quy tắc kiểm tra trên máy chủ. Vui lòng kiểm tra lại các trường đã nhập.</string>
+    <string name="admin_menu_remote_changed_banner">Bản ghi này vừa thay đổi trên máy chủ trong lúc bạn đang chỉnh sửa. Hãy tải lại để tránh ghi đè dữ liệu mới.</string>
+    <string name="admin_menu_remote_exists_banner">Bản ghi này đã tồn tại trên máy chủ với dữ liệu khác. Hãy tải lại bản mới nhất để chuyển sang chỉnh sửa mà không tạo trùng.</string>
+    <string name="admin_menu_err_reload_unavailable">Dữ liệu từ máy chủ chưa sẵn sàng. Vui lòng thử tải lại sau giây lát.</string>
+    <string name="admin_menu_err_reload_record_not_found">Chưa tìm thấy bản ghi trên máy chủ. Bản nháp vẫn được giữ nguyên để bạn kiểm tra hoặc thử tải lại.</string>
+    <string name="admin_menu_action_reload_record">Tải lại bản mới nhất</string>
+
+    <!-- Task 9: Search, Filter, Sort & Search History -->
+    <string name="search_input_placeholder">Tìm tên món (có dấu hoặc không dấu)…</string>
+    <string name="search_clear_query_cd">Xóa từ khóa</string>
+    <string name="search_history_title">Tìm kiếm gần đây</string>
+    <string name="search_history_clear_all">Xóa tất cả</string>
+    <string name="search_history_remove_cd">Xóa từ khóa %1$s</string>
+    <string name="search_filter_category_all">Tất cả danh mục</string>
+    <string name="search_filter_price_all">Mọi mức giá</string>
+    <string name="search_filter_price_under_50k">Dưới 50.000 ₫</string>
+    <string name="search_filter_price_50k_100k">50.000 – 100.000 ₫</string>
+    <string name="search_filter_price_over_100k">Trên 100.000 ₫</string>
+    <string name="search_filter_avail_all">Tất cả trạng thái</string>
+    <string name="search_filter_avail_available">Còn hàng</string>
+    <string name="search_filter_avail_out_of_stock">Tạm hết hàng</string>
+    <string name="search_sort_popular">Phổ biến</string>
+    <string name="search_sort_price_asc">Giá tăng dần</string>
+    <string name="search_sort_price_desc">Giá giảm dần</string>
+    <string name="search_reset_filters">Đặt lại bộ lọc</string>
+    <string name="search_results_count">Tìm thấy %1$d món</string>
+    <string name="search_no_results">Không tìm thấy món ăn phù hợp với từ khóa hoặc bộ lọc hiện tại.</string>
+    <string name="search_empty_menu">Thực đơn hiện chưa có món ăn nào.</string>
+    <string name="search_load_error">Không thể tải thực đơn để tìm kiếm. Vui lòng thử lại.</string>
+
+    <!-- Task 9: Favorites -->
+    <string name="favorites_title">Món yêu thích</string>
+    <string name="favorites_empty">Bạn chưa lưu món yêu thích nào.</string>
+    <string name="favorites_explore_menu">Khám phá thực đơn</string>
+    <string name="favorites_load_error">Không thể tải danh sách yêu thích. Vui lòng thử lại.</string>
+    <string name="favorites_offline_banner">Đang mất kết nối máy chủ. Thao tác thay đổi món yêu thích cần có mạng.</string>
+    <string name="favorites_unavailable_section">Món hiện ngừng phục vụ</string>
+    <string name="favorites_unavailable_item_note">Món ăn này đã bị ẩn hoặc không còn trên thực đơn.</string>
+    <string name="favorites_action_remove">Bỏ thích</string>
+    <string name="cd_favorite_add">Thêm vào yêu thích</string>
+    <string name="cd_favorite_remove">Bỏ khỏi yêu thích</string>
+    <string name="favorite_added_notice">Đã thêm vào danh sách yêu thích.</string>
+    <string name="favorite_removed_notice">Đã bỏ khỏi danh sách yêu thích.</string>
+    <string name="favorite_error_offline">Không có kết nối mạng. Không thể cập nhật yêu thích.</string>
+    <string name="favorite_error_unauthorized">Phiên đăng nhập đã thay đổi. Vui lòng thử lại.</string>
+    <string name="favorite_error_food_unavailable">Món này hiện đã ẩn nên không thể thêm vào yêu thích.</string>
+    <string name="favorite_error_generic">Không thể cập nhật danh sách yêu thích. Vui lòng thử lại.</string>
+
+    <!-- Task 9: Reorder -->
+    <string name="reorder_action_button">Đặt lại</string>
+    <string name="reorder_detail_button">Đặt lại đơn này</string>
+    <string name="reorder_dialog_title">Xác nhận đặt lại món</string>
+    <string name="reorder_dialog_subtitle">Hệ thống đã đối chiếu với thực đơn và giá hiện tại trước khi thêm vào giỏ.</string>
+    <string name="reorder_dialog_existing_cart_notice">Giỏ hàng của bạn đang có món. Các món hợp lệ sẽ được gộp thêm vào giỏ hiện tại.</string>
+    <string name="reorder_dialog_pending_checkout_blocked">Bạn đang có đơn chờ xác nhận thanh toán. Hãy hoàn tất hoặc hủy giao dịch đang chờ trước khi đặt lại.</string>
+    <string name="reorder_dialog_no_addable_items">Không có món nào trong đơn này có thể thêm vào giỏ lúc này.</string>
+    <string name="reorder_dialog_estimated_subtotal">Tạm tính phần thêm vào giỏ: %1$s</string>
+    <string name="reorder_dialog_confirm_button">Thêm vào giỏ hàng</string>
+    <string name="reorder_dialog_close_button">Đóng</string>
+    <string name="reorder_status_available">Sẵn sàng • %1$s × %2$d</string>
+    <string name="reorder_status_price_changed">Giá đổi: %1$s → %2$s (× %3$d)</string>
+    <string name="reorder_status_quantity_capped">Giỏ đang có %1$d, chỉ thêm được %2$d/%3$d (tối đa 99)</string>
+    <string name="reorder_status_quantity_limit">Giỏ đã đạt tối đa 99 phần — không thể thêm</string>
+    <string name="reorder_status_out_of_stock">Tạm hết hàng — sẽ bỏ qua</string>
+    <string name="reorder_status_hidden">Món đã ẩn hoặc ngừng bán — sẽ bỏ qua</string>
+    <string name="reorder_item_note_prefix">Ghi chú: %1$s</string>
+    <string name="reorder_notice_menu_changed">Thực đơn hoặc giá vừa thay đổi. Vui lòng kiểm tra lại danh sách trước khi xác nhận.</string>
+    <string name="reorder_error_unverified">Thực đơn chưa đồng bộ trực tuyến. Vui lòng đợi kết nối rồi thử lại.</string>
+    <string name="reorder_error_unauthorized">Không có quyền đặt lại đơn hàng này hoặc phiên đăng nhập đã thay đổi.</string>
+    <string name="reorder_error_storage">Không thể cập nhật giỏ hàng cục bộ. Vui lòng thử lại.</string>
 </resources>
