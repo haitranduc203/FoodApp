@@ -5,6 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.foodapp.R
+import com.example.foodapp.domain.model.AdminCatalogValidators
 import com.example.foodapp.domain.model.AdminCategoryDraft
 import com.example.foodapp.domain.model.AdminFoodDraft
 import com.example.foodapp.domain.model.AdminFoodStatusFilter
@@ -42,6 +43,7 @@ data class AdminMenuEditorState(
     val categoryDraft: AdminCategoryDraft? = null,
     val foodDraft: AdminFoodDraft? = null,
     val pendingHideFood: Food? = null,
+    val hasRemoteChangeWhileEditing: Boolean = false,
     val formErrorResId: Int? = null,
     val isSubmitting: Boolean = false,
     val busyFoodIds: Set<String> = emptySet(),
@@ -108,7 +110,8 @@ constructor(
 
     init {
         // Strictly clear all drafts/dialogs whenever session changes, logs out, or loses ADMIN,
-        // even if the UI temporarily stops collecting (e.g. backgrounded).
+        // even if the UI temporarily stops collecting (e.g. backgrounded). Restore persisted
+        // create drafts ONLY when the verified Admin UID matches the saved draft owner.
         viewModelScope.launch {
             combine(userSessionManager.sessionState, userSessionManager.sessionGenerationFlow) {
                     session,
@@ -117,16 +120,60 @@ constructor(
                 }
                 .collect { (session, gen) ->
                     val adminUid = (session as? UserSessionState.Admin)?.user?.uid
+                    val savedOwner = savedStateHandle.get<String>(KEY_DRAFT_OWNER_UID)
                     if (
                         adminUid == null ||
                             (boundAdminUid != null &&
-                                (boundAdminUid != adminUid || boundSessionGeneration != gen))
+                                (boundAdminUid != adminUid || boundSessionGeneration != gen)) ||
+                            (savedOwner != null && savedOwner != adminUid)
                     ) {
                         clearAllDrafts()
+                    } else if (boundAdminUid == null && savedOwner == adminUid) {
+                        restorePersistedCreateDraftForOwner(adminUid)
                     }
                     boundAdminUid = adminUid
                     boundSessionGeneration = if (adminUid != null) gen else -1L
                 }
+        }
+
+        // Detect concurrent edits from another Admin session while Category or Food editor is open.
+        viewModelScope.launch {
+            foodRepository.categoriesState.collect { stream ->
+                val categories = (stream as? DataStreamState.Success)?.data ?: return@collect
+                _editorState.update { state ->
+                    val draft = state.categoryDraft ?: return@update state
+                    val editId = draft.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@update state
+                    val remote = categories.firstOrNull { it.id == editId }
+                    val changed =
+                        remote == null ||
+                            (draft.baseName != null && remote.name != draft.baseName) ||
+                            (draft.baseImagePath != null && remote.imagePath != draft.baseImagePath)
+                    if (changed && !state.hasRemoteChangeWhileEditing) {
+                        state.copy(hasRemoteChangeWhileEditing = true)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            foodRepository.foodsState.collect { stream ->
+                val foods = (stream as? DataStreamState.Success)?.data ?: return@collect
+                _editorState.update { state ->
+                    val draft = state.foodDraft ?: return@update state
+                    val editId = draft.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@update state
+                    val remote = foods.firstOrNull { it.id == editId }
+                    val base = draft.baseSnapshot
+                    val changed =
+                        remote == null || (base != null && hasFoodContentChanged(remote, base))
+                    if (changed && !state.hasRemoteChangeWhileEditing) {
+                        state.copy(hasRemoteChangeWhileEditing = true)
+                    } else {
+                        state
+                    }
+                }
+            }
         }
     }
 
@@ -252,12 +299,25 @@ constructor(
     }
 
     fun openAddCategory() {
-        if (currentVerifiedAdmin() == null) return
+        val (uid, _) = currentVerifiedAdmin() ?: return
+        val restored = restoreCategoryDraftFromSavedState(uid)
+        val draft =
+            restored
+                ?: AdminCategoryDraft(
+                    createId =
+                        savedStateHandle.get<String>(KEY_PENDING_CREATE_CATEGORY_ID)?.takeIf {
+                            it.isNotBlank()
+                        }
+                            ?: com.example.foodapp.domain.model.AdminCatalogIdGenerator
+                                .newCategoryId()
+                )
+        persistCategoryCreateDraft(uid, draft)
         _editorState.update {
             it.copy(
-                categoryDraft = AdminCategoryDraft(),
+                categoryDraft = draft,
                 foodDraft = null,
                 pendingHideFood = null,
+                hasRemoteChangeWhileEditing = false,
                 formErrorResId = null,
             )
         }
@@ -265,6 +325,7 @@ constructor(
 
     fun openEditCategory(category: Category) {
         if (currentVerifiedAdmin() == null) return
+        clearPersistedCreateDrafts()
         _editorState.update {
             it.copy(
                 categoryDraft =
@@ -272,23 +333,75 @@ constructor(
                         id = category.id,
                         name = category.name,
                         imagePath = category.imagePath,
+                        baseName = category.name,
+                        baseImagePath = category.imagePath,
                     ),
                 foodDraft = null,
                 pendingHideFood = null,
+                hasRemoteChangeWhileEditing = false,
                 formErrorResId = null,
             )
         }
     }
 
+    fun reloadEditingCategoryFromServer() {
+        val state = _editorState.value
+        val draft = state.categoryDraft ?: return
+        if (state.isSubmitting) return
+        if (currentVerifiedAdmin() == null) {
+            clearAllDrafts()
+            _messages.tryEmit(R.string.admin_write_error_unauthorized)
+            return
+        }
+        val targetId =
+            draft.id?.trim()?.takeIf { it.isNotEmpty() }
+                ?: draft.createId.trim().takeIf { it.isNotEmpty() }
+                ?: return
+        if (!foodRepository.isRtdbConnected.value) {
+            _editorState.update { it.copy(formErrorResId = R.string.admin_write_error_network) }
+            return
+        }
+        val stream = foodRepository.categoriesState.value
+        if (stream !is DataStreamState.Success) {
+            if (stream is DataStreamState.Error) {
+                foodRepository.retryMenuSync()
+            }
+            _editorState.update {
+                it.copy(formErrorResId = R.string.admin_menu_err_reload_unavailable)
+            }
+            return
+        }
+        val latest = stream.data.firstOrNull { it.id == targetId }
+        if (latest == null) {
+            _editorState.update {
+                it.copy(formErrorResId = R.string.admin_menu_err_reload_record_not_found)
+            }
+            return
+        }
+        openEditCategory(latest)
+    }
+
     fun updateCategoryDraft(transform: (AdminCategoryDraft) -> AdminCategoryDraft) {
+        val uid = currentVerifiedAdmin()?.first
         _editorState.update { state ->
             val current = state.categoryDraft ?: return@update state
-            state.copy(categoryDraft = transform(current), formErrorResId = null)
+            val updated = transform(current)
+            if (uid != null && updated.id.isNullOrBlank()) {
+                persistCategoryCreateDraft(uid, updated)
+            }
+            state.copy(categoryDraft = updated, formErrorResId = null)
         }
     }
 
     fun dismissCategoryEditor() {
-        _editorState.update { it.copy(categoryDraft = null, formErrorResId = null) }
+        clearPersistedCreateDrafts()
+        _editorState.update {
+            it.copy(
+                categoryDraft = null,
+                hasRemoteChangeWhileEditing = false,
+                formErrorResId = null,
+            )
+        }
     }
 
     fun submitCategory() {
@@ -302,6 +415,27 @@ constructor(
                     _messages.tryEmit(R.string.admin_write_error_unauthorized)
                     return
                 }
+        val editId = draft.id?.trim()?.takeIf { it.isNotEmpty() }
+        if (editId != null) {
+            val remote =
+                (foodRepository.categoriesState.value as? DataStreamState.Success)
+                    ?.data
+                    ?.firstOrNull { it.id == editId }
+            val remoteChanged =
+                state.hasRemoteChangeWhileEditing ||
+                    remote == null ||
+                    (draft.baseName != null && remote.name != draft.baseName) ||
+                    (draft.baseImagePath != null && remote.imagePath != draft.baseImagePath)
+            if (remoteChanged) {
+                _editorState.update {
+                    it.copy(
+                        hasRemoteChangeWhileEditing = true,
+                        formErrorResId = R.string.admin_write_error_conflict,
+                    )
+                }
+                return
+            }
+        }
         _editorState.update { it.copy(isSubmitting = true, formErrorResId = null) }
         viewModelScope.launch {
             val result =
@@ -317,13 +451,20 @@ constructor(
                 successMsgResId =
                     if (draft.id.isNullOrBlank()) R.string.admin_menu_category_created
                     else R.string.admin_menu_category_updated,
-                closeOnSuccess = { it.copy(categoryDraft = null, formErrorResId = null) },
+                closeOnSuccess = {
+                    clearPersistedCreateDrafts()
+                    it.copy(
+                        categoryDraft = null,
+                        hasRemoteChangeWhileEditing = false,
+                        formErrorResId = null,
+                    )
+                },
             )
         }
     }
 
     fun openAddFood(defaultCategoryId: String? = null) {
-        if (currentVerifiedAdmin() == null) return
+        val (uid, _) = currentVerifiedAdmin() ?: return
         val fallbackCategoryId =
             defaultCategoryId
                 ?: _selectedCategoryId.value
@@ -332,11 +473,23 @@ constructor(
                     ?.firstOrNull()
                     ?.id
                 ?: ""
+        val restored = restoreFoodDraftFromSavedState(uid)
+        val draft =
+            restored
+                ?: AdminFoodDraft(
+                    categoryId = fallbackCategoryId,
+                    createId =
+                        savedStateHandle.get<String>(KEY_PENDING_CREATE_FOOD_ID)?.takeIf {
+                            it.isNotBlank()
+                        } ?: com.example.foodapp.domain.model.AdminCatalogIdGenerator.newFoodId(),
+                )
+        persistFoodCreateDraft(uid, draft)
         _editorState.update {
             it.copy(
-                foodDraft = AdminFoodDraft(categoryId = fallbackCategoryId),
+                foodDraft = draft,
                 categoryDraft = null,
                 pendingHideFood = null,
+                hasRemoteChangeWhileEditing = false,
                 formErrorResId = null,
             )
         }
@@ -344,6 +497,7 @@ constructor(
 
     fun openEditFood(food: Food) {
         if (currentVerifiedAdmin() == null) return
+        clearPersistedCreateDrafts()
         _editorState.update {
             it.copy(
                 foodDraft =
@@ -361,23 +515,71 @@ constructor(
                         isAvailable = food.isAvailable,
                         isFeatured = food.isFeatured,
                         existingCreatedAt = food.createdAt,
+                        baseUpdatedAt = food.updatedAt,
+                        baseSnapshot = food,
                     ),
                 categoryDraft = null,
                 pendingHideFood = null,
+                hasRemoteChangeWhileEditing = false,
                 formErrorResId = null,
             )
         }
     }
 
+    fun reloadEditingFoodFromServer() {
+        val state = _editorState.value
+        val draft = state.foodDraft ?: return
+        if (state.isSubmitting) return
+        if (currentVerifiedAdmin() == null) {
+            clearAllDrafts()
+            _messages.tryEmit(R.string.admin_write_error_unauthorized)
+            return
+        }
+        val targetId =
+            draft.id?.trim()?.takeIf { it.isNotEmpty() }
+                ?: draft.createId.trim().takeIf { it.isNotEmpty() }
+                ?: return
+        if (!foodRepository.isRtdbConnected.value) {
+            _editorState.update { it.copy(formErrorResId = R.string.admin_write_error_network) }
+            return
+        }
+        val stream = foodRepository.foodsState.value
+        if (stream !is DataStreamState.Success) {
+            if (stream is DataStreamState.Error) {
+                foodRepository.retryMenuSync()
+            }
+            _editorState.update {
+                it.copy(formErrorResId = R.string.admin_menu_err_reload_unavailable)
+            }
+            return
+        }
+        val latest = stream.data.firstOrNull { it.id == targetId }
+        if (latest == null) {
+            _editorState.update {
+                it.copy(formErrorResId = R.string.admin_menu_err_reload_record_not_found)
+            }
+            return
+        }
+        openEditFood(latest)
+    }
+
     fun updateFoodDraft(transform: (AdminFoodDraft) -> AdminFoodDraft) {
+        val uid = currentVerifiedAdmin()?.first
         _editorState.update { state ->
             val current = state.foodDraft ?: return@update state
-            state.copy(foodDraft = transform(current), formErrorResId = null)
+            val updated = transform(current)
+            if (uid != null && updated.id.isNullOrBlank()) {
+                persistFoodCreateDraft(uid, updated)
+            }
+            state.copy(foodDraft = updated, formErrorResId = null)
         }
     }
 
     fun dismissFoodEditor() {
-        _editorState.update { it.copy(foodDraft = null, formErrorResId = null) }
+        clearPersistedCreateDrafts()
+        _editorState.update {
+            it.copy(foodDraft = null, hasRemoteChangeWhileEditing = false, formErrorResId = null)
+        }
     }
 
     fun submitFood() {
@@ -391,6 +593,27 @@ constructor(
                     _messages.tryEmit(R.string.admin_write_error_unauthorized)
                     return
                 }
+        val editId = draft.id?.trim()?.takeIf { it.isNotEmpty() }
+        if (editId != null) {
+            val remote =
+                (foodRepository.foodsState.value as? DataStreamState.Success)?.data?.firstOrNull {
+                    it.id == editId
+                }
+            val base = draft.baseSnapshot
+            val remoteChanged =
+                state.hasRemoteChangeWhileEditing ||
+                    remote == null ||
+                    (base != null && hasFoodContentChanged(remote, base))
+            if (remoteChanged) {
+                _editorState.update {
+                    it.copy(
+                        hasRemoteChangeWhileEditing = true,
+                        formErrorResId = R.string.admin_write_error_conflict,
+                    )
+                }
+                return
+            }
+        }
         _editorState.update { it.copy(isSubmitting = true, formErrorResId = null) }
         viewModelScope.launch {
             val result =
@@ -406,7 +629,14 @@ constructor(
                 successMsgResId =
                     if (draft.id.isNullOrBlank()) R.string.admin_menu_food_created
                     else R.string.admin_menu_food_updated,
-                closeOnSuccess = { it.copy(foodDraft = null, formErrorResId = null) },
+                closeOnSuccess = {
+                    clearPersistedCreateDrafts()
+                    it.copy(
+                        foodDraft = null,
+                        hasRemoteChangeWhileEditing = false,
+                        formErrorResId = null,
+                    )
+                },
             )
         }
     }
@@ -509,7 +739,11 @@ constructor(
             }
             is AdminWriteResult.Conflict -> {
                 _editorState.update {
-                    it.copy(isSubmitting = false, formErrorResId = result.messageResId)
+                    it.copy(
+                        isSubmitting = false,
+                        hasRemoteChangeWhileEditing = true,
+                        formErrorResId = result.messageResId,
+                    )
                 }
             }
             AdminWriteResult.Unauthorized -> {
@@ -547,7 +781,129 @@ constructor(
     }
 
     private fun clearAllDrafts() {
+        clearPersistedCreateDrafts()
         _editorState.value = AdminMenuEditorState()
+    }
+
+    private fun persistCategoryCreateDraft(ownerUid: String, draft: AdminCategoryDraft) {
+        clearPersistedCreateDrafts()
+        savedStateHandle[KEY_DRAFT_OWNER_UID] = ownerUid
+        savedStateHandle[KEY_DRAFT_TYPE] = DRAFT_TYPE_CATEGORY
+        savedStateHandle[KEY_PENDING_CREATE_CATEGORY_ID] = draft.createId
+        savedStateHandle[KEY_DRAFT_CAT_NAME] = draft.name
+        savedStateHandle[KEY_DRAFT_CAT_IMAGE] = draft.imagePath
+    }
+
+    private fun persistFoodCreateDraft(ownerUid: String, draft: AdminFoodDraft) {
+        clearPersistedCreateDrafts()
+        savedStateHandle[KEY_DRAFT_OWNER_UID] = ownerUid
+        savedStateHandle[KEY_DRAFT_TYPE] = DRAFT_TYPE_FOOD
+        savedStateHandle[KEY_PENDING_CREATE_FOOD_ID] = draft.createId
+        savedStateHandle[KEY_DRAFT_FOOD_CATEGORY_ID] = draft.categoryId
+        savedStateHandle[KEY_DRAFT_FOOD_NAME] = draft.name
+        savedStateHandle[KEY_DRAFT_FOOD_DESC] = draft.description
+        savedStateHandle[KEY_DRAFT_FOOD_PRICE] = draft.priceVndText
+        savedStateHandle[KEY_DRAFT_FOOD_IMAGE] = draft.imagePath
+        savedStateHandle[KEY_DRAFT_FOOD_PREP] = draft.preparationTimeMinutesText
+        savedStateHandle[KEY_DRAFT_FOOD_CALORIES] = draft.caloriesText
+        savedStateHandle[KEY_DRAFT_FOOD_RATING] = draft.ratingText
+        savedStateHandle[KEY_DRAFT_FOOD_ACTIVE] = draft.isActive
+        savedStateHandle[KEY_DRAFT_FOOD_AVAILABLE] = draft.isAvailable
+        savedStateHandle[KEY_DRAFT_FOOD_FEATURED] = draft.isFeatured
+    }
+
+    private fun restoreCategoryDraftFromSavedState(ownerUid: String): AdminCategoryDraft? {
+        if (
+            savedStateHandle.get<String>(KEY_DRAFT_OWNER_UID) != ownerUid ||
+                savedStateHandle.get<String>(KEY_DRAFT_TYPE) != DRAFT_TYPE_CATEGORY
+        ) {
+            return null
+        }
+        val createId =
+            savedStateHandle.get<String>(KEY_PENDING_CREATE_CATEGORY_ID)?.takeIf { it.isNotBlank() }
+                ?: return null
+        return AdminCategoryDraft(
+            name = savedStateHandle.get<String>(KEY_DRAFT_CAT_NAME).orEmpty(),
+            imagePath = savedStateHandle.get<String>(KEY_DRAFT_CAT_IMAGE).orEmpty(),
+            createId = createId,
+        )
+    }
+
+    private fun restoreFoodDraftFromSavedState(ownerUid: String): AdminFoodDraft? {
+        if (
+            savedStateHandle.get<String>(KEY_DRAFT_OWNER_UID) != ownerUid ||
+                savedStateHandle.get<String>(KEY_DRAFT_TYPE) != DRAFT_TYPE_FOOD
+        ) {
+            return null
+        }
+        val createId =
+            savedStateHandle.get<String>(KEY_PENDING_CREATE_FOOD_ID)?.takeIf { it.isNotBlank() }
+                ?: return null
+        return AdminFoodDraft(
+            categoryId = savedStateHandle.get<String>(KEY_DRAFT_FOOD_CATEGORY_ID).orEmpty(),
+            name = savedStateHandle.get<String>(KEY_DRAFT_FOOD_NAME).orEmpty(),
+            description = savedStateHandle.get<String>(KEY_DRAFT_FOOD_DESC).orEmpty(),
+            priceVndText = savedStateHandle.get<String>(KEY_DRAFT_FOOD_PRICE).orEmpty(),
+            imagePath = savedStateHandle.get<String>(KEY_DRAFT_FOOD_IMAGE).orEmpty(),
+            preparationTimeMinutesText = savedStateHandle.get<String>(KEY_DRAFT_FOOD_PREP) ?: "15",
+            caloriesText = savedStateHandle.get<String>(KEY_DRAFT_FOOD_CALORIES).orEmpty(),
+            ratingText = savedStateHandle.get<String>(KEY_DRAFT_FOOD_RATING).orEmpty(),
+            isActive = savedStateHandle.get<Boolean>(KEY_DRAFT_FOOD_ACTIVE) ?: true,
+            isAvailable = savedStateHandle.get<Boolean>(KEY_DRAFT_FOOD_AVAILABLE) ?: true,
+            isFeatured = savedStateHandle.get<Boolean>(KEY_DRAFT_FOOD_FEATURED) ?: false,
+            createId = createId,
+        )
+    }
+
+    private fun restorePersistedCreateDraftForOwner(ownerUid: String) {
+        if (_editorState.value.categoryDraft != null || _editorState.value.foodDraft != null) return
+        when (savedStateHandle.get<String>(KEY_DRAFT_TYPE)) {
+            DRAFT_TYPE_CATEGORY -> {
+                val restored = restoreCategoryDraftFromSavedState(ownerUid) ?: return
+                _editorState.update { it.copy(categoryDraft = restored) }
+            }
+            DRAFT_TYPE_FOOD -> {
+                val restored = restoreFoodDraftFromSavedState(ownerUid) ?: return
+                _editorState.update { it.copy(foodDraft = restored) }
+            }
+        }
+    }
+
+    private fun clearPersistedCreateDrafts() {
+        listOf(
+                KEY_DRAFT_OWNER_UID,
+                KEY_DRAFT_TYPE,
+                KEY_PENDING_CREATE_CATEGORY_ID,
+                KEY_PENDING_CREATE_FOOD_ID,
+                KEY_DRAFT_CAT_NAME,
+                KEY_DRAFT_CAT_IMAGE,
+                KEY_DRAFT_FOOD_CATEGORY_ID,
+                KEY_DRAFT_FOOD_NAME,
+                KEY_DRAFT_FOOD_DESC,
+                KEY_DRAFT_FOOD_PRICE,
+                KEY_DRAFT_FOOD_IMAGE,
+                KEY_DRAFT_FOOD_PREP,
+                KEY_DRAFT_FOOD_CALORIES,
+                KEY_DRAFT_FOOD_RATING,
+                KEY_DRAFT_FOOD_ACTIVE,
+                KEY_DRAFT_FOOD_AVAILABLE,
+                KEY_DRAFT_FOOD_FEATURED,
+            )
+            .forEach { savedStateHandle.remove<Any>(it) }
+    }
+
+    private fun hasFoodContentChanged(remote: Food, base: Food): Boolean {
+        return remote.categoryId != base.categoryId ||
+            remote.name != base.name ||
+            remote.description != base.description ||
+            remote.priceVnd != base.priceVnd ||
+            remote.imagePath != base.imagePath ||
+            remote.preparationTimeMinutes != base.preparationTimeMinutes ||
+            remote.calories != base.calories ||
+            !AdminCatalogValidators.ratingsEqual(remote.rating, base.rating) ||
+            remote.isActive != base.isActive ||
+            remote.isAvailable != base.isAvailable ||
+            remote.isFeatured != base.isFeatured
     }
 
     companion object {
@@ -555,5 +911,24 @@ constructor(
         private const val KEY_QUERY = "admin_menu_query"
         private const val KEY_CATEGORY_ID = "admin_menu_category_id"
         private const val KEY_STATUS_FILTER = "admin_menu_status_filter"
+        private const val KEY_DRAFT_OWNER_UID = "admin_menu_draft_owner_uid"
+        private const val KEY_DRAFT_TYPE = "admin_menu_draft_type"
+        private const val DRAFT_TYPE_CATEGORY = "CATEGORY"
+        private const val DRAFT_TYPE_FOOD = "FOOD"
+        private const val KEY_PENDING_CREATE_CATEGORY_ID = "admin_menu_pending_create_cat_id"
+        private const val KEY_PENDING_CREATE_FOOD_ID = "admin_menu_pending_create_food_id"
+        private const val KEY_DRAFT_CAT_NAME = "admin_menu_draft_cat_name"
+        private const val KEY_DRAFT_CAT_IMAGE = "admin_menu_draft_cat_image"
+        private const val KEY_DRAFT_FOOD_CATEGORY_ID = "admin_menu_draft_food_cat_id"
+        private const val KEY_DRAFT_FOOD_NAME = "admin_menu_draft_food_name"
+        private const val KEY_DRAFT_FOOD_DESC = "admin_menu_draft_food_desc"
+        private const val KEY_DRAFT_FOOD_PRICE = "admin_menu_draft_food_price"
+        private const val KEY_DRAFT_FOOD_IMAGE = "admin_menu_draft_food_image"
+        private const val KEY_DRAFT_FOOD_PREP = "admin_menu_draft_food_prep"
+        private const val KEY_DRAFT_FOOD_CALORIES = "admin_menu_draft_food_calories"
+        private const val KEY_DRAFT_FOOD_RATING = "admin_menu_draft_food_rating"
+        private const val KEY_DRAFT_FOOD_ACTIVE = "admin_menu_draft_food_active"
+        private const val KEY_DRAFT_FOOD_AVAILABLE = "admin_menu_draft_food_available"
+        private const val KEY_DRAFT_FOOD_FEATURED = "admin_menu_draft_food_featured"
     }
 }

@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 data class AdminStoreSettingsFormState(
     val draft: AdminStoreSettingsDraft? = null,
     val baseUpdatedAt: Long? = null,
+    val baseSettings: StoreSettings? = null,
     val isDirty: Boolean = false,
     val hasRemoteChangeWhileEditing: Boolean = false,
     val showConfirmSaveDialog: Boolean = false,
@@ -97,6 +98,7 @@ constructor(
                             AdminStoreSettingsFormState(
                                 draft = settings.toDraft(),
                                 baseUpdatedAt = settings.updatedAt,
+                                baseSettings = settings,
                                 isDirty = false,
                                 hasRemoteChangeWhileEditing = false,
                             )
@@ -104,11 +106,16 @@ constructor(
                             current.copy(
                                 draft = settings.toDraft(),
                                 baseUpdatedAt = settings.updatedAt,
+                                baseSettings = settings,
                                 hasRemoteChangeWhileEditing = false,
                             )
-                        current.baseUpdatedAt != null &&
-                            settings.updatedAt != current.baseUpdatedAt ->
-                            current.copy(hasRemoteChangeWhileEditing = true)
+                        hasRemoteSettingsChanged(settings, current) ->
+                            // P2-02: Cancel any open confirmation dialog immediately so stale
+                            // confirmation cannot silently overwrite concurrent Admin changes.
+                            current.copy(
+                                hasRemoteChangeWhileEditing = true,
+                                showConfirmSaveDialog = false,
+                            )
                         else -> current
                     }
                 }
@@ -143,6 +150,7 @@ constructor(
                                 form.copy(
                                     draft = settings.toDraft(),
                                     baseUpdatedAt = settings.updatedAt,
+                                    baseSettings = settings,
                                 )
                             } else {
                                 form
@@ -170,13 +178,16 @@ constructor(
     fun updateDraft(transform: (AdminStoreSettingsDraft) -> AdminStoreSettingsDraft) {
         if (currentVerifiedAdmin() == null) return
         _formState.update { state ->
-            val current =
-                state.draft
-                    ?: (foodRepository.storeSettingsState.value as? DataStreamState.Success)
-                        ?.data
-                        ?.toDraft()
-                    ?: return@update state
-            state.copy(draft = transform(current), isDirty = true, formErrorResId = null)
+            val serverSettings =
+                (foodRepository.storeSettingsState.value as? DataStreamState.Success)?.data
+            val current = state.draft ?: serverSettings?.toDraft() ?: return@update state
+            state.copy(
+                draft = transform(current),
+                baseUpdatedAt = state.baseUpdatedAt ?: serverSettings?.updatedAt,
+                baseSettings = state.baseSettings ?: serverSettings,
+                isDirty = true,
+                formErrorResId = null,
+            )
         }
     }
 
@@ -187,6 +198,7 @@ constructor(
             AdminStoreSettingsFormState(
                 draft = settings.toDraft(),
                 baseUpdatedAt = settings.updatedAt,
+                baseSettings = settings,
                 isDirty = false,
                 hasRemoteChangeWhileEditing = false,
             )
@@ -194,7 +206,23 @@ constructor(
 
     fun requestSaveConfirmation() {
         if (currentVerifiedAdmin() == null) return
-        if (_formState.value.isSubmitting) return
+        val currentForm = _formState.value
+        if (currentForm.isSubmitting) return
+        val latestServer =
+            (foodRepository.storeSettingsState.value as? DataStreamState.Success)?.data
+        if (
+            currentForm.hasRemoteChangeWhileEditing ||
+                (latestServer != null && hasRemoteSettingsChanged(latestServer, currentForm))
+        ) {
+            _formState.update {
+                it.copy(
+                    hasRemoteChangeWhileEditing = true,
+                    showConfirmSaveDialog = false,
+                    formErrorResId = R.string.admin_write_error_conflict,
+                )
+            }
+            return
+        }
         _formState.update { it.copy(showConfirmSaveDialog = true, formErrorResId = null) }
     }
 
@@ -213,13 +241,33 @@ constructor(
                     _messages.tryEmit(R.string.admin_write_error_unauthorized)
                     return
                 }
+        val latestServer =
+            (foodRepository.storeSettingsState.value as? DataStreamState.Success)?.data
+        if (
+            currentForm.hasRemoteChangeWhileEditing ||
+                (latestServer != null && hasRemoteSettingsChanged(latestServer, currentForm))
+        ) {
+            _formState.update {
+                it.copy(
+                    showConfirmSaveDialog = false,
+                    hasRemoteChangeWhileEditing = true,
+                    formErrorResId = R.string.admin_write_error_conflict,
+                )
+            }
+            return
+        }
+        val draftWithBase =
+            draft.copy(
+                baseUpdatedAt = currentForm.baseUpdatedAt,
+                baseSettings = currentForm.baseSettings,
+            )
         _formState.update {
             it.copy(showConfirmSaveDialog = false, isSubmitting = true, formErrorResId = null)
         }
         viewModelScope.launch {
             val result =
                 saveStoreSettingsUseCase(
-                    draft = draft,
+                    draft = draftWithBase,
                     expectedActorUid = uid,
                     expectedSessionGeneration = gen,
                 )
@@ -229,14 +277,15 @@ constructor(
             }
             when (result) {
                 is AdminWriteResult.Success -> {
-                    val latestServer =
+                    val refreshedServer =
                         (foodRepository.storeSettingsState.value as? DataStreamState.Success)?.data
                     _formState.update {
                         it.copy(
                             isSubmitting = false,
                             isDirty = false,
                             hasRemoteChangeWhileEditing = false,
-                            baseUpdatedAt = latestServer?.updatedAt ?: it.baseUpdatedAt,
+                            baseUpdatedAt = refreshedServer?.updatedAt ?: it.baseUpdatedAt,
+                            baseSettings = refreshedServer ?: it.baseSettings,
                             formErrorResId = null,
                         )
                     }
@@ -249,7 +298,12 @@ constructor(
                 }
                 is AdminWriteResult.Conflict -> {
                     _formState.update {
-                        it.copy(isSubmitting = false, formErrorResId = result.messageResId)
+                        it.copy(
+                            isSubmitting = false,
+                            hasRemoteChangeWhileEditing = true,
+                            showConfirmSaveDialog = false,
+                            formErrorResId = result.messageResId,
+                        )
                     }
                 }
                 AdminWriteResult.Unauthorized -> {
@@ -287,6 +341,27 @@ constructor(
             userSessionManager.currentSessionGeneration == expectedGen
     }
 
+    private fun hasRemoteSettingsChanged(
+        remote: StoreSettings,
+        form: AdminStoreSettingsFormState,
+    ): Boolean {
+        val base = form.baseSettings
+        if (base != null) {
+            return remote.storeName != base.storeName ||
+                remote.address != base.address ||
+                remote.phone != base.phone ||
+                remote.isAcceptingOrders != base.isAcceptingOrders ||
+                remote.openingTime != base.openingTime ||
+                remote.closingTime != base.closingTime ||
+                remote.timezone != base.timezone ||
+                remote.shippingFeeVnd != base.shippingFeeVnd ||
+                remote.freeShippingThresholdVnd != base.freeShippingThresholdVnd ||
+                remote.minimumOrderVnd != base.minimumOrderVnd ||
+                remote.estimatedPreparationMinutes != base.estimatedPreparationMinutes
+        }
+        return form.baseUpdatedAt != null && remote.updatedAt != form.baseUpdatedAt
+    }
+
     private fun StoreSettings.toDraft(): AdminStoreSettingsDraft =
         AdminStoreSettingsDraft(
             storeName = storeName,
@@ -300,5 +375,7 @@ constructor(
             freeShippingThresholdVndText = freeShippingThresholdVnd.toString(),
             minimumOrderVndText = minimumOrderVnd.toString(),
             estimatedPreparationMinutesText = estimatedPreparationMinutes.toString(),
+            baseUpdatedAt = updatedAt,
+            baseSettings = this,
         )
 }

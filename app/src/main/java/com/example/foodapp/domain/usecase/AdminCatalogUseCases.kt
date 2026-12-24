@@ -1,5 +1,6 @@
 package com.example.foodapp.domain.usecase
 
+import com.example.foodapp.domain.model.AdminCatalogIdGenerator
 import com.example.foodapp.domain.model.AdminCatalogValidators
 import com.example.foodapp.domain.model.AdminCategoryDraft
 import com.example.foodapp.domain.model.AdminFoodDraft
@@ -11,7 +12,6 @@ import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.repository.AdminCatalogRepository
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.session.UserSessionManager
-import java.util.UUID
 import javax.inject.Inject
 
 private fun buildAdminSessionWriteGuard(
@@ -35,9 +35,7 @@ constructor(
         draft: AdminCategoryDraft,
         expectedActorUid: String,
         expectedSessionGeneration: Long,
-        idGenerator: () -> String = {
-            "cat_${UUID.randomUUID().toString().replace("-", "").take(8)}"
-        },
+        idGenerator: (() -> String)? = null,
     ): AdminWriteResult<String> {
         val guard =
             buildAdminSessionWriteGuard(
@@ -47,8 +45,13 @@ constructor(
             )
         if (!guard.isWriteStillAuthorized()) return AdminWriteResult.Unauthorized
 
+        val stableId =
+            idGenerator?.invoke()
+                ?: draft.createId.trim().takeIf { it.isNotEmpty() }
+                ?: AdminCatalogIdGenerator.newCategoryId()
+
         val validated =
-            when (val res = AdminCatalogValidators.validateCategory(draft, idGenerator())) {
+            when (val res = AdminCatalogValidators.validateCategory(draft, stableId)) {
                 is AdminWriteResult.Success -> res.data
                 is AdminWriteResult.ValidationError -> return res
                 is AdminWriteResult.Conflict -> return res
@@ -71,9 +74,7 @@ constructor(
         draft: AdminFoodDraft,
         expectedActorUid: String,
         expectedSessionGeneration: Long,
-        idGenerator: () -> String = {
-            "food_${UUID.randomUUID().toString().replace("-", "").take(8)}"
-        },
+        idGenerator: (() -> String)? = null,
     ): AdminWriteResult<String> {
         val guard =
             buildAdminSessionWriteGuard(
@@ -90,13 +91,18 @@ constructor(
                 ?.toSet()
                 .orEmpty()
 
+        val stableId =
+            idGenerator?.invoke()
+                ?: draft.createId.trim().takeIf { it.isNotEmpty() }
+                ?: AdminCatalogIdGenerator.newFoodId()
+
         val validated =
             when (
                 val res =
                     AdminCatalogValidators.validateFood(
                         draft = draft,
                         existingCategoryIds = existingCategoryIds,
-                        generatedId = idGenerator(),
+                        generatedId = stableId,
                     )
             ) {
                 is AdminWriteResult.Success -> res.data

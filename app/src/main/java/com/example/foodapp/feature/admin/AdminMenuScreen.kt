@@ -111,11 +111,13 @@ fun AdminMenuRoute(onBackClick: () -> Unit, viewModel: AdminMenuViewModel = hilt
         onUpdateCategoryDraft = viewModel::updateCategoryDraft,
         onDismissCategoryEditor = viewModel::dismissCategoryEditor,
         onSubmitCategory = viewModel::submitCategory,
+        onReloadEditingCategory = viewModel::reloadEditingCategoryFromServer,
         onOpenAddFood = { viewModel.openAddFood() },
         onOpenEditFood = viewModel::openEditFood,
         onUpdateFoodDraft = viewModel::updateFoodDraft,
         onDismissFoodEditor = viewModel::dismissFoodEditor,
         onSubmitFood = viewModel::submitFood,
+        onReloadEditingFood = viewModel::reloadEditingFoodFromServer,
         onRequestToggleActive = viewModel::requestToggleActive,
         onDismissHideFood = viewModel::dismissHideFoodDialog,
         onConfirmHideFood = viewModel::confirmHideFood,
@@ -150,6 +152,8 @@ fun AdminMenuScreen(
     onConfirmHideFood: () -> Unit,
     onToggleAvailable: (Food) -> Unit,
     onToggleFeatured: (Food) -> Unit,
+    onReloadEditingCategory: () -> Unit = {},
+    onReloadEditingFood: () -> Unit = {},
 ) {
     Scaffold(
         containerColor = colorResource(R.color.black2),
@@ -216,9 +220,11 @@ fun AdminMenuScreen(
                     if (editor.categoryDraft != null) {
                         CategoryEditorDialog(
                             draft = editor.categoryDraft,
+                            hasRemoteChange = editor.hasRemoteChangeWhileEditing,
                             errorResId = editor.formErrorResId,
                             isSubmitting = editor.isSubmitting,
                             onUpdateDraft = onUpdateCategoryDraft,
+                            onReloadFromServer = onReloadEditingCategory,
                             onDismiss = onDismissCategoryEditor,
                             onSubmit = onSubmitCategory,
                         )
@@ -228,9 +234,11 @@ fun AdminMenuScreen(
                         FoodEditorDialog(
                             draft = editor.foodDraft,
                             categories = uiState.categories,
+                            hasRemoteChange = editor.hasRemoteChangeWhileEditing,
                             errorResId = editor.formErrorResId,
                             isSubmitting = editor.isSubmitting,
                             onUpdateDraft = onUpdateFoodDraft,
+                            onReloadFromServer = onReloadEditingFood,
                             onDismiss = onDismissFoodEditor,
                             onSubmit = onSubmitFood,
                         )
@@ -728,9 +736,11 @@ private fun AdminCategoryCard(
 @Composable
 private fun CategoryEditorDialog(
     draft: AdminCategoryDraft,
+    hasRemoteChange: Boolean,
     errorResId: Int?,
     isSubmitting: Boolean,
     onUpdateDraft: ((AdminCategoryDraft) -> AdminCategoryDraft) -> Unit,
+    onReloadFromServer: () -> Unit,
     onDismiss: () -> Unit,
     onSubmit: () -> Unit,
 ) {
@@ -763,6 +773,15 @@ private fun CategoryEditorDialog(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
+
+                if (hasRemoteChange) {
+                    RemoteChangedEditorBanner(
+                        isCreateMode = draft.id.isNullOrBlank(),
+                        enabled = !isSubmitting,
+                        onReload = onReloadFromServer,
+                        buttonTag = "admin_category_reload_server_button",
+                    )
+                }
 
                 if (errorResId != null) {
                     FoodAppBanner(message = stringResource(errorResId), isError = true)
@@ -825,9 +844,11 @@ private fun CategoryEditorDialog(
 private fun FoodEditorDialog(
     draft: AdminFoodDraft,
     categories: List<Category>,
+    hasRemoteChange: Boolean,
     errorResId: Int?,
     isSubmitting: Boolean,
     onUpdateDraft: ((AdminFoodDraft) -> AdminFoodDraft) -> Unit,
+    onReloadFromServer: () -> Unit,
     onDismiss: () -> Unit,
     onSubmit: () -> Unit,
 ) {
@@ -860,6 +881,15 @@ private fun FoodEditorDialog(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
+
+                if (hasRemoteChange) {
+                    RemoteChangedEditorBanner(
+                        isCreateMode = draft.id.isNullOrBlank(),
+                        enabled = !isSubmitting,
+                        onReload = onReloadFromServer,
+                        buttonTag = "admin_food_reload_server_button",
+                    )
+                }
 
                 if (errorResId != null) {
                     FoodAppBanner(message = stringResource(errorResId), isError = true)
@@ -1121,6 +1151,46 @@ private fun StatusPill(text: String, bgColor: Color) {
             Modifier.background(bgColor, RoundedCornerShape(50.dp))
                 .padding(horizontal = 9.dp, vertical = 3.dp),
     )
+}
+
+@Composable
+private fun RemoteChangedEditorBanner(
+    isCreateMode: Boolean,
+    enabled: Boolean,
+    onReload: () -> Unit,
+    buttonTag: String,
+) {
+    Surface(
+        color = colorResource(R.color.orange).copy(alpha = 0.18f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text =
+                    stringResource(
+                        if (isCreateMode) R.string.admin_menu_remote_exists_banner
+                        else R.string.admin_menu_remote_changed_banner
+                    ),
+                color = Color.White,
+                fontSize = 13.sp,
+            )
+            OutlinedButton(
+                onClick = onReload,
+                enabled = enabled,
+                modifier = Modifier.testTag(buttonTag),
+            ) {
+                Text(
+                    text = stringResource(R.string.admin_menu_action_reload_record),
+                    color = colorResource(R.color.orange),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
 }
 
 @Composable

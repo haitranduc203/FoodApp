@@ -4,6 +4,14 @@ import androidx.annotation.StringRes
 import com.example.foodapp.R
 import com.example.foodapp.data.mapper.FoodMenuMapper
 import java.text.Normalizer
+import java.util.TimeZone
+import java.util.UUID
+
+object AdminCatalogIdGenerator {
+    fun newCategoryId(): String = "cat_${UUID.randomUUID().toString().replace("-", "").take(8)}"
+
+    fun newFoodId(): String = "food_${UUID.randomUUID().toString().replace("-", "").take(8)}"
+}
 
 sealed interface AdminWriteResult<out T> {
     data class Success<T>(val data: T) : AdminWriteResult<T>
@@ -31,6 +39,9 @@ data class AdminCategoryDraft(
     val id: String? = null,
     val name: String = "",
     val imagePath: String = "",
+    val createId: String = AdminCatalogIdGenerator.newCategoryId(),
+    val baseName: String? = null,
+    val baseImagePath: String? = null,
 )
 
 data class AdminFoodDraft(
@@ -47,6 +58,9 @@ data class AdminFoodDraft(
     val isAvailable: Boolean = true,
     val isFeatured: Boolean = false,
     val existingCreatedAt: Long? = null,
+    val createId: String = AdminCatalogIdGenerator.newFoodId(),
+    val baseUpdatedAt: Long? = null,
+    val baseSnapshot: Food? = null,
 )
 
 data class ValidatedCategoryPayload(
@@ -54,6 +68,8 @@ data class ValidatedCategoryPayload(
     val name: String,
     val imagePath: String,
     val isCreate: Boolean,
+    val baseName: String? = null,
+    val baseImagePath: String? = null,
 )
 
 data class ValidatedFoodPayload(
@@ -71,6 +87,8 @@ data class ValidatedFoodPayload(
     val isFeatured: Boolean,
     val existingCreatedAt: Long?,
     val isCreate: Boolean,
+    val baseUpdatedAt: Long? = null,
+    val baseSnapshot: Food? = null,
 )
 
 data class AdminStoreSettingsDraft(
@@ -85,6 +103,8 @@ data class AdminStoreSettingsDraft(
     val freeShippingThresholdVndText: String = "150000",
     val minimumOrderVndText: String = "30000",
     val estimatedPreparationMinutesText: String = "20",
+    val baseUpdatedAt: Long? = null,
+    val baseSettings: StoreSettings? = null,
 )
 
 data class ValidatedStoreSettingsPayload(
@@ -99,6 +119,8 @@ data class ValidatedStoreSettingsPayload(
     val freeShippingThresholdVnd: Long,
     val minimumOrderVnd: Long,
     val estimatedPreparationMinutes: Int,
+    val baseUpdatedAt: Long? = null,
+    val baseSettings: StoreSettings? = null,
 )
 
 object VietnameseTextNormalizer {
@@ -115,8 +137,10 @@ object VietnameseTextNormalizer {
 
 object AdminCatalogValidators {
     private val TIME_24H_REGEX = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
-    private val PHONE_REGEX = Regex("^[0-9+\\-\\s().]{8,20}$")
+    private val PHONE_REGEX = Regex("^[0-9+\\- ().]{8,20}$")
+    private val TIMEZONE_REGEX = Regex("^[A-Za-z0-9_+\\-]+(/[A-Za-z0-9_+\\-]+)*$")
     private val FIREBASE_FORBIDDEN_KEY_CHARS = Regex("[.\$#\\[\\]/\\u0000-\\u001F\\u007F]")
+    private val VALID_TIMEZONE_IDS: Set<String> by lazy { TimeZone.getAvailableIDs().toSet() }
 
     const val DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
     const val MAX_CATEGORY_NAME_LEN = 100
@@ -155,6 +179,8 @@ object AdminCatalogValidators {
                 name = cleanName,
                 imagePath = safeImage,
                 isCreate = draft.id.isNullOrBlank(),
+                baseName = draft.baseName,
+                baseImagePath = draft.baseImagePath,
             )
         )
     }
@@ -215,11 +241,14 @@ object AdminCatalogValidators {
             if (ratingRaw.isEmpty()) {
                 null
             } else {
+                if (ratingRaw.startsWith("-")) {
+                    return AdminWriteResult.ValidationError(R.string.admin_menu_err_rating)
+                }
                 val parsed = ratingRaw.replace(',', '.').toDoubleOrNull()
                 if (parsed == null || !parsed.isFinite() || parsed < 0.0 || parsed > 5.0) {
                     return AdminWriteResult.ValidationError(R.string.admin_menu_err_rating)
                 }
-                parsed
+                normalizeRating(parsed)
             }
 
         val effectiveFeatured = if (draft.isActive) draft.isFeatured else false
@@ -239,6 +268,8 @@ object AdminCatalogValidators {
                 isFeatured = effectiveFeatured,
                 existingCreatedAt = draft.existingCreatedAt,
                 isCreate = draft.id.isNullOrBlank(),
+                baseUpdatedAt = draft.baseUpdatedAt,
+                baseSnapshot = draft.baseSnapshot,
             )
         )
     }
@@ -255,7 +286,11 @@ object AdminCatalogValidators {
             return AdminWriteResult.ValidationError(R.string.admin_settings_err_address)
         }
         val cleanPhone = draft.phone.trim()
-        if (cleanPhone.isEmpty() || !PHONE_REGEX.matches(cleanPhone)) {
+        if (
+            cleanPhone.isEmpty() ||
+                !PHONE_REGEX.matches(cleanPhone) ||
+                cleanPhone.count { it.isDigit() } < 8
+        ) {
             return AdminWriteResult.ValidationError(R.string.admin_settings_err_phone)
         }
         val openTime = draft.openingTime.trim()
@@ -267,8 +302,12 @@ object AdminCatalogValidators {
             return AdminWriteResult.ValidationError(R.string.admin_settings_err_hours_equal)
         }
         val timezone =
-            draft.timezone.trim().ifEmpty { DEFAULT_TIMEZONE }.takeIf { it.length <= 64 }
-                ?: return AdminWriteResult.ValidationError(R.string.admin_settings_err_timezone)
+            draft.timezone
+                .trim()
+                .ifEmpty { DEFAULT_TIMEZONE }
+                .takeIf {
+                    it.length <= 64 && TIMEZONE_REGEX.matches(it) && it in VALID_TIMEZONE_IDS
+                } ?: return AdminWriteResult.ValidationError(R.string.admin_settings_err_timezone)
 
         val shippingFee = parseStrictLong(draft.shippingFeeVndText)
         if (shippingFee == null || shippingFee < 0L || shippingFee > MAX_SHIPPING_FEE_VND) {
@@ -300,9 +339,23 @@ object AdminCatalogValidators {
                 freeShippingThresholdVnd = freeThreshold,
                 minimumOrderVnd = minOrder,
                 estimatedPreparationMinutes = prepMinutes,
+                baseUpdatedAt = draft.baseUpdatedAt,
+                baseSettings = draft.baseSettings,
             )
         )
     }
+
+    fun normalizeRating(value: Double): Double = if (value == 0.0) 0.0 else value
+
+    fun ratingsEqual(first: Double?, second: Double?): Boolean =
+        when {
+            first == null && second == null -> true
+            first != null && second != null ->
+                first.isFinite() &&
+                    second.isFinite() &&
+                    normalizeRating(first) == normalizeRating(second)
+            else -> false
+        }
 
     private fun parseStrictLong(raw: String): Long? {
         val cleaned = raw.trim().replace(".", "").replace(",", "")

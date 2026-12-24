@@ -503,6 +503,7 @@ internal constructor(
                 pending = preparedPending,
                 uid = uid,
                 requestGen = requestGen,
+                isRecovery = false,
             )
         } finally {
             _inProgressUid.value = null
@@ -1004,6 +1005,7 @@ internal constructor(
                             pending = pendingToSubmit,
                             uid = uid,
                             requestGen = requestGen,
+                            isRecovery = true,
                         )
                     }
                 }
@@ -1015,7 +1017,22 @@ internal constructor(
         pending: PendingCheckout,
         uid: String,
         requestGen: Long,
+        isRecovery: Boolean,
     ): CheckoutSubmitOutcome {
+        // P2-01: Re-validate store status, operating hours, foods, prices, shipping fee,
+        // free-shipping threshold, and minimum order immediately before transitioning to
+        // SUBMITTING and dispatching to Firebase (covers races during Room prepare/snapshot).
+        val preSubmitCheck = revalidatePendingBeforeSubmit(pending = pending, uid = uid)
+        if (preSubmitCheck != null) {
+            return handlePreSubmitValidationFailure(
+                pending = pending,
+                uid = uid,
+                requestGen = requestGen,
+                isRecovery = isRecovery,
+                failure = preSubmitCheck,
+            )
+        }
+
         when (
             orderRepository.updatePendingCheckoutState(
                 uid = uid,
@@ -1039,6 +1056,19 @@ internal constructor(
                 )
             }
             return CheckoutSubmitOutcome.SessionChanged
+        }
+
+        // Re-check once more right after the SUBMITTING Room suspension point, immediately
+        // prior to invoking Firebase transaction (zero suspend gap between check and dispatch).
+        val finalCheck = revalidatePendingBeforeSubmit(pending = pending, uid = uid)
+        if (finalCheck != null) {
+            return handlePreSubmitValidationFailure(
+                pending = pending,
+                uid = uid,
+                requestGen = requestGen,
+                isRecovery = isRecovery,
+                failure = finalCheck,
+            )
         }
 
         val txResult =
@@ -1141,6 +1171,119 @@ internal constructor(
 
             is PendingCheckoutFinalizeResult.NotFoundOrWrongOwner ->
                 CheckoutSubmitOutcome.SessionChanged
+        }
+    }
+
+    private fun revalidatePendingBeforeSubmit(
+        pending: PendingCheckout,
+        uid: String,
+    ): CheckoutValidationResult? {
+        val pendingQuote = ValidateCheckoutUseCase.fromPendingCheckout(pending)
+        val pendingCartItems =
+            pending.items.map { item ->
+                CartItem(
+                    id = item.cartItemId,
+                    foodId = item.foodId,
+                    foodName = item.foodName,
+                    imagePath = item.imagePath,
+                    unitPriceVnd = item.unitPriceVnd,
+                    quantity = item.quantity,
+                    note = item.normalizedNote,
+                    owner = CartOwner.Account(uid),
+                )
+            }
+        val pendingAddress =
+            UserAddress(
+                id = pending.deliveryAddress.addressId,
+                recipientName = pending.deliveryAddress.recipientName,
+                phone = pending.deliveryAddress.phone,
+                addressLine = pending.deliveryAddress.addressLine,
+                note = pending.deliveryAddress.note,
+            )
+        val validation =
+            validateCheckoutUseCase(
+                CheckoutValidationInput(
+                    sessionState = userSessionManager.sessionState.value,
+                    cartIsolationState = userSessionManager.cartIsolationState.value,
+                    cartItems = pendingCartItems,
+                    categoriesState = foodRepository.categoriesState.value,
+                    foodsState = foodRepository.foodsState.value,
+                    invalidFoodIds = foodRepository.invalidFoodIds.value,
+                    menuSyncState = foodRepository.menuSyncState.value,
+                    isAppInForeground = foodRepository.isAppInForeground.value,
+                    storeSettingsState = foodRepository.storeSettingsState.value,
+                    estimatedServerNowMillis = estimatedServerNowMillisOrNull(),
+                    selectedAddress = pendingAddress,
+                    orderNote = pending.orderNote,
+                    acknowledgedQuote = pendingQuote,
+                )
+            )
+        return when (validation) {
+            is CheckoutValidationResult.Ready -> null
+            is CheckoutValidationResult.Blocked,
+            is CheckoutValidationResult.RequiresQuoteReconfirmation -> validation
+        }
+    }
+
+    private suspend fun handlePreSubmitValidationFailure(
+        pending: PendingCheckout,
+        uid: String,
+        requestGen: Long,
+        isRecovery: Boolean,
+        failure: CheckoutValidationResult,
+    ): CheckoutSubmitOutcome {
+        val oldQuote = ValidateCheckoutUseCase.fromPendingCheckout(pending)
+        if (!isRecovery && pending.state == PendingCheckoutState.PREPARED) {
+            // Never dispatched to Firebase yet: clean up the local PREPARED row so cart stays
+            // untouched and user is not stuck in recovery.
+            withContext(NonCancellable) {
+                orderRepository.cancelUncreatedPendingCheckout(uid = uid, orderId = pending.orderId)
+            }
+            if (!isCustomerSessionStillCurrent(uid, requestGen)) {
+                return CheckoutSubmitOutcome.SessionChanged
+            }
+            return when (failure) {
+                is CheckoutValidationResult.Blocked ->
+                    CheckoutSubmitOutcome.ValidationBlocked(failure.reasons)
+                is CheckoutValidationResult.RequiresQuoteReconfirmation ->
+                    CheckoutSubmitOutcome.QuoteChanged(
+                        newQuote = failure.newQuote,
+                        changes = failure.changes,
+                    )
+                is CheckoutValidationResult.Ready ->
+                    CheckoutSubmitOutcome.ValidationBlocked(emptyList())
+            }
+        }
+
+        withContext(NonCancellable) {
+            orderRepository.updatePendingCheckoutState(
+                uid = uid,
+                orderId = pending.orderId,
+                newState = PendingCheckoutState.VERIFICATION_REQUIRED,
+                lastErrorCode = null,
+            )
+        }
+        if (!isCustomerSessionStillCurrent(uid, requestGen)) {
+            return CheckoutSubmitOutcome.SessionChanged
+        }
+        return when (failure) {
+            is CheckoutValidationResult.Blocked ->
+                CheckoutSubmitOutcome.RecoveryBlockedAfterServerNotFound(
+                    orderId = pending.orderId,
+                    reasons = failure.reasons,
+                )
+            is CheckoutValidationResult.RequiresQuoteReconfirmation ->
+                CheckoutSubmitOutcome.RecoveryQuoteChanged(
+                    orderId = pending.orderId,
+                    oldQuote = oldQuote,
+                    newQuote = failure.newQuote,
+                    changes = failure.changes,
+                )
+            is CheckoutValidationResult.Ready ->
+                CheckoutSubmitOutcome.RecoveryBlockedAfterServerNotFound(
+                    orderId = pending.orderId,
+                    reasons = emptyList(),
+                )
         }
     }
 
