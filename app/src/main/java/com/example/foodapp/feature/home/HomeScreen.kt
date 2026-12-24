@@ -15,8 +15,10 @@ import androidx.compose.material.Scaffold
 import androidx.compose.material.Text
 import androidx.compose.material.rememberScaffoldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -42,12 +44,14 @@ import com.example.foodapp.domain.model.StoreSettings
 fun HomeRoute(
     onOpenItems: (id: String, title: String) -> Unit,
     onOpenDetail: (foodId: String) -> Unit,
+    onOpenSearch: () -> Unit = {},
     onOpenCart: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
     onOpenOrders: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
     unreadNotificationCount: Int = 0,
     onOpenNotifications: () -> Unit = {},
+    onRequireLoginForFavorite: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val storeSettingsState by viewModel.storeSettingsState.collectAsStateWithLifecycle()
@@ -55,6 +59,24 @@ fun HomeRoute(
     val categoriesState by viewModel.categoriesState.collectAsStateWithLifecycle()
     val featuredFoodsState by viewModel.featuredFoodsState.collectAsStateWithLifecycle()
     val cartBadgeCount by viewModel.cartBadgeCount.collectAsStateWithLifecycle()
+    val favoriteFoodIds by viewModel.favoriteFoodIds.collectAsStateWithLifecycle()
+    val busyFavoriteFoodIds by viewModel.busyFavoriteFoodIds.collectAsStateWithLifecycle()
+    val scaffoldState = rememberScaffoldState()
+    val resources = LocalResources.current
+
+    LaunchedEffect(viewModel, resources) {
+        viewModel.events.collect { event ->
+            when (event) {
+                HomeEvent.RequireLoginForFavorite -> onRequireLoginForFavorite()
+                is HomeEvent.Message -> {
+                    scaffoldState.snackbarHostState.currentSnackbarData?.dismiss()
+                    scaffoldState.snackbarHostState.showSnackbar(
+                        message = resources.getString(event.messageResId)
+                    )
+                }
+            }
+        }
+    }
 
     HomeScreen(
         storeSettingsState = storeSettingsState,
@@ -62,6 +84,7 @@ fun HomeRoute(
         featuredFoodsState = featuredFoodsState,
         onOpenItems = onOpenItems,
         onOpenDetail = onOpenDetail,
+        onOpenSearch = onOpenSearch,
         onOpenCart = onOpenCart,
         onOpenFavorites = onOpenFavorites,
         onOpenOrders = onOpenOrders,
@@ -69,11 +92,15 @@ fun HomeRoute(
         unreadNotificationCount = unreadNotificationCount,
         onOpenNotifications = onOpenNotifications,
         cartBadgeCount = cartBadgeCount,
+        favoriteFoodIds = favoriteFoodIds,
+        busyFavoriteFoodIds = busyFavoriteFoodIds,
+        onToggleFavorite = viewModel::toggleFavorite,
         onRetryCategories = viewModel::retryCategories,
         onRetryFeaturedFoods = viewModel::retryFeaturedFoods,
         onRetryStoreSettings = viewModel::retryStoreSettings,
         menuSyncState = menuSyncState,
         onRetryMenuSync = viewModel::retryMenuSync,
+        scaffoldState = scaffoldState,
     )
 }
 
@@ -87,6 +114,7 @@ fun HomeScreen(
     onRetryCategories: () -> Unit,
     onRetryFeaturedFoods: () -> Unit,
     onRetryStoreSettings: () -> Unit,
+    onOpenSearch: () -> Unit = {},
     onOpenCart: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
     onOpenOrders: () -> Unit = {},
@@ -94,10 +122,13 @@ fun HomeScreen(
     unreadNotificationCount: Int = 0,
     onOpenNotifications: () -> Unit = {},
     cartBadgeCount: Int = 0,
+    favoriteFoodIds: Set<String> = emptySet(),
+    busyFavoriteFoodIds: Set<String> = emptySet(),
+    onToggleFavorite: ((String) -> Unit)? = null,
     menuSyncState: MenuSyncState = MenuSyncState.Verified(0L),
     onRetryMenuSync: () -> Unit = {},
+    scaffoldState: androidx.compose.material.ScaffoldState = rememberScaffoldState(),
 ) {
-    val scaffoldState = rememberScaffoldState()
     Scaffold(
         bottomBar = {
             MyBottomBar(
@@ -127,6 +158,7 @@ fun HomeScreen(
                     onOpenProfile = onOpenProfile,
                     unreadNotificationCount = unreadNotificationCount,
                     onOpenNotifications = onOpenNotifications,
+                    onOpenSearch = onOpenSearch,
                 )
             }
             if (
@@ -206,7 +238,14 @@ fun HomeScreen(
                         key = { food -> food.id },
                         contentType = { "food_grid_item" },
                     ) { food ->
-                        FoodItemCardGrid(item = food, onClick = { onOpenDetail(food.id) })
+                        FoodItemCardGrid(
+                            item = food,
+                            onClick = { onOpenDetail(food.id) },
+                            isFavorite = food.id in favoriteFoodIds,
+                            isFavoriteBusy = food.id in busyFavoriteFoodIds,
+                            onToggleFavorite =
+                                onToggleFavorite?.let { toggle -> { toggle(food.id) } },
+                        )
                     }
                 }
             }

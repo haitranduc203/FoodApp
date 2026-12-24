@@ -10,24 +10,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Text
-import androidx.compose.material.TextField
-import androidx.compose.material.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
@@ -50,6 +45,7 @@ fun TopBar(
     onOpenProfile: () -> Unit = {},
     unreadNotificationCount: Int = 0,
     onOpenNotifications: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
 ) {
     Column(modifier = Modifier.padding(top = 48.dp).padding(horizontal = 16.dp).fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -61,44 +57,37 @@ fun TopBar(
                         .testTag("home_top_profile_button")
                         .clickable(onClick = onOpenProfile),
             )
-            var text by rememberSaveable { mutableStateOf("") }
-            TextField(
-                value = text,
-                onValueChange = { text = it },
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.home_search_hint),
-                        fontSize = 13.sp,
-                        fontStyle = FontStyle.Italic,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White.copy(alpha = 0.8f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                trailingIcon = {
-                    Image(
-                        painter = painterResource(R.drawable.search),
-                        contentDescription = stringResource(R.string.cd_search),
-                        modifier = Modifier.size(20.dp),
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(25.dp),
-                colors =
-                    TextFieldDefaults.outlinedTextFieldColors(
-                        backgroundColor = colorResource(R.color.black3),
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        textColor = Color.White,
-                        unfocusedLabelColor = Color.Transparent,
-                    ),
+            val searchDesc = stringResource(R.string.home_search_hint)
+            Row(
                 modifier =
                     Modifier.weight(1f)
                         .padding(horizontal = 12.dp)
-                        .height(50.dp)
-                        .background(colorResource(R.color.black3), CircleShape),
-            )
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(25.dp))
+                        .background(colorResource(R.color.black3))
+                        .semantics(mergeDescendants = true) { contentDescription = searchDesc }
+                        .testTag("home_search_bar")
+                        .clickable(role = Role.Button, onClick = onOpenSearch)
+                        .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = searchDesc,
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                Image(
+                    painter = painterResource(R.drawable.search),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             val notifDesc =
                 if (unreadNotificationCount > 0) {
                     pluralStringResource(

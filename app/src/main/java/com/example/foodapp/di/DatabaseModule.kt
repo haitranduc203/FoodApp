@@ -1,6 +1,10 @@
 package com.example.foodapp.di
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.Room
 import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.local.dao.CartDao
@@ -48,4 +52,13 @@ object DatabaseModule {
     fun provideSessionRevocationStore(
         @ApplicationContext context: Context
     ): SessionRevocationStore = SharedPrefsSessionRevocationStore(context)
+
+    @Provides
+    @Singleton
+    fun provideSearchHistoryPreferencesDataStore(
+        @ApplicationContext context: Context
+    ): DataStore<Preferences> =
+        PreferenceDataStoreFactory.create(
+            produceFile = { context.preferencesDataStoreFile("foodapp_search_history") }
+        )
 }

@@ -13,16 +13,21 @@ import com.example.foodapp.domain.model.CartOperationResult
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.CartRules
 import com.example.foodapp.domain.model.DataStreamState
+import com.example.foodapp.domain.model.FavoriteWriteResult
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.FoodVerificationResult
 import com.example.foodapp.domain.model.LiveFoodWriteValidity
 import com.example.foodapp.domain.model.MenuFilters
 import com.example.foodapp.domain.model.MenuSyncState
+import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.repository.CartRepository
+import com.example.foodapp.domain.repository.FavoriteRepository
 import com.example.foodapp.domain.repository.FoodRepository
+import com.example.foodapp.domain.session.UserSessionManager
 import com.example.foodapp.domain.usecase.ActiveGuestCartState
 import com.example.foodapp.domain.usecase.LiveCartOwnerResolution
 import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
+import com.example.foodapp.domain.usecase.ToggleFavoriteUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -30,6 +35,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -40,6 +46,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -72,17 +82,62 @@ sealed interface AddToCartNotice {
 
 sealed interface FoodDetailEvent {
     data class AddedToCart(val foodName: String, val quantity: Int) : FoodDetailEvent
+
+    data object RequireLoginForFavorite : FoodDetailEvent
+
+    data class NoticeMessage(@get:StringRes @param:StringRes val messageResId: Int) :
+        FoodDetailEvent
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class FoodDetailViewModel
-@Inject
-constructor(
+private constructor(
     private val foodRepository: FoodRepository,
     private val cartRepository: CartRepository,
     private val observeActiveGuestCartUseCase: ObserveActiveGuestCartUseCase,
     private val savedStateHandle: SavedStateHandle,
+    private val favoriteRepository: FavoriteRepository?,
+    private val toggleFavoriteUseCase: ToggleFavoriteUseCase?,
+    private val userSessionManager: UserSessionManager?,
+    @Suppress("UNUSED_PARAMETER") unused: Unit,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        foodRepository: FoodRepository,
+        cartRepository: CartRepository,
+        observeActiveGuestCartUseCase: ObserveActiveGuestCartUseCase,
+        savedStateHandle: SavedStateHandle,
+        favoriteRepository: FavoriteRepository,
+        toggleFavoriteUseCase: ToggleFavoriteUseCase,
+        userSessionManager: UserSessionManager,
+    ) : this(
+        foodRepository = foodRepository,
+        cartRepository = cartRepository,
+        observeActiveGuestCartUseCase = observeActiveGuestCartUseCase,
+        savedStateHandle = savedStateHandle,
+        favoriteRepository = favoriteRepository,
+        toggleFavoriteUseCase = toggleFavoriteUseCase,
+        userSessionManager = userSessionManager,
+        unused = Unit,
+    )
+
+    internal constructor(
+        foodRepository: FoodRepository,
+        cartRepository: CartRepository,
+        observeActiveGuestCartUseCase: ObserveActiveGuestCartUseCase,
+        savedStateHandle: SavedStateHandle,
+    ) : this(
+        foodRepository = foodRepository,
+        cartRepository = cartRepository,
+        observeActiveGuestCartUseCase = observeActiveGuestCartUseCase,
+        savedStateHandle = savedStateHandle,
+        favoriteRepository = null,
+        toggleFavoriteUseCase = null,
+        userSessionManager = null,
+        unused = Unit,
+    )
 
     private sealed interface DraftOwnerState {
         data object Pending : DraftOwnerState
@@ -136,6 +191,29 @@ constructor(
 
     private val _events = Channel<FoodDetailEvent>(Channel.BUFFERED)
     val events: Flow<FoodDetailEvent> = _events.receiveAsFlow()
+
+    private val _isFavoriteBusy = MutableStateFlow(false)
+    val isFavoriteBusy: StateFlow<Boolean> = _isFavoriteBusy.asStateFlow()
+
+    val isFavorite: StateFlow<Boolean> =
+        if (favoriteRepository != null && userSessionManager != null) {
+            val favoriteIdsFlow =
+                userSessionManager.sessionState
+                    .map { (it as? UserSessionState.Customer)?.user?.uid }
+                    .distinctUntilChanged()
+                    .flatMapLatest { uid ->
+                        if (uid == null) flowOf(emptySet())
+                        else favoriteRepository.observeFavoriteIds(uid)
+                    }
+            combine(_foodId, favoriteIdsFlow) { id, favIds -> id.isNotBlank() && id in favIds }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = false,
+                )
+        } else {
+            MutableStateFlow(false)
+        }
 
     @Volatile private var confirmedCartLinePrice: ConfirmedCartLinePrice? = null
     private val draftOwnerStateRef = AtomicReference<DraftOwnerState>(DraftOwnerState.Pending)
@@ -868,6 +946,67 @@ constructor(
                 }
             }
         activeAddToCartJob = job
+    }
+
+    fun toggleFavorite() {
+        val currentFoodId = _foodId.value.trim()
+        val sessionManager = userSessionManager ?: return
+        val useCase = toggleFavoriteUseCase ?: return
+        if (currentFoodId.isEmpty()) return
+
+        val session = sessionManager.sessionState.value
+        if (session is UserSessionState.Guest) {
+            _events.trySend(FoodDetailEvent.RequireLoginForFavorite)
+            return
+        }
+        val customer = session as? UserSessionState.Customer ?: return
+        val expectedUid = customer.user.uid
+        val expectedGen = sessionManager.currentSessionGeneration
+        val currentlyFavorite = isFavorite.value
+
+        if (!_isFavoriteBusy.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                when (
+                    val result =
+                        useCase(
+                            foodId = currentFoodId,
+                            targetFavorite = !currentlyFavorite,
+                            expectedUid = expectedUid,
+                            expectedSessionGeneration = expectedGen,
+                        )
+                ) {
+                    is FavoriteWriteResult.Success -> {
+                        val msg =
+                            if (result.isFavorite) R.string.favorite_added_notice
+                            else R.string.favorite_removed_notice
+                        _events.send(FoodDetailEvent.NoticeMessage(msg))
+                    }
+                    FavoriteWriteResult.Unauthenticated -> {
+                        _events.send(FoodDetailEvent.RequireLoginForFavorite)
+                    }
+                    FavoriteWriteResult.Unauthorized -> {
+                        _events.send(
+                            FoodDetailEvent.NoticeMessage(R.string.favorite_error_unauthorized)
+                        )
+                    }
+                    FavoriteWriteResult.FoodUnavailable -> {
+                        _events.send(
+                            FoodDetailEvent.NoticeMessage(R.string.favorite_error_food_unavailable)
+                        )
+                    }
+                    FavoriteWriteResult.NetworkError -> {
+                        _events.send(FoodDetailEvent.NoticeMessage(R.string.favorite_error_offline))
+                    }
+                    FavoriteWriteResult.AlreadyInProgress -> Unit
+                    is FavoriteWriteResult.StorageError -> {
+                        _events.send(FoodDetailEvent.NoticeMessage(R.string.favorite_error_generic))
+                    }
+                }
+            } finally {
+                _isFavoriteBusy.value = false
+            }
+        }
     }
 
     fun retryFoodDetail() {

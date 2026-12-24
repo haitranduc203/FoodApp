@@ -10,10 +10,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
@@ -35,6 +40,8 @@ fun HeaderSection(
     onBackClick: () -> Unit = {},
     cartBadgeCount: Int = 0,
     onOpenCart: () -> Unit = {},
+    isFavorite: Boolean = false,
+    isFavoriteBusy: Boolean = false,
     onFavoriteClick: () -> Unit = {},
 ) {
     ConstraintLayout(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
@@ -63,6 +70,8 @@ fun HeaderSection(
                 },
         )
         DetailFavoriteButton(
+            isFavorite = isFavorite,
+            isFavoriteBusy = isFavoriteBusy,
             onClick = onFavoriteClick,
             modifier =
                 Modifier.constrainAs(favBtn) {
@@ -103,8 +112,14 @@ private fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun DetailFavoriteButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val description = stringResource(R.string.cd_favorite)
+private fun DetailFavoriteButton(
+    isFavorite: Boolean,
+    isFavoriteBusy: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val description =
+        stringResource(if (isFavorite) R.string.cd_favorite_remove else R.string.cd_favorite_add)
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -113,7 +128,7 @@ private fun DetailFavoriteButton(onClick: () -> Unit, modifier: Modifier = Modif
                 .size(48.dp)
                 .semantics(mergeDescendants = true) { contentDescription = description }
                 .testTag("detail_favorite_button")
-                .clickable(role = Role.Button, onClick = onClick),
+                .clickable(enabled = !isFavoriteBusy, role = Role.Button, onClick = onClick),
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -124,10 +139,12 @@ private fun DetailFavoriteButton(onClick: () -> Unit, modifier: Modifier = Modif
                         shape = CircleShape,
                     ),
         ) {
-            Image(
-                painter = painterResource(R.drawable.btn_3),
+            Icon(
+                imageVector =
+                    if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
+                tint = if (isFavorite) Color(0xFFFF5252) else Color.White,
+                modifier = Modifier.size(22.dp),
             )
         }
     }

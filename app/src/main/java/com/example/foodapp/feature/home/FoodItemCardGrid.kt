@@ -4,14 +4,20 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -19,9 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -35,7 +45,13 @@ import com.example.foodapp.domain.model.Food
 import java.util.Locale
 
 @Composable
-fun FoodItemCardGrid(item: Food, onClick: () -> Unit) {
+fun FoodItemCardGrid(
+    item: Food,
+    onClick: () -> Unit,
+    isFavorite: Boolean = false,
+    isFavoriteBusy: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+) {
     Column(
         modifier =
             Modifier.padding(4.dp)
@@ -45,12 +61,45 @@ fun FoodItemCardGrid(item: Food, onClick: () -> Unit) {
                 .clickable { onClick() },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        FoodAsyncImage(
-            imagePath = item.imagePath,
-            contentDescription = item.name,
-            modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(10.dp)),
-            contentScale = ContentScale.Crop,
-        )
+        Box(modifier = Modifier.fillMaxWidth().height(110.dp)) {
+            FoodAsyncImage(
+                imagePath = item.imagePath,
+                contentDescription = item.name,
+                modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(10.dp)),
+                contentScale = ContentScale.Crop,
+            )
+            if (onToggleFavorite != null) {
+                val favDesc =
+                    stringResource(
+                        if (isFavorite) R.string.cd_favorite_remove else R.string.cd_favorite_add
+                    )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier =
+                        Modifier.align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colorResource(R.color.black3).copy(alpha = 0.85f))
+                            .semantics(mergeDescendants = true) { contentDescription = favDesc }
+                            .testTag("home_favorite_btn_${item.id}")
+                            .clickable(
+                                enabled = !isFavoriteBusy,
+                                role = Role.Button,
+                                onClick = onToggleFavorite,
+                            ),
+                ) {
+                    Icon(
+                        imageVector =
+                            if (isFavorite) Icons.Filled.Favorite
+                            else Icons.Outlined.FavoriteBorder,
+                        contentDescription = null,
+                        tint = if (isFavorite) Color(0xFFFF5252) else Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
         Text(
             text = item.name,
             color = colorResource(R.color.white),

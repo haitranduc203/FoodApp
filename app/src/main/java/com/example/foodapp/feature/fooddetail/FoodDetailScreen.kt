@@ -72,7 +72,8 @@ fun FoodDetailRoute(
     onBackClick: () -> Unit,
     onOpenDetail: (foodId: String) -> Unit,
     onOpenCart: () -> Unit = {},
-    onFavoriteClick: () -> Unit = {},
+    onFavoriteClick: (() -> Unit)? = null,
+    onRequireLoginForFavorite: () -> Unit = {},
     viewModel: FoodDetailViewModel = hiltViewModel(),
 ) {
     val foodDetailState by viewModel.foodDetailState.collectAsStateWithLifecycle()
@@ -82,6 +83,8 @@ fun FoodDetailRoute(
     val quantity by viewModel.quantity.collectAsStateWithLifecycle()
     val note by viewModel.note.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val cartBadgeCount by viewModel.cartBadgeCount.collectAsStateWithLifecycle()
+    val isFavorite by viewModel.isFavorite.collectAsStateWithLifecycle()
+    val isFavoriteBusy by viewModel.isFavoriteBusy.collectAsStateWithLifecycle()
     val isVerifyingAddToCart by viewModel.isVerifyingAddToCart.collectAsStateWithLifecycle()
     val addToCartNotice by viewModel.addToCartNotice.collectAsStateWithLifecycle()
     val isCartSessionError by viewModel.isCartSessionError.collectAsStateWithLifecycle()
@@ -111,6 +114,16 @@ fun FoodDetailRoute(
                         onOpenCart()
                     }
                 }
+                FoodDetailEvent.RequireLoginForFavorite -> {
+                    onRequireLoginForFavorite()
+                }
+                is FoodDetailEvent.NoticeMessage -> {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = resources.getString(event.messageResId),
+                        duration = SnackbarDuration.Short,
+                    )
+                }
             }
         }
     }
@@ -123,10 +136,12 @@ fun FoodDetailRoute(
         quantity = quantity,
         note = note,
         cartBadgeCount = cartBadgeCount,
+        isFavorite = isFavorite,
+        isFavoriteBusy = isFavoriteBusy,
         recommendedFoodsState = recommendedFoodsState,
         onBackClick = onBackClick,
         onOpenCart = onOpenCart,
-        onFavoriteClick = onFavoriteClick,
+        onFavoriteClick = onFavoriteClick ?: viewModel::toggleFavorite,
         onIncrement = viewModel::incrementQuantity,
         onDecrement = viewModel::decrementQuantity,
         onNoteChange = viewModel::updateNote,
@@ -165,6 +180,8 @@ fun FoodDetailScreen(
     onRetryStoreSettings: () -> Unit,
     note: String = "",
     cartBadgeCount: Int = 0,
+    isFavorite: Boolean = false,
+    isFavoriteBusy: Boolean = false,
     onOpenCart: () -> Unit = {},
     onFavoriteClick: () -> Unit = {},
     onNoteChange: (String) -> Unit = {},
@@ -275,6 +292,8 @@ fun FoodDetailScreen(
                         onBackClick = onBackClick,
                         cartBadgeCount = cartBadgeCount,
                         onOpenCart = onOpenCart,
+                        isFavorite = isFavorite,
+                        isFavoriteBusy = isFavoriteBusy,
                         onFavoriteClick = onFavoriteClick,
                     )
 
