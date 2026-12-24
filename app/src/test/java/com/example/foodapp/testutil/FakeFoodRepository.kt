@@ -53,6 +53,15 @@ class FakeFoodRepository : FoodRepository {
     private val _serverTimeOffsetMillis = MutableStateFlow<Long?>(0L)
     override val serverTimeOffsetMillis: StateFlow<Long?> = _serverTimeOffsetMillis.asStateFlow()
 
+    private val _bestSellingCountsState =
+        MutableStateFlow<DataStreamState<Map<String, Long>>>(DataStreamState.Success(emptyMap()))
+    override val bestSellingCountsState: StateFlow<DataStreamState<Map<String, Long>>> =
+        _bestSellingCountsState.asStateFlow()
+
+    fun emitBestSellingCounts(counts: Map<String, Long>) {
+        _bestSellingCountsState.value = DataStreamState.Success(counts)
+    }
+
     fun setRtdbConnected(connected: Boolean) {
         _isRtdbConnected.value = connected
     }

@@ -7,6 +7,8 @@ import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.CartRules
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.GuestSessionInactiveReason
+import com.example.foodapp.domain.model.ReorderCartAddition
+import com.example.foodapp.domain.model.ReorderCommitSummary
 import com.example.foodapp.domain.repository.CartRepository
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
@@ -360,6 +362,74 @@ open class FakeCartRepository : CartRepository {
             )
         updateOwnerItems(createdOwner.storageKey) { it + inserted }
         return CartOperationResult.Success(inserted)
+    }
+
+    override suspend fun addReorderItemsAtomic(
+        owner: CartOwner.Account,
+        items: List<ReorderCartAddition>,
+        isWriteStillValid: () -> Boolean,
+    ): CartOperationResult<ReorderCommitSummary> {
+        if (items.isEmpty()) {
+            return CartOperationResult.InvalidInput("Reorder items must not be empty")
+        }
+        if (!isWriteStillValid()) return CartOperationResult.WriteAborted
+        forcedWriteError?.let {
+            return CartOperationResult.StorageError(it)
+        }
+        val current = itemsByOwner.value[owner.storageKey].orEmpty().toMutableList()
+        val now = clock.getAndAdd(10L)
+        var addedLines = 0
+        var addedTotalQty = 0
+        for (addition in items) {
+            CartRules.validateFoodForCart(addition.food)?.let {
+                return CartOperationResult.InvalidFood(it)
+            }
+            if (!CartRules.isValidLineQuantity(addition.quantity)) {
+                return CartOperationResult.InvalidQuantity(addition.quantity)
+            }
+            val normalizedNote = CartRules.normalizeNote(addition.normalizedNote)
+            val existingIdx =
+                current.indexOfFirst { it.foodId == addition.food.id && it.note == normalizedNote }
+            if (existingIdx >= 0) {
+                val existing = current[existingIdx]
+                val mergedQty =
+                    CartRules.addWithinLineLimit(existing.quantity, addition.quantity)
+                        ?: return CartOperationResult.QuantityLimitExceeded(
+                            existing.quantity,
+                            addition.quantity,
+                        )
+                current[existingIdx] =
+                    existing.copy(
+                        foodName = addition.food.name,
+                        imagePath = addition.food.imagePath,
+                        unitPriceVnd = addition.food.priceVnd,
+                        quantity = mergedQty,
+                        updatedAt = now,
+                    )
+            } else {
+                current.add(
+                    CartItem(
+                        foodId = addition.food.id,
+                        foodName = addition.food.name,
+                        imagePath = addition.food.imagePath,
+                        unitPriceVnd = addition.food.priceVnd,
+                        quantity = addition.quantity,
+                        note = normalizedNote,
+                        id = nextItemId.getAndIncrement(),
+                        owner = owner,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                )
+            }
+            addedLines++
+            addedTotalQty += addition.quantity
+        }
+        if (!isWriteStillValid()) return CartOperationResult.WriteAborted
+        updateOwnerItems(owner.storageKey) { current.toList() }
+        return CartOperationResult.Success(
+            ReorderCommitSummary(addedLineCount = addedLines, addedTotalQuantity = addedTotalQty)
+        )
     }
 
     override suspend fun updateItemQuantity(

@@ -6,12 +6,17 @@ import com.example.foodapp.data.local.dao.PendingCheckoutDao
 import com.example.foodapp.domain.repository.AdminCatalogRepository
 import com.example.foodapp.domain.repository.AuthRepository
 import com.example.foodapp.domain.repository.CartRepository
+import com.example.foodapp.domain.repository.FavoriteRepository
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.repository.OrderRepository
+import com.example.foodapp.domain.repository.SearchHistoryRepository
 import com.example.foodapp.domain.repository.UserRepository
 import com.example.foodapp.domain.session.UserSessionManager
+import com.example.foodapp.domain.usecase.BuildReorderPreviewUseCase
 import com.example.foodapp.domain.usecase.CalculateCartTotalUseCase
 import com.example.foodapp.domain.usecase.CheckoutCoordinator
+import com.example.foodapp.domain.usecase.ConfirmReorderUseCase
+import com.example.foodapp.domain.usecase.ToggleFavoriteUseCase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.FirebaseDatabase
 import dagger.hilt.EntryPoint
@@ -53,4 +58,14 @@ interface CartFoundationDebugEntryPoint {
     fun userSessionManager(): UserSessionManager
 
     fun adminCatalogRepository(): AdminCatalogRepository
+
+    fun favoriteRepository(): FavoriteRepository
+
+    fun searchHistoryRepository(): SearchHistoryRepository
+
+    fun toggleFavoriteUseCase(): ToggleFavoriteUseCase
+
+    fun buildReorderPreviewUseCase(): BuildReorderPreviewUseCase
+
+    fun confirmReorderUseCase(): ConfirmReorderUseCase
 }
