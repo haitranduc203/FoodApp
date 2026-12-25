@@ -2,15 +2,21 @@ package com.example.foodapp.feature
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.unit.Density
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -37,6 +43,10 @@ import com.example.foodapp.domain.model.OrderItem
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.PaymentMethod
 import com.example.foodapp.domain.model.PaymentStatus
+import com.example.foodapp.domain.model.PendingCheckout
+import com.example.foodapp.domain.model.PendingCheckoutPrepareResult
+import com.example.foodapp.domain.model.PendingCheckoutState
+import com.example.foodapp.domain.model.PendingCheckoutStorageResult
 import com.example.foodapp.domain.model.ReorderCartAddition
 import com.example.foodapp.domain.model.ReorderExecutionResult
 import com.example.foodapp.domain.model.ReorderItemStatus
@@ -56,7 +66,10 @@ import com.example.foodapp.feature.favorite.UnavailableFavoriteItem
 import com.example.foodapp.feature.order.ReorderPreviewDialog
 import com.example.foodapp.feature.order.ReorderUiState
 import com.example.foodapp.feature.search.SearchResultsUiState
+import com.example.foodapp.feature.search.SearchRoute
 import com.example.foodapp.feature.search.SearchScreen
+import com.example.foodapp.feature.search.SearchSessionToken
+import com.example.foodapp.feature.search.SearchViewModel
 import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import java.io.OutputStreamWriter
@@ -69,6 +82,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -722,5 +736,725 @@ class Task9SearchFavoritesReorderInstrumentedTest {
         composeRule.onNodeWithTag("favorite_unavailable_card_food_hidden").assertIsDisplayed()
         composeRule.onNodeWithTag("favorite_remove_unavailable_btn_food_hidden").performClick()
         assertEquals("food_hidden", removedId)
+    }
+
+    @Test
+    fun task91_p202_realRoomSqlite_atomicReorderVsPendingCheckout_bothOrdersAndConcurrentRace():
+        Unit = runBlocking {
+        val ep = debugEntryPoint()
+        val isolatedDb =
+            Room.inMemoryDatabaseBuilder(appContext, AppDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+        val isolatedCartRepo =
+            CartRepositoryImpl(database = isolatedDb, cartDao = isolatedDb.cartDao())
+        val orderRepo =
+            FirebaseOrderRepositoryImpl(
+                firebaseDatabase = ep.firebaseDatabase(),
+                database = isolatedDb,
+                currentAuthUidProvider = { null },
+                isRtdbConnectedProvider = { true },
+            )
+        val uid = "uid_t91_room_${UUID.randomUUID().toString().take(8)}"
+        val owner = CartOwner.Account(uid)
+        val foodA =
+            Food(
+                id = "food_001",
+                categoryId = "cat_001",
+                name = "Phở Bò",
+                description = "Phở bò",
+                priceVnd = 68_000L,
+                imagePath = "file:///android_asset/food/margherita.jpg",
+                rating = 4.8,
+                preparationTimeMinutes = 15,
+                calories = 500,
+                isActive = true,
+                isAvailable = true,
+                isFeatured = true,
+                createdAt = 1L,
+                updatedAt = 1L,
+            )
+        val foodB = foodA.copy(id = "food_002", name = "Bánh Mì", priceVnd = 35_000L)
+
+        fun buildPendingCheckout(orderId: String): PendingCheckout =
+            PendingCheckout(
+                orderId = orderId,
+                uid = uid,
+                ownerKey = owner.storageKey,
+                requestId = "req_$orderId",
+                state = PendingCheckoutState.SUBMITTING,
+                deliveryAddress =
+                    DeliveryAddressSnapshot("addr_1", "Khách Test", "0901234567", "123 Lê Lợi"),
+                orderNote = "",
+                paymentMethod = PaymentMethod.COD,
+                subtotalVnd = 68_000L,
+                shippingFeeVnd = 15_000L,
+                totalAmountVnd = 83_000L,
+                freeShippingThresholdVnd = 150_000L,
+                minimumOrderVnd = 30_000L,
+                contentFingerprint = "fp_$orderId",
+                items = emptyList(),
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+            )
+
+        try {
+            // Seed 1 baseline cart item
+            assertTrue(
+                isolatedCartRepo.addItem(owner, foodA, 1, "baseline") is CartOperationResult.Success
+            )
+
+            // Order 1: PendingCheckout commits BEFORE reorder -> Room transaction blocks reorder
+            // atomically and commits 0 new/updated lines
+            val pending1 = buildPendingCheckout("ord_p1_${UUID.randomUUID().toString().take(6)}")
+            assertTrue(
+                orderRepo.preparePendingCheckout(pending1) is PendingCheckoutPrepareResult.Created
+            )
+            val blockedRes =
+                isolatedCartRepo.addReorderItemsAtomic(
+                    owner = owner,
+                    items =
+                        listOf(
+                            ReorderCartAddition(foodA, 2, "order1_a"),
+                            ReorderCartAddition(foodB, 1, "order1_b"),
+                        ),
+                    isWriteStillValid = { true },
+                )
+            assertEquals(CartOperationResult.PendingCheckoutBlocked, blockedRes)
+            val afterBlocked = isolatedCartRepo.getCartSnapshot(owner)
+            assertEquals(1, afterBlocked.size)
+            assertEquals("baseline", afterBlocked.first().note)
+
+            // Cancel pending checkout -> Order 2: Reorder commits atomically BEFORE next checkout
+            assertTrue(
+                orderRepo.cancelUncreatedPendingCheckout(uid = uid, orderId = pending1.orderId)
+                    is PendingCheckoutStorageResult.Success<*>
+            )
+            val committedRes =
+                isolatedCartRepo.addReorderItemsAtomic(
+                    owner = owner,
+                    items =
+                        listOf(
+                            ReorderCartAddition(foodA, 2, "order2_a"),
+                            ReorderCartAddition(foodB, 1, "order2_b"),
+                        ),
+                    isWriteStillValid = { true },
+                )
+            assertTrue(
+                "Expected atomic reorder commit after pending cleared, got $committedRes",
+                committedRes is CartOperationResult.Success,
+            )
+            val afterCommitted = isolatedCartRepo.getCartSnapshot(owner)
+            assertEquals(3, afterCommitted.size)
+
+            // Order 3: Concurrent race between preparePendingCheckout and addReorderItemsAtomic
+            // across 8 rounds on the same real SQLite database -> zero deadlocks, zero partial
+            // commits (either ALL 2 lines added OR PendingCheckoutBlocked with 0 lines added).
+            for (round in 1..8) {
+                val noteA = "race_${round}_a"
+                val noteB = "race_${round}_b"
+                val raceOrderId = "ord_race_${round}_${UUID.randomUUID().toString().take(6)}"
+                val countBefore = isolatedCartRepo.getCartSnapshot(owner).size
+
+                val checkoutDeferred =
+                    async(Dispatchers.IO) {
+                        orderRepo.preparePendingCheckout(buildPendingCheckout(raceOrderId))
+                    }
+                val reorderDeferred =
+                    async(Dispatchers.IO) {
+                        isolatedCartRepo.addReorderItemsAtomic(
+                            owner = owner,
+                            items =
+                                listOf(
+                                    ReorderCartAddition(foodA, 1, noteA),
+                                    ReorderCartAddition(foodB, 1, noteB),
+                                ),
+                            isWriteStillValid = { true },
+                        )
+                    }
+
+                val checkoutOutcome = checkoutDeferred.await()
+                val reorderOutcome = reorderDeferred.await()
+                assertTrue(
+                    "Checkout round $round failed unexpectedly: $checkoutOutcome",
+                    checkoutOutcome is PendingCheckoutPrepareResult.Created,
+                )
+
+                val cartSnapshot = isolatedCartRepo.getCartSnapshot(owner)
+                val hasA = cartSnapshot.any { it.note == noteA }
+                val hasB = cartSnapshot.any { it.note == noteB }
+                when (reorderOutcome) {
+                    is CartOperationResult.Success -> {
+                        assertTrue(
+                            "Round $round committed partial lines (A=$hasA B=$hasB)",
+                            hasA && hasB,
+                        )
+                        assertEquals(countBefore + 2, cartSnapshot.size)
+                    }
+                    CartOperationResult.PendingCheckoutBlocked -> {
+                        assertFalse("Round $round leaked line A after block", hasA)
+                        assertFalse("Round $round leaked line B after block", hasB)
+                        assertEquals(countBefore, cartSnapshot.size)
+                    }
+                    else ->
+                        throw AssertionError(
+                            "Unexpected reorder outcome in round $round: $reorderOutcome"
+                        )
+                }
+
+                assertTrue(
+                    orderRepo.cancelUncreatedPendingCheckout(uid = uid, orderId = raceOrderId)
+                        is PendingCheckoutStorageResult.Success<*>
+                )
+            }
+        } finally {
+            isolatedDb.close()
+        }
+    }
+
+    @Test
+    fun task91_p203_composeUi_reorderDialog_displaysSimultaneousPriceChangeAndQuantityCapWarnings() {
+        val repricedFood =
+            Food(
+                id = "food_cap_price",
+                categoryId = "cat_001",
+                name = "Bún Bò Huế Đặc Biệt",
+                description = "Bún bò Huế",
+                priceVnd = 68_000L,
+                imagePath = "file:///android_asset/food/margherita.jpg",
+                rating = 4.9,
+                preparationTimeMinutes = 15,
+                calories = 600,
+                isActive = true,
+                isAvailable = true,
+                isFeatured = true,
+                createdAt = 1L,
+                updatedAt = 1L,
+            )
+        val preview =
+            ReorderPreview(
+                orderId = "ord_p203_ui",
+                ownerUid = "uid_1",
+                sessionGeneration = 1L,
+                items =
+                    listOf(
+                        ReorderPreviewItem(
+                            orderItem =
+                                OrderItem(
+                                    "item_0",
+                                    "food_cap_price",
+                                    "Bún Bò Huế Đặc Biệt",
+                                    "",
+                                    50_000L,
+                                    3,
+                                    "ít cay",
+                                    150_000L,
+                                ),
+                            liveFood = repricedFood,
+                            status = ReorderItemStatus.PRICE_CHANGED,
+                            existingCartQuantity = 98,
+                            addableQuantity = 1,
+                            isPriceChanged = true,
+                            isQuantityCapped = true,
+                        )
+                    ),
+                hasExistingCartItems = true,
+                hasActivePendingCheckout = false,
+                verifiedMenuEpoch = 1L,
+                foodMutationEpochs = emptyMap(),
+            )
+
+        composeRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, fontScale = 1.5f)
+            ) {
+                FoodAppTheme {
+                    ReorderPreviewDialog(
+                        state =
+                            ReorderUiState.Preview(
+                                order =
+                                    Order(
+                                        orderId = "ord_p203_ui",
+                                        userId = "uid_1",
+                                        paymentMethod = PaymentMethod.COD,
+                                        paymentStatus = PaymentStatus.PAID,
+                                        status = OrderStatus.COMPLETED,
+                                        subtotalVnd = 150_000L,
+                                        shippingFeeVnd = 0L,
+                                        totalAmountVnd = 150_000L,
+                                        note = "",
+                                        createdAt = 1L,
+                                        deliveryAddress =
+                                            DeliveryAddressSnapshot("a", "A", "0901234567", "Addr"),
+                                        items = emptyList(),
+                                        statusHistory = emptyList(),
+                                    ),
+                                preview = preview,
+                            ),
+                        onConfirm = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onNodeWithTag("reorder_item_price_warning_0")
+            .assertIsDisplayed()
+            .assertTextContains("50.000", substring = true)
+            .assertTextContains("68.000", substring = true)
+        composeRule
+            .onNodeWithTag("reorder_item_cap_warning_0")
+            .assertIsDisplayed()
+            .assertTextContains("98", substring = true)
+            .assertTextContains("1/3", substring = true)
+        composeRule
+            .onNodeWithTag("reorder_dialog_subtotal")
+            .assertIsDisplayed()
+            .assertTextContains("68.000", substring = true)
+    }
+
+    @Test
+    fun task92_p201_p202_realDataStoreAndFirebase_searchViewModelIsolatesAfterWhileSubscribedStopAndInstantSubmit():
+        Unit = runBlocking {
+        val ep = debugEntryPoint()
+        val sessionManager = ep.userSessionManager()
+        val foodRepo = ep.foodRepository()
+        val favRepo = ep.favoriteRepository()
+        val toggleFav = ep.toggleFavoriteUseCase()
+
+        val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val tmpFile = File(appContext.cacheDir, "t92_search_${UUID.randomUUID()}.preferences_pb")
+        val dataStore =
+            PreferenceDataStoreFactory.create(scope = dsScope, produceFile = { tmpFile })
+        val historyStore = SearchHistoryDataStore(dataStore)
+        val menuKeepers =
+            listOf(
+                dsScope.launch { foodRepo.isRtdbConnected.collect {} },
+                dsScope.launch { foodRepo.menuSyncState.collect {} },
+                dsScope.launch { foodRepo.categoriesState.collect {} },
+                dsScope.launch { foodRepo.foodsState.collect {} },
+            )
+
+        val suffix = UUID.randomUUID().toString().take(8)
+        val emailA = "t92a_$suffix@foodapp.test"
+        val emailB = "t92b_$suffix@foodapp.test"
+        val password = "Password1234"
+        var uidA: String? = null
+        var uidB: String? = null
+
+        try {
+            withTimeout(15_000L) {
+                foodRepo.isRtdbConnected.first { it }
+                foodRepo.menuSyncState.first { it is MenuSyncState.Verified }
+            }
+            sessionManager.signOut()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+            val regA = sessionManager.register("User 92A", emailA, "0901112233", password)
+            assertTrue("Register A failed: $regA", regA is AuthResult.Success)
+            val customerA =
+                withTimeout(15_000L) {
+                    sessionManager.sessionState.first {
+                        it is UserSessionState.Customer &&
+                            it.user.email.equals(emailA, ignoreCase = true)
+                    } as UserSessionState.Customer
+                }
+            val resolvedUidA = customerA.user.uid
+            uidA = resolvedUidA
+
+            // Pre-register B, then re-sign in as A so both accounts exist
+            sessionManager.signOut()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+            val regB = sessionManager.register("User 92B", emailB, "0902223344", password)
+            assertTrue("Register B failed: $regB", regB is AuthResult.Success)
+            val customerB =
+                withTimeout(15_000L) {
+                    sessionManager.sessionState.first {
+                        it is UserSessionState.Customer &&
+                            it.user.email.equals(emailB, ignoreCase = true)
+                    } as UserSessionState.Customer
+                }
+            val resolvedUidB = customerB.user.uid
+            uidB = resolvedUidB
+
+            sessionManager.signOut()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+            val signInA = sessionManager.signIn(emailA, password)
+            assertTrue("SignIn A failed: $signInA", signInA is AuthResult.Success)
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first {
+                    it is UserSessionState.Customer && it.user.uid == resolvedUidA
+                }
+            }
+
+            val handle = SavedStateHandle()
+            val vm =
+                SearchViewModel(
+                    foodRepository = foodRepo,
+                    searchHistoryRepository = historyStore,
+                    favoriteRepository = favRepo,
+                    toggleFavoriteUseCase = toggleFav,
+                    userSessionManager = sessionManager,
+                    savedStateHandle = handle,
+                )
+
+            val histJob = launch(Dispatchers.Main) { vm.searchHistory.collect {} }
+            val favJob = launch(Dispatchers.Main) { vm.favoriteFoodIds.collect {} }
+
+            val tokenA = vm.currentSessionToken
+            vm.submitSearch("Phở Bò Riêng Tư A", tokenA)
+            withTimeout(10_000L) { vm.searchHistory.first { "Phở Bò Riêng Tư A" in it } }
+            val favRes = toggleFav(foodId = "food_001", targetFavorite = true)
+            assertTrue("Favorite A failed: $favRes", favRes is FavoriteWriteResult.Success)
+            withTimeout(10_000L) { vm.favoriteFoodIds.first { "food_001" in it } }
+
+            // Stop all UI collectors and wait past STOP_TIMEOUT_MILLIS (5000ms) on real Android
+            // runtime so WhileSubscribed genuinely tears down upstream.
+            histJob.cancel()
+            favJob.cancel()
+            delay(5_500L)
+
+            // Switch session A -> B on real Firebase Auth Emulator
+            sessionManager.signOut()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+            val signInB = sessionManager.signIn(emailB, password)
+            assertTrue("SignIn B failed: $signInB", signInB is AuthResult.Success)
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first {
+                    it is UserSessionState.Customer && it.user.uid == resolvedUidB
+                }
+            }
+
+            // Immediately inspect value, first emission, and stale submitSearch(tokenA) under B
+            assertEquals("", vm.filterState.value.query)
+            assertEquals(emptyList<String>(), vm.searchHistory.value)
+            assertEquals(emptySet<String>(), vm.favoriteFoodIds.value)
+            assertEquals(emptyList<String>(), vm.searchHistory.first())
+            assertEquals(emptySet<String>(), vm.favoriteFoodIds.first())
+
+            vm.submitSearch(expectedSession = tokenA)
+            delay(300L)
+            assertEquals(
+                emptyList<String>(),
+                historyStore
+                    .observeHistory(SearchHistoryRepository.accountScopeKey(resolvedUidB))
+                    .first(),
+            )
+            assertEquals(
+                listOf("Phở Bò Riêng Tư A"),
+                historyStore
+                    .observeHistory(SearchHistoryRepository.accountScopeKey(resolvedUidA))
+                    .first(),
+            )
+
+            // Process-death SavedStateHandle check: same owner B restores, different owner A scrubs
+            vm.onQueryChange("Pizza B", vm.currentSessionToken)
+            val savedSnapshot =
+                SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) })
+            val sameOwnerRecreated =
+                SearchViewModel(
+                    foodRepo,
+                    historyStore,
+                    favRepo,
+                    toggleFav,
+                    sessionManager,
+                    savedSnapshot,
+                )
+            assertEquals("Pizza B", sameOwnerRecreated.filterState.value.query)
+
+            val savedForOther =
+                SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) })
+            sessionManager.signOut()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+            assertTrue(sessionManager.signIn(emailA, password) is AuthResult.Success)
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first {
+                    it is UserSessionState.Customer && it.user.uid == resolvedUidA
+                }
+            }
+            val diffOwnerRecreated =
+                SearchViewModel(
+                    foodRepo,
+                    historyStore,
+                    favRepo,
+                    toggleFav,
+                    sessionManager,
+                    savedForOther,
+                )
+            assertEquals("", diffOwnerRecreated.filterState.value.query)
+            assertEquals(null, savedForOther.get<String>("search_query"))
+        } finally {
+            sessionManager.signOut()
+            uidA?.let {
+                rtdbAdminRequest("Favorites/$it", null, "DELETE")
+                rtdbAdminRequest("Users/$it", null, "DELETE")
+                rtdbAdminRequest("Roles/$it", null, "DELETE")
+            }
+            uidB?.let {
+                rtdbAdminRequest("Favorites/$it", null, "DELETE")
+                rtdbAdminRequest("Users/$it", null, "DELETE")
+                rtdbAdminRequest("Roles/$it", null, "DELETE")
+            }
+            menuKeepers.forEach { it.cancel() }
+            dsScope.cancel()
+            tmpFile.delete()
+        }
+    }
+
+    @Test
+    fun task93_p201_p301_realComposeAndDataStore_staleCallbackFromACannotMutateBAndResultsNeverReplay():
+        Unit = runBlocking {
+        val ep = debugEntryPoint()
+        val sessionManager = ep.userSessionManager()
+        val foodRepo = ep.foodRepository()
+        val favRepo = ep.favoriteRepository()
+        val toggleFav = ep.toggleFavoriteUseCase()
+
+        val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val tmpFile = File(appContext.cacheDir, "t93_search_${UUID.randomUUID()}.preferences_pb")
+        val dataStore =
+            PreferenceDataStoreFactory.create(scope = dsScope, produceFile = { tmpFile })
+        val historyStore = SearchHistoryDataStore(dataStore)
+        val menuKeepers =
+            listOf(
+                dsScope.launch { foodRepo.isRtdbConnected.collect {} },
+                dsScope.launch { foodRepo.menuSyncState.collect {} },
+                dsScope.launch { foodRepo.categoriesState.collect {} },
+                dsScope.launch { foodRepo.foodsState.collect {} },
+            )
+
+        val suffix = UUID.randomUUID().toString().take(8)
+        val emailA = "t93a_$suffix@foodapp.test"
+        val emailB = "t93b_$suffix@foodapp.test"
+        val password = "Password1234"
+        var uidA: String? = null
+        var uidB: String? = null
+
+        try {
+            withTimeout(15_000L) {
+                foodRepo.isRtdbConnected.first { it }
+                foodRepo.menuSyncState.first { it is MenuSyncState.Verified }
+            }
+            sessionManager.signOut()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+
+            assertTrue(
+                sessionManager.register("User 93A", emailA, "0903334455", password)
+                    is AuthResult.Success
+            )
+            val customerA =
+                withTimeout(15_000L) {
+                    sessionManager.sessionState.first {
+                        it is UserSessionState.Customer &&
+                            it.user.email.equals(emailA, ignoreCase = true)
+                    } as UserSessionState.Customer
+                }
+            val resolvedUidA = customerA.user.uid
+            uidA = resolvedUidA
+
+            sessionManager.signOut()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+            assertTrue(
+                sessionManager.register("User 93B", emailB, "0904445566", password)
+                    is AuthResult.Success
+            )
+            val customerB =
+                withTimeout(15_000L) {
+                    sessionManager.sessionState.first {
+                        it is UserSessionState.Customer &&
+                            it.user.email.equals(emailB, ignoreCase = true)
+                    } as UserSessionState.Customer
+                }
+            val resolvedUidB = customerB.user.uid
+            uidB = resolvedUidB
+
+            sessionManager.signOut()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+            assertTrue(sessionManager.signIn(emailA, password) is AuthResult.Success)
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first {
+                    it is UserSessionState.Customer && it.user.uid == resolvedUidA
+                }
+            }
+
+            val vm =
+                SearchViewModel(
+                    foodRepository = foodRepo,
+                    searchHistoryRepository = historyStore,
+                    favoriteRepository = favRepo,
+                    toggleFavoriteUseCase = toggleFav,
+                    userSessionManager = sessionManager,
+                    savedStateHandle = SavedStateHandle(),
+                )
+
+            var showSearchRoute by mutableStateOf(true)
+            composeRule.setContent {
+                FoodAppTheme {
+                    if (showSearchRoute) {
+                        SearchRoute(
+                            onBackClick = {},
+                            onOpenDetail = {},
+                            onRequireLoginForFavorite = {},
+                            viewModel = vm,
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Phase A: Record "Phở Bò" and capture session-bound callbacks from A's rendered UI
+            val tokenA =
+                SearchSessionToken(
+                    ownerKey = vm.historyUiState.value.ownerKey,
+                    sessionGeneration = vm.historyUiState.value.sessionGeneration,
+                )
+            assertEquals(SearchHistoryRepository.accountScopeKey(resolvedUidA), tokenA.ownerKey)
+            vm.submitSearch("Phở Bò", tokenA)
+            withTimeout(10_000L) { vm.searchHistory.first { it == listOf("Phở Bò") } }
+            composeRule.waitUntil(10_000L) {
+                runCatching {
+                        composeRule
+                            .onNodeWithTag("search_results_list")
+                            .performScrollToKey("history_section")
+                        composeRule.onNodeWithTag("search_history_chip_Phở Bò").assertIsDisplayed()
+                        true
+                    }
+                    .getOrDefault(false)
+            }
+
+            // Capture stale callbacks from A's composition snapshot
+            val staleTapA = { vm.selectHistoryItem("Phở Bò", tokenA) }
+            val staleRemoveA = { vm.removeHistoryItem("Phở Bò", tokenA) }
+            val staleClearA = { vm.clearHistory(tokenA) }
+            val staleQueryA = { vm.onQueryChange("Nháp Cũ A", tokenA) }
+            val staleSubmitA = { vm.submitSearch("Món Cũ A", tokenA) }
+
+            // Also put A's resultsState into NoResults before leaving Search
+            vm.submitSearch("khong_ton_tai_93_a", tokenA)
+            withTimeout(10_000L) { vm.resultsState.first { it == SearchResultsUiState.NoResults } }
+            composeRule.waitUntil(10_000L) {
+                runCatching {
+                        composeRule
+                            .onNodeWithTag("search_results_list")
+                            .performScrollToKey("state_no_results")
+                        composeRule.onNodeWithTag("search_no_results").assertIsDisplayed()
+                        true
+                    }
+                    .getOrDefault(false)
+            }
+
+            // Leave SearchRoute & wait past WhileSubscribed(5000ms) on real Android runtime
+            composeRule.runOnUiThread { showSearchRoute = false }
+            composeRule.waitForIdle()
+            delay(5_500L)
+
+            // Switch A -> B on real Firebase Auth Emulator
+            sessionManager.signOut()
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first { it is UserSessionState.Guest }
+            }
+            assertTrue(sessionManager.signIn(emailB, password) is AuthResult.Success)
+            withTimeout(15_000L) {
+                sessionManager.sessionState.first {
+                    it is UserSessionState.Customer && it.user.uid == resolvedUidB
+                }
+            }
+
+            // P3-01 verification on real runtime: resultsState must NOT replay A's NoResults
+            assertEquals(SearchFilterState(), vm.filterState.value)
+            assertFalse(vm.resultsState.value == SearchResultsUiState.NoResults)
+            assertFalse(vm.resultsState.first() == SearchResultsUiState.NoResults)
+
+            // Re-enter SearchRoute under B and load normalized-equal history ["pizza", "pho bo"]
+            composeRule.runOnUiThread { showSearchRoute = true }
+            composeRule.waitForIdle()
+            val tokenB = vm.currentSessionToken
+            assertEquals(SearchHistoryRepository.accountScopeKey(resolvedUidB), tokenB.ownerKey)
+            vm.submitSearch("pho bo", tokenB)
+            vm.submitSearch("pizza", tokenB)
+            val scopeB = SearchHistoryRepository.accountScopeKey(resolvedUidB)
+            withTimeout(10_000L) {
+                vm.searchHistory.first { it == listOf("pizza", "pho bo") }
+                historyStore.observeHistory(scopeB).first { it == listOf("pizza", "pho bo") }
+            }
+            composeRule.waitUntil(10_000L) {
+                runCatching {
+                        composeRule
+                            .onNodeWithTag("search_results_list")
+                            .performScrollToKey("history_section")
+                        composeRule.onNodeWithTag("search_history_chip_pizza").assertIsDisplayed()
+                        composeRule.onNodeWithTag("search_history_chip_pho bo").assertIsDisplayed()
+                        true
+                    }
+                    .getOrDefault(false)
+            }
+
+            // P2-01 verification: fire ALL stale callbacks retained from A after B is fully loaded
+            staleTapA()
+            staleRemoveA()
+            staleClearA()
+            staleQueryA()
+            staleSubmitA()
+            delay(400L)
+            composeRule.waitForIdle()
+
+            // Both Compose UI and persistent DataStore for B must remain completely untouched
+            assertEquals("pizza", vm.filterState.value.query)
+            assertEquals(listOf("pizza", "pho bo"), vm.searchHistory.value)
+            assertEquals(listOf("pizza", "pho bo"), historyStore.observeHistory(scopeB).first())
+            composeRule.onNodeWithTag("search_history_chip_pizza").assertIsDisplayed()
+            composeRule.onNodeWithTag("search_history_chip_pho bo").assertIsDisplayed()
+            composeRule.onNodeWithTag("search_history_chip_Phở Bò").assertDoesNotExist()
+
+            // Legitimate Compose UI interactions by B must still work end-to-end
+            composeRule.onNodeWithTag("search_history_chip_pho bo").performClick()
+            withTimeout(10_000L) {
+                historyStore.observeHistory(scopeB).first { it == listOf("pho bo", "pizza") }
+            }
+            assertEquals("pho bo", vm.filterState.value.query)
+            composeRule.onNodeWithTag("search_history_remove_pizza").performClick()
+            withTimeout(10_000L) {
+                historyStore.observeHistory(scopeB).first { it == listOf("pho bo") }
+            }
+            composeRule.waitUntil(10_000L) {
+                runCatching {
+                        composeRule.onNodeWithTag("search_history_chip_pizza").assertDoesNotExist()
+                        true
+                    }
+                    .getOrDefault(false)
+            }
+        } finally {
+            sessionManager.signOut()
+            uidA?.let {
+                rtdbAdminRequest("Favorites/$it", null, "DELETE")
+                rtdbAdminRequest("Users/$it", null, "DELETE")
+                rtdbAdminRequest("Roles/$it", null, "DELETE")
+            }
+            uidB?.let {
+                rtdbAdminRequest("Favorites/$it", null, "DELETE")
+                rtdbAdminRequest("Users/$it", null, "DELETE")
+                rtdbAdminRequest("Roles/$it", null, "DELETE")
+            }
+            menuKeepers.forEach { it.cancel() }
+            dsScope.cancel()
+            tmpFile.delete()
+        }
     }
 }
