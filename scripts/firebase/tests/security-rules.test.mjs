@@ -3713,7 +3713,57 @@ test("Task 9 (FAV-01..FAV-12): Favorites owner-only isolation, ServerValue.TIMES
       401,
     );
 
-    // 9. Owner CAN delete favorite even after Admin hides that food (isActive=false)
+    // 8b. Task 9.1 P3-01: Favorites/$uid/.validate requires object children — reject scalar writes
+    for (const scalarValue of ["invalid list", 123, true]) {
+      assert.equal(
+        (
+          await req(`/Favorites/${custAUid}`, "PUT", {
+            token: custAJwt,
+            body: scalarValue,
+          })
+        ).status,
+        401,
+      );
+    }
+    // Invalid child scalar under Favorites/$uid via PATCH rejected
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}`, "PATCH", {
+          token: custAJwt,
+          body: { food_003: "not an object" },
+        })
+      ).status,
+      401,
+    );
+    // Multi-location root PATCH attempting to overwrite Favorites/$uid with a scalar is rejected
+    assert.equal(
+      (
+        await req("/", "PATCH", {
+          token: custAJwt,
+          body: { [`Favorites/${custAUid}`]: "corrupt scalar" },
+        })
+      ).status,
+      401,
+    );
+    // Cross-account scalar or map write to Favorites/$uid is rejected
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}`, "PUT", {
+          token: custBJwt,
+          body: "hijack",
+        })
+      ).status,
+      401,
+    );
+    // Readback confirms Favorites/$uid remained an intact object map
+    const readbackA = await req(`/Favorites/${custAUid}`, "GET", {
+      token: custAJwt,
+    });
+    assert.equal(readbackA.status, 200);
+    assert.equal(typeof readbackA.data, "object");
+    assert.equal(readbackA.data?.food_001?.foodId, "food_001");
+
+    // 9. Owner CAN delete last remaining favorite even after Admin hides that food (isActive=false)
     assert.equal(
       (
         await req("/Foods/food_001/isActive", "PUT", {
@@ -3734,6 +3784,32 @@ test("Task 9 (FAV-01..FAV-12): Favorites owner-only isolation, ServerValue.TIMES
     assert.equal(
       (
         await req(`/Favorites/${custAUid}/food_001`, "GET", {
+          token: custAJwt,
+        })
+      ).data,
+      null,
+    );
+    // Owner can also re-add a valid item and DELETE entire Favorites/$uid node
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}/food_003`, "PUT", {
+          token: custAJwt,
+          body: { foodId: "food_003", createdAt: svTs },
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}`, "DELETE", {
+          token: custAJwt,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await req(`/Favorites/${custAUid}`, "GET", {
           token: custAJwt,
         })
       ).data,

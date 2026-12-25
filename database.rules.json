@@ -380,6 +380,7 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren()",
         "$foodId": {
           ".validate": "newData.hasChildren(['foodId', 'createdAt']) && newData.child('foodId').isString() && newData.child('foodId').val() === $foodId && $foodId.length > 0 && $foodId.length <= 100 && newData.child('createdAt').isNumber() && ((!data.exists() && newData.child('createdAt').val() === now && root.child('Foods').child($foodId).exists() && root.child('Foods').child($foodId).child('isActive').val() === true) || (data.exists() && newData.child('createdAt').val() === data.child('createdAt').val()))",
           "foodId": {
