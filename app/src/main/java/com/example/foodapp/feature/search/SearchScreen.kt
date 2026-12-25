@@ -97,15 +97,32 @@ fun SearchRoute(
     onRequireLoginForFavorite: () -> Unit,
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
-    val filterState by viewModel.filterState.collectAsStateWithLifecycle()
-    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
+    val filterUiState by viewModel.filterUiState.collectAsStateWithLifecycle()
+    val historyUiState by viewModel.historyUiState.collectAsStateWithLifecycle()
+    val favoriteUiState by viewModel.favoriteUiState.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
-    val favoriteFoodIds by viewModel.favoriteFoodIds.collectAsStateWithLifecycle()
     val busyFavoriteFoodIds by viewModel.busyFavoriteFoodIds.collectAsStateWithLifecycle()
     val menuSyncState by viewModel.menuSyncState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val resources = LocalResources.current
+
+    val filterToken =
+        SearchSessionToken(
+            ownerKey = filterUiState.ownerKey,
+            sessionGeneration = filterUiState.sessionGeneration,
+        )
+    val historyToken =
+        SearchSessionToken(
+            ownerKey = historyUiState.ownerKey,
+            sessionGeneration = historyUiState.sessionGeneration,
+        )
+    val favoriteToken =
+        SearchSessionToken(
+            ownerKey = favoriteUiState.ownerKey,
+            sessionGeneration = favoriteUiState.sessionGeneration,
+        )
+    val historySessionKey = "${historyToken.ownerKey.orEmpty()}:${historyToken.sessionGeneration}"
 
     LaunchedEffect(viewModel, resources) {
         viewModel.events.collect { event ->
@@ -123,28 +140,29 @@ fun SearchRoute(
     }
 
     SearchScreen(
-        filterState = filterState,
-        searchHistory = searchHistory,
+        filterState = filterUiState.value,
+        searchHistory = historyUiState.value,
+        historySessionKey = historySessionKey,
         categories = categories,
         resultsState = resultsState,
-        favoriteFoodIds = favoriteFoodIds,
+        favoriteFoodIds = favoriteUiState.value,
         busyFavoriteFoodIds = busyFavoriteFoodIds,
         menuSyncState = menuSyncState,
         snackbarHostState = snackbarHostState,
         onBackClick = onBackClick,
-        onQueryChange = viewModel::onQueryChange,
-        onSubmitSearch = { viewModel.submitSearch() },
-        onSelectHistory = viewModel::selectHistoryItem,
-        onRemoveHistory = viewModel::removeHistoryItem,
-        onClearHistory = viewModel::clearHistory,
-        onSelectCategory = viewModel::selectCategory,
-        onSelectPriceRange = viewModel::selectPriceRange,
-        onSelectAvailability = viewModel::selectAvailability,
-        onSelectSortOption = viewModel::selectSortOption,
-        onResetFilters = viewModel::resetFilters,
+        onQueryChange = { query -> viewModel.onQueryChange(query, filterToken) },
+        onSubmitSearch = { viewModel.submitSearch(expectedSession = filterToken) },
+        onSelectHistory = { query -> viewModel.selectHistoryItem(query, historyToken) },
+        onRemoveHistory = { query -> viewModel.removeHistoryItem(query, historyToken) },
+        onClearHistory = { viewModel.clearHistory(historyToken) },
+        onSelectCategory = { categoryId -> viewModel.selectCategory(categoryId, filterToken) },
+        onSelectPriceRange = { range -> viewModel.selectPriceRange(range, filterToken) },
+        onSelectAvailability = { avail -> viewModel.selectAvailability(avail, filterToken) },
+        onSelectSortOption = { sort -> viewModel.selectSortOption(sort, filterToken) },
+        onResetFilters = { viewModel.resetFilters(filterToken) },
         onRetryMenu = viewModel::retryMenu,
         onOpenDetail = onOpenDetail,
-        onToggleFavorite = viewModel::toggleFavorite,
+        onToggleFavorite = { foodId -> viewModel.toggleFavorite(foodId, favoriteToken) },
     )
 }
 
@@ -154,6 +172,7 @@ fun SearchScreen(
     searchHistory: List<String>,
     categories: List<Category>,
     resultsState: SearchResultsUiState,
+    historySessionKey: String = "",
     favoriteFoodIds: Set<String> = emptySet(),
     busyFavoriteFoodIds: Set<String> = emptySet(),
     menuSyncState: MenuSyncState = MenuSyncState.Verified(0L),
@@ -318,7 +337,10 @@ fun SearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth().testTag("search_history_row"),
                         ) {
-                            items(items = searchHistory, key = { "hist_$it" }) { historyItem ->
+                            items(
+                                items = searchHistory,
+                                key = { "hist_${historySessionKey}_$it" },
+                            ) { historyItem ->
                                 InputChip(
                                     selected = false,
                                     onClick = {
