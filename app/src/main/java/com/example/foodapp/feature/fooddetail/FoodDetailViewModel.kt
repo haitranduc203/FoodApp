@@ -24,6 +24,7 @@ import com.example.foodapp.domain.repository.CartRepository
 import com.example.foodapp.domain.repository.FavoriteRepository
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.session.UserSessionManager
+import com.example.foodapp.domain.session.sessionScopedStateIn
 import com.example.foodapp.domain.usecase.ActiveGuestCartState
 import com.example.foodapp.domain.usecase.LiveCartOwnerResolution
 import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
@@ -46,10 +47,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -197,20 +194,17 @@ private constructor(
 
     val isFavorite: StateFlow<Boolean> =
         if (favoriteRepository != null && userSessionManager != null) {
-            val favoriteIdsFlow =
-                userSessionManager.sessionState
-                    .map { (it as? UserSessionState.Customer)?.user?.uid }
-                    .distinctUntilChanged()
-                    .flatMapLatest { uid ->
-                        if (uid == null) flowOf(emptySet())
-                        else favoriteRepository.observeFavoriteIds(uid)
+            userSessionManager.sessionScopedStateIn(
+                scope = viewModelScope,
+                stopTimeoutMillis = STOP_TIMEOUT_MILLIS,
+                resolveOwnerKey = { (it as? UserSessionState.Customer)?.user?.uid },
+                safeValueFor = { false },
+                sourceForOwner = { uid ->
+                    combine(_foodId, favoriteRepository.observeFavoriteIds(uid)) { id, favIds ->
+                        id.isNotBlank() && id in favIds
                     }
-            combine(_foodId, favoriteIdsFlow) { id, favIds -> id.isNotBlank() && id in favIds }
-                .stateIn(
-                    scope = viewModelScope,
-                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                    initialValue = false,
-                )
+                },
+            )
         } else {
             MutableStateFlow(false)
         }
@@ -915,6 +909,13 @@ private constructor(
                                     }
                                 }
 
+                                is CartOperationResult.PendingCheckoutBlocked -> {
+                                    _addToCartNotice.value =
+                                        AddToCartNotice.Resource(
+                                            R.string.reorder_dialog_pending_checkout_blocked
+                                        )
+                                }
+
                                 is CartOperationResult.InvalidQuantity,
                                 is CartOperationResult.InvalidInput,
                                 is CartOperationResult.NotFound,
@@ -967,15 +968,21 @@ private constructor(
         if (!_isFavoriteBusy.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
-                when (
-                    val result =
-                        useCase(
-                            foodId = currentFoodId,
-                            targetFavorite = !currentlyFavorite,
-                            expectedUid = expectedUid,
-                            expectedSessionGeneration = expectedGen,
-                        )
+                val result =
+                    useCase(
+                        foodId = currentFoodId,
+                        targetFavorite = !currentlyFavorite,
+                        expectedUid = expectedUid,
+                        expectedSessionGeneration = expectedGen,
+                    )
+                val liveCustomer = sessionManager.sessionState.value as? UserSessionState.Customer
+                if (
+                    liveCustomer?.user?.uid != expectedUid ||
+                        sessionManager.currentSessionGeneration != expectedGen
                 ) {
+                    return@launch
+                }
+                when (result) {
                     is FavoriteWriteResult.Success -> {
                         val msg =
                             if (result.isFavorite) R.string.favorite_added_notice

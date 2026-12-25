@@ -17,12 +17,12 @@ import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.repository.FavoriteRepository
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.session.UserSessionManager
+import com.example.foodapp.domain.session.sessionScopedStateIn
 import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
 import com.example.foodapp.domain.usecase.ToggleFavoriteUseCase
 import com.example.foodapp.domain.usecase.stateInResettingOnStop
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,9 +30,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -45,7 +42,6 @@ sealed interface HomeEvent {
     data class Message(@get:StringRes @param:StringRes val messageResId: Int) : HomeEvent
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class HomeViewModel
 private constructor(
@@ -93,18 +89,13 @@ private constructor(
 
     val favoriteFoodIds: StateFlow<Set<String>> =
         if (favoriteRepository != null && userSessionManager != null) {
-            userSessionManager.sessionState
-                .map { (it as? UserSessionState.Customer)?.user?.uid }
-                .distinctUntilChanged()
-                .flatMapLatest { uid ->
-                    if (uid == null) flowOf(emptySet())
-                    else favoriteRepository.observeFavoriteIds(uid)
-                }
-                .stateIn(
-                    scope = viewModelScope,
-                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                    initialValue = emptySet(),
-                )
+            userSessionManager.sessionScopedStateIn(
+                scope = viewModelScope,
+                stopTimeoutMillis = STOP_TIMEOUT_MILLIS,
+                resolveOwnerKey = { (it as? UserSessionState.Customer)?.user?.uid },
+                safeValueFor = { emptySet() },
+                sourceForOwner = { uid -> favoriteRepository.observeFavoriteIds(uid) },
+            )
         } else {
             MutableStateFlow(emptySet())
         }
@@ -207,15 +198,21 @@ private constructor(
 
         viewModelScope.launch {
             try {
-                when (
-                    val result =
-                        useCase(
-                            foodId = cleanFoodId,
-                            targetFavorite = !currentlyFavorite,
-                            expectedUid = expectedUid,
-                            expectedSessionGeneration = expectedGen,
-                        )
+                val result =
+                    useCase(
+                        foodId = cleanFoodId,
+                        targetFavorite = !currentlyFavorite,
+                        expectedUid = expectedUid,
+                        expectedSessionGeneration = expectedGen,
+                    )
+                val liveCustomer = sessionManager.sessionState.value as? UserSessionState.Customer
+                if (
+                    liveCustomer?.user?.uid != expectedUid ||
+                        sessionManager.currentSessionGeneration != expectedGen
                 ) {
+                    return@launch
+                }
+                when (result) {
                     is FavoriteWriteResult.Success -> {
                         val msg =
                             if (result.isFavorite) R.string.favorite_added_notice
