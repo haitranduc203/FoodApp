@@ -191,35 +191,9 @@ fun ReorderPreviewDialog(
 @Composable
 private fun ReorderPreviewItemRow(item: ReorderPreviewItem, index: Int) {
     val displayName = item.liveFood?.name ?: item.orderItem.foodName
-    val (statusText, statusColor) =
-        when (item.status) {
-            ReorderItemStatus.AVAILABLE ->
-                stringResource(
-                    R.string.reorder_status_available,
-                    VndFormatter.format(item.effectiveUnitPriceVnd ?: item.orderItem.unitPriceVnd),
-                    item.addableQuantity,
-                ) to colorResource(R.color.green)
-            ReorderItemStatus.PRICE_CHANGED ->
-                stringResource(
-                    R.string.reorder_status_price_changed,
-                    VndFormatter.format(item.orderItem.unitPriceVnd),
-                    VndFormatter.format(item.effectiveUnitPriceVnd ?: item.orderItem.unitPriceVnd),
-                    item.addableQuantity,
-                ) to colorResource(R.color.orange)
-            ReorderItemStatus.QUANTITY_CAPPED ->
-                stringResource(
-                    R.string.reorder_status_quantity_capped,
-                    item.existingCartQuantity,
-                    item.addableQuantity,
-                    item.orderItem.quantity,
-                ) to colorResource(R.color.orange)
-            ReorderItemStatus.QUANTITY_LIMIT_REACHED ->
-                stringResource(R.string.reorder_status_quantity_limit) to Color(0xFFE57373)
-            ReorderItemStatus.OUT_OF_STOCK ->
-                stringResource(R.string.reorder_status_out_of_stock) to Color(0xFFE57373)
-            ReorderItemStatus.HIDDEN_OR_REMOVED ->
-                stringResource(R.string.reorder_status_hidden) to Color(0xFFE57373)
-        }
+    val orangeColor = colorResource(R.color.orange)
+    val greenColor = colorResource(R.color.green)
+    val errorColor = Color(0xFFE57373)
 
     Surface(
         color = colorResource(R.color.black2),
@@ -244,12 +218,90 @@ private fun ReorderPreviewItemRow(item: ReorderPreviewItem, index: Int) {
                     modifier = Modifier.weight(1f),
                 )
             }
-            Text(
-                text = statusText,
-                color = statusColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            if (item.canAddToCart) {
+                if (!item.isPriceChanged && !item.isQuantityCapped) {
+                    Text(
+                        text =
+                            stringResource(
+                                R.string.reorder_status_available,
+                                VndFormatter.format(
+                                    item.effectiveUnitPriceVnd ?: item.orderItem.unitPriceVnd
+                                ),
+                                item.addableQuantity,
+                            ),
+                        color = greenColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (item.isPriceChanged) {
+                    Text(
+                        text =
+                            stringResource(
+                                R.string.reorder_status_price_changed,
+                                VndFormatter.format(item.orderItem.unitPriceVnd),
+                                VndFormatter.format(
+                                    item.effectiveUnitPriceVnd ?: item.orderItem.unitPriceVnd
+                                ),
+                                item.addableQuantity,
+                            ),
+                        color = orangeColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("reorder_item_price_warning_$index"),
+                    )
+                }
+                if (item.isQuantityCapped) {
+                    Text(
+                        text =
+                            stringResource(
+                                R.string.reorder_status_quantity_capped,
+                                item.existingCartQuantity,
+                                item.addableQuantity,
+                                item.orderItem.quantity,
+                            ),
+                        color = orangeColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("reorder_item_cap_warning_$index"),
+                    )
+                }
+            } else {
+                val unavailableText =
+                    when (item.status) {
+                        ReorderItemStatus.QUANTITY_LIMIT_REACHED ->
+                            stringResource(R.string.reorder_status_quantity_limit)
+                        ReorderItemStatus.OUT_OF_STOCK ->
+                            stringResource(R.string.reorder_status_out_of_stock)
+                        ReorderItemStatus.HIDDEN_OR_REMOVED ->
+                            stringResource(R.string.reorder_status_hidden)
+                        else -> stringResource(R.string.reorder_status_hidden)
+                    }
+                Text(
+                    text = unavailableText,
+                    color = errorColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (
+                    item.status == ReorderItemStatus.QUANTITY_LIMIT_REACHED && item.isPriceChanged
+                ) {
+                    Text(
+                        text =
+                            stringResource(
+                                R.string.reorder_status_price_changed_info,
+                                VndFormatter.format(item.orderItem.unitPriceVnd),
+                                VndFormatter.format(
+                                    item.effectiveUnitPriceVnd ?: item.orderItem.unitPriceVnd
+                                ),
+                            ),
+                        color = orangeColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("reorder_item_price_warning_$index"),
+                    )
+                }
+            }
             if (item.orderItem.note.isNotBlank()) {
                 Text(
                     text = stringResource(R.string.reorder_item_note_prefix, item.orderItem.note),

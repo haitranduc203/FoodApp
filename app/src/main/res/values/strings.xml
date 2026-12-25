@@ -621,6 +621,7 @@
     <string name="reorder_dialog_close_button">Đóng</string>
     <string name="reorder_status_available">Sẵn sàng • %1$s × %2$d</string>
     <string name="reorder_status_price_changed">Giá đổi: %1$s → %2$s (× %3$d)</string>
+    <string name="reorder_status_price_changed_info">Giá đã đổi: %1$s → %2$s</string>
     <string name="reorder_status_quantity_capped">Giỏ đang có %1$d, chỉ thêm được %2$d/%3$d (tối đa 99)</string>
     <string name="reorder_status_quantity_limit">Giỏ đã đạt tối đa 99 phần — không thể thêm</string>
     <string name="reorder_status_out_of_stock">Tạm hết hàng — sẽ bỏ qua</string>

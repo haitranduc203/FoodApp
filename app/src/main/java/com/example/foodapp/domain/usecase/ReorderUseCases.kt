@@ -153,6 +153,7 @@ constructor(
                                 CartRules.MAX_LINE_QUANTITY,
                             )
                         val addable = minOf(requestedQty, remainingCapacity)
+                        val priceChanged = visibleFood.priceVnd != orderItem.unitPriceVnd
                         if (addable <= 0) {
                             ReorderPreviewItem(
                                 orderItem = orderItem,
@@ -160,14 +161,16 @@ constructor(
                                 status = ReorderItemStatus.QUANTITY_LIMIT_REACHED,
                                 existingCartQuantity = existingQty,
                                 addableQuantity = 0,
+                                isPriceChanged = priceChanged,
+                                isQuantityCapped = false,
                             )
                         } else {
                             runningCartQuantities[lineKey] = existingQty + addable
+                            val quantityCapped = addable < requestedQty
                             val status =
                                 when {
-                                    addable < requestedQty -> ReorderItemStatus.QUANTITY_CAPPED
-                                    visibleFood.priceVnd != orderItem.unitPriceVnd ->
-                                        ReorderItemStatus.PRICE_CHANGED
+                                    priceChanged -> ReorderItemStatus.PRICE_CHANGED
+                                    quantityCapped -> ReorderItemStatus.QUANTITY_CAPPED
                                     else -> ReorderItemStatus.AVAILABLE
                                 }
                             ReorderPreviewItem(
@@ -176,6 +179,8 @@ constructor(
                                 status = status,
                                 existingCartQuantity = existingQty,
                                 addableQuantity = addable,
+                                isPriceChanged = priceChanged,
+                                isQuantityCapped = quantityCapped,
                             )
                         }
                     }
@@ -300,6 +305,27 @@ constructor(
 
         if (!isSessionStillValid()) return ReorderExecutionResult.Unauthorized
 
+        // Re-check active pending checkout right after Firebase verification (catches pending
+        // checkout started mid-verify before entering Room atomic commit, and works for both real
+        // Room and decoupled repositories).
+        val postVerifyPending =
+            when (
+                val pendingRes =
+                    try {
+                        orderRepository.getActivePendingCheckout(preview.ownerUid)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return ReorderExecutionResult.StorageError(e.message)
+                    }
+            ) {
+                is PendingCheckoutStorageResult.Success -> pendingRes.value
+                is PendingCheckoutStorageResult.StorageError ->
+                    return ReorderExecutionResult.StorageError(pendingRes.cause.message)
+            }
+        if (!isSessionStillValid()) return ReorderExecutionResult.Unauthorized
+        if (postVerifyPending != null) return ReorderExecutionResult.PendingCheckoutBlocked
+
         val additions =
             addablePreviewItems.map { item ->
                 val foodId = item.orderItem.foodId.trim()
@@ -343,6 +369,8 @@ constructor(
 
         return when (commitResult) {
             is CartOperationResult.Success -> ReorderExecutionResult.Success(commitResult.value)
+            CartOperationResult.PendingCheckoutBlocked ->
+                ReorderExecutionResult.PendingCheckoutBlocked
             CartOperationResult.WriteAborted -> {
                 if (!isSessionStillValid()) {
                     ReorderExecutionResult.Unauthorized
@@ -350,8 +378,7 @@ constructor(
                     rebuildChangedReview(order, preview)
                 }
             }
-            is CartOperationResult.QuantityLimitExceeded ->
-                rebuildChangedReview(order, preview)
+            is CartOperationResult.QuantityLimitExceeded -> rebuildChangedReview(order, preview)
             is CartOperationResult.InvalidFood -> rebuildChangedReview(order, preview)
             is CartOperationResult.StorageError ->
                 ReorderExecutionResult.StorageError(commitResult.cause.message)

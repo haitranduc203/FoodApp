@@ -54,6 +54,12 @@ sealed interface CartOperationResult<out T> {
 
     data object WriteAborted : CartOperationResult<Nothing>
 
+    /**
+     * Returned when an atomic account reorder mutation is blocked inside Room because an active
+     * pending checkout exists for that account.
+     */
+    data object PendingCheckoutBlocked : CartOperationResult<Nothing>
+
     data class StorageError(val cause: Throwable) : CartOperationResult<Nothing>
 }
 

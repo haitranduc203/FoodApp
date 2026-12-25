@@ -15,6 +15,8 @@ data class ReorderPreviewItem(
     val status: ReorderItemStatus,
     val existingCartQuantity: Int,
     val addableQuantity: Int,
+    val isPriceChanged: Boolean = status == ReorderItemStatus.PRICE_CHANGED,
+    val isQuantityCapped: Boolean = status == ReorderItemStatus.QUANTITY_CAPPED,
 ) {
     val canAddToCart: Boolean
         get() =
@@ -45,7 +47,10 @@ data class ReorderPreview(
         get() = items.filter { !it.canAddToCart }
 
     val priceChangedItems: List<ReorderPreviewItem>
-        get() = items.filter { it.status == ReorderItemStatus.PRICE_CHANGED }
+        get() = items.filter { it.isPriceChanged }
+
+    val quantityCappedItems: List<ReorderPreviewItem>
+        get() = items.filter { it.isQuantityCapped }
 
     val canConfirm: Boolean
         get() = addableItems.isNotEmpty() && !hasActivePendingCheckout

@@ -992,6 +992,8 @@ constructor(
                     CartActionMessage.Resource(R.string.cart_error_merge_price_mismatch)
                 is CartOperationResult.WriteAborted ->
                     CartActionMessage.Resource(R.string.cart_error_cannot_increase_unavailable)
+                is CartOperationResult.PendingCheckoutBlocked ->
+                    CartActionMessage.Resource(R.string.reorder_dialog_pending_checkout_blocked)
                 is CartOperationResult.InvalidQuantity,
                 is CartOperationResult.InvalidInput,
                 is CartOperationResult.StorageError ->

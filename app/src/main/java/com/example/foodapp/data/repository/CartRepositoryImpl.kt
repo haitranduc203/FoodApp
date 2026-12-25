@@ -3,6 +3,7 @@ package com.example.foodapp.data.repository
 import androidx.room.withTransaction
 import com.example.foodapp.data.local.AppDatabase
 import com.example.foodapp.data.local.dao.CartDao
+import com.example.foodapp.data.local.dao.PendingCheckoutDao
 import com.example.foodapp.data.local.entity.CartEntity
 import com.example.foodapp.data.local.entity.GuestCartMergeEntity
 import com.example.foodapp.data.local.entity.GuestSessionEntity
@@ -59,6 +60,7 @@ internal constructor(
     private val transactionRunner: CartTransactionRunner,
     private val clockMillis: () -> Long,
     private val sessionIdGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val pendingCheckoutDao: PendingCheckoutDao? = null,
 ) : CartRepository {
 
     internal constructor(
@@ -75,6 +77,7 @@ internal constructor(
             },
         clockMillis = clockMillis,
         sessionIdGenerator = sessionIdGenerator,
+        pendingCheckoutDao = database.pendingCheckoutDao(),
     )
 
     @Inject
@@ -1103,6 +1106,11 @@ internal constructor(
                 if (!isWriteStillValid()) {
                     throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
                 }
+                if (pendingCheckoutDao?.findActiveForUid(owner.uid) != null) {
+                    throw AbortOperationTransactionException(
+                        CartOperationResult.PendingCheckoutBlocked
+                    )
+                }
                 val now = clockMillis()
                 var addedLines = 0
                 var addedTotalQuantity = 0
@@ -1158,6 +1166,11 @@ internal constructor(
 
                 if (!isWriteStillValid()) {
                     throw AbortOperationTransactionException(CartOperationResult.WriteAborted)
+                }
+                if (pendingCheckoutDao?.findActiveForUid(owner.uid) != null) {
+                    throw AbortOperationTransactionException(
+                        CartOperationResult.PendingCheckoutBlocked
+                    )
                 }
                 CartOperationResult.Success(
                     ReorderCommitSummary(
