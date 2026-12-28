@@ -119,6 +119,7 @@ constructor(
     }
 
     fun retry() {
+        orderRepository.retryAllOrders()
         retryTrigger.update { it + 1L }
     }
 

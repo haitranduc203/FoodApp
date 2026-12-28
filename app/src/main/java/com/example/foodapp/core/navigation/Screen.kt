@@ -70,6 +70,8 @@ sealed class Screen(val route: String) {
 
     data object AdminMenu : Screen("admin/menu")
 
+    data object AdminAnalytics : Screen("admin/analytics")
+
     data object AdminStoreSettings : Screen("admin/settings")
 
     companion object {

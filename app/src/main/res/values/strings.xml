@@ -245,7 +245,6 @@
     <string name="admin_module_menu">Quản lý thực đơn</string>
     <string name="admin_module_stats">Thống kê doanh thu</string>
     <string name="admin_module_settings">Cài đặt cửa hàng</string>
-    <string name="admin_module_upcoming">Sắp ra mắt</string>
 
     <string name="cart_action_login_to_checkout">Đăng nhập để đặt hàng</string>
     <string name="cart_guest_checkout_note">Đăng nhập để đặt hàng. Giỏ hàng hiện tại của bạn sẽ tự động được gộp vào tài khoản.</string>
@@ -413,7 +412,7 @@
     <string name="order_action_reject">Từ chối đơn</string>
     <string name="order_action_prepare">Bắt đầu chế biến</string>
     <string name="order_action_deliver">Bắt đầu giao hàng</string>
-    <string name="order_action_complete_cod">Hoàn thành &amp; đã thu COD</string>
+    <string name="order_action_complete_cod">Hoàn thành &amp; đã thu tiền</string>
     <string name="order_action_delivery_failed">Giao thất bại</string>
     <string name="order_action_admin_cancel">Hủy đơn hàng</string>
 
@@ -631,4 +630,67 @@
     <string name="reorder_error_unverified">Thực đơn chưa đồng bộ trực tuyến. Vui lòng đợi kết nối rồi thử lại.</string>
     <string name="reorder_error_unauthorized">Không có quyền đặt lại đơn hàng này hoặc phiên đăng nhập đã thay đổi.</string>
     <string name="reorder_error_storage">Không thể cập nhật giỏ hàng cục bộ. Vui lòng thử lại.</string>
+
+    <!-- Task 10: Admin Dashboard, Analytics & BestSelling -->
+    <string name="admin_nav_dashboard">Tổng quan</string>
+    <string name="admin_nav_orders">Đơn hàng</string>
+    <string name="admin_nav_menu">Thực đơn</string>
+    <string name="admin_nav_analytics">Thống kê</string>
+    <string name="admin_nav_settings">Cài đặt</string>
+    <string name="admin_dashboard_load_error">Không thể tải số liệu tổng quan. Vui lòng thử lại.</string>
+    <string name="admin_dashboard_offline_banner">Đang mất kết nối máy chủ. Số liệu hiển thị có thể chưa cập nhật và bảng bán chạy sẽ đồng bộ lại khi có mạng.</string>
+    <string name="admin_dashboard_kpi_section_title">Hoạt động hôm nay</string>
+    <string name="admin_dashboard_kpi_today_revenue">Doanh thu hôm nay</string>
+    <string name="admin_dashboard_kpi_today_orders">Tổng đơn hôm nay</string>
+    <string name="admin_dashboard_kpi_out_of_stock">Món tạm hết hàng</string>
+    <string name="admin_dashboard_kpi_pending_orders">Đơn chờ xác nhận</string>
+    <string name="admin_dashboard_status_section_title">Đơn hàng theo trạng thái</string>
+    <string name="admin_dashboard_top5_title">Top 5 món bán chạy</string>
+    <string name="admin_dashboard_top5_empty">Chưa có món bán chạy nào từ đơn hoàn tất đã thu tiền.</string>
+    <string name="admin_dashboard_view_analytics">Xem thống kê</string>
+    <string name="admin_dashboard_quick_actions_title">Quản lý cửa hàng</string>
+    <string name="admin_status_total_badge">Tổng: %1$d đơn</string>
+    <string name="admin_analytics_title">Thống kê doanh thu</string>
+    <string name="admin_analytics_load_error">Không thể tải dữ liệu thống kê. Vui lòng thử lại.</string>
+    <string name="admin_analytics_offline_banner">Đang mất kết nối máy chủ. Không thể đồng bộ bảng bán chạy cho đến khi kết nối lại.</string>
+    <string name="admin_analytics_revenue_overview_title">Tổng quan doanh thu (Hoàn tất + Đã thu tiền)</string>
+    <string name="admin_analytics_period_today">Hôm nay</string>
+    <string name="admin_analytics_period_week">Tuần này (T2–CN)</string>
+    <string name="admin_analytics_period_month">Tháng này</string>
+    <string name="admin_analytics_paid_orders_count">%1$d đơn đã thu tiền</string>
+    <string name="admin_analytics_chart_7days_title">Biểu đồ doanh thu 7 ngày gần nhất</string>
+    <string name="admin_analytics_chart_selected_day_summary">%1$s: %2$s</string>
+    <string name="admin_analytics_chart_selected_orders">Ngày %1$s có %2$d đơn hoàn tất đã thu tiền</string>
+    <string name="admin_analytics_no_revenue_7days">Chưa có doanh thu trong 7 ngày gần nhất.</string>
+    <string name="cd_analytics_chart_bar">Ngày %1$s, doanh thu %2$s, %3$d đơn hoàn tất đã thu tiền</string>
+    <string name="admin_analytics_filter_title">Lọc báo cáo theo khoảng thời gian</string>
+    <string name="admin_analytics_filter_public_stats_note">Bộ lọc thời gian chỉ áp dụng cho số liệu báo cáo bên dưới, không ảnh hưởng bảng món bán chạy công khai.</string>
+    <string name="admin_analytics_range_today">Hôm nay</string>
+    <string name="admin_analytics_range_7days">7 ngày</string>
+    <string name="admin_analytics_range_week">Tuần này</string>
+    <string name="admin_analytics_range_month">Tháng này</string>
+    <string name="admin_analytics_range_all">Tất cả</string>
+    <string name="admin_analytics_period_metrics_title">Chỉ số trong kỳ (%1$s)</string>
+    <string name="admin_analytics_metric_revenue">Doanh thu trong kỳ</string>
+    <string name="admin_analytics_metric_aov">Giá trị đơn trung bình</string>
+    <string name="admin_analytics_metric_paid_orders">Đơn hoàn tất đã thu</string>
+    <string name="admin_analytics_metric_total_orders">Tổng đơn tạo trong kỳ</string>
+    <string name="admin_analytics_metric_cancel_rate">Tỷ lệ hủy đơn</string>
+    <string name="admin_analytics_metric_failed_rejected">Từ chối / Giao thất bại</string>
+    <string name="admin_analytics_formula_footnote">Tỷ lệ hủy = %1$d đơn hủy / %2$d tổng đơn tạo trong kỳ (không gồm doanh thu từ đơn hủy, từ chối hay giao thất bại).</string>
+    <string name="admin_analytics_status_breakdown_title">Phân bố đơn theo trạng thái</string>
+    <string name="admin_analytics_best_selling_title">Món bán chạy theo số lượng</string>
+    <string name="admin_analytics_best_selling_empty">Chưa có đơn hoàn tất đã thu tiền trong khoảng thời gian này.</string>
+    <string name="admin_best_selling_revenue_contribution">Doanh thu món: %1$s</string>
+    <string name="admin_best_selling_sync_title">Bảng bán chạy công khai (PublicStats)</string>
+    <string name="admin_best_selling_sync_idle">Sẵn sàng đồng bộ từ máy chủ.</string>
+    <string name="admin_best_selling_sync_syncing">Đang tính lại và đồng bộ bảng bán chạy…</string>
+    <string name="admin_best_selling_sync_success">Đã đồng bộ %1$d món lúc %2$s</string>
+    <string name="admin_best_selling_sync_cleared">Không có đơn hoàn tất hợp lệ — đã dọn bảng lúc %1$s</string>
+    <string name="admin_best_selling_sync_offline">Đang ngoại tuyến — giữ bảng cũ, sẽ tự đồng bộ khi có mạng.</string>
+    <string name="admin_best_selling_sync_malformed_preserved">Phát hiện dữ liệu đơn sai cấu trúc — giữ nguyên bảng cũ để an toàn.</string>
+    <string name="admin_best_selling_sync_error_preserved">Chưa thể đồng bộ — giữ nguyên bảng công khai cũ.</string>
+    <string name="admin_best_selling_sync_action">Đồng bộ</string>
+    <string name="home_best_selling_title">Món bán chạy</string>
+    <string name="food_sold_count_badge">Đã bán %1$d</string>
 </resources>

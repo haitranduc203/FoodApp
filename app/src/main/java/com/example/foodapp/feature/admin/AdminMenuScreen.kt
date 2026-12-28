@@ -82,7 +82,11 @@ import com.example.foodapp.domain.model.Category
 import com.example.foodapp.domain.model.Food
 
 @Composable
-fun AdminMenuRoute(onBackClick: () -> Unit, viewModel: AdminMenuViewModel = hiltViewModel()) {
+fun AdminMenuRoute(
+    onBackClick: () -> Unit,
+    onSelectAdminTab: ((AdminNavTab) -> Unit)? = null,
+    viewModel: AdminMenuViewModel = hiltViewModel(),
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val resources = LocalResources.current
@@ -123,6 +127,7 @@ fun AdminMenuRoute(onBackClick: () -> Unit, viewModel: AdminMenuViewModel = hilt
         onConfirmHideFood = viewModel::confirmHideFood,
         onToggleAvailable = viewModel::toggleFoodAvailable,
         onToggleFeatured = viewModel::toggleFoodFeatured,
+        onSelectAdminTab = onSelectAdminTab,
     )
 }
 
@@ -154,6 +159,7 @@ fun AdminMenuScreen(
     onToggleFeatured: (Food) -> Unit,
     onReloadEditingCategory: () -> Unit = {},
     onReloadEditingFood: () -> Unit = {},
+    onSelectAdminTab: ((AdminNavTab) -> Unit)? = null,
 ) {
     Scaffold(
         containerColor = colorResource(R.color.black2),
@@ -162,6 +168,11 @@ fun AdminMenuScreen(
                 title = stringResource(R.string.admin_menu_title),
                 onBackClick = onBackClick,
             )
+        },
+        bottomBar = {
+            if (onSelectAdminTab != null) {
+                AdminBottomBar(selectedTab = AdminNavTab.MENU, onSelectTab = onSelectAdminTab)
+            }
         },
         snackbarHost = {
             SnackbarHost(hostState = snackbarHostState, modifier = Modifier.navigationBarsPadding())

@@ -42,6 +42,7 @@ import com.example.foodapp.feature.order.OrderSummaryCard
 fun AdminOrdersRoute(
     onBackClick: () -> Unit,
     onOpenOrderDetail: (String) -> Unit,
+    onSelectAdminTab: ((AdminNavTab) -> Unit)? = null,
     viewModel: AdminOrdersViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -53,6 +54,7 @@ fun AdminOrdersRoute(
         onSearchQueryChanged = viewModel::onSearchQueryChanged,
         onRetry = viewModel::retry,
         onOpenOrderDetail = onOpenOrderDetail,
+        onSelectAdminTab = onSelectAdminTab,
     )
 }
 
@@ -64,6 +66,7 @@ fun AdminOrdersScreen(
     onSearchQueryChanged: (String) -> Unit,
     onRetry: () -> Unit,
     onOpenOrderDetail: (String) -> Unit,
+    onSelectAdminTab: ((AdminNavTab) -> Unit)? = null,
 ) {
     Scaffold(
         containerColor = colorResource(R.color.black2),
@@ -73,6 +76,11 @@ fun AdminOrdersScreen(
                 title = stringResource(R.string.admin_orders_title),
                 onBackClick = onBackClick,
             )
+        },
+        bottomBar = {
+            if (onSelectAdminTab != null) {
+                AdminBottomBar(selectedTab = AdminNavTab.ORDERS, onSelectTab = onSelectAdminTab)
+            }
         },
     ) { innerPadding ->
         when (uiState) {

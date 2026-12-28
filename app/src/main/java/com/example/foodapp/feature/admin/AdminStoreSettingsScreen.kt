@@ -57,6 +57,7 @@ import com.example.foodapp.domain.model.AdminStoreSettingsDraft
 @Composable
 fun AdminStoreSettingsRoute(
     onBackClick: () -> Unit,
+    onSelectAdminTab: ((AdminNavTab) -> Unit)? = null,
     viewModel: AdminStoreSettingsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -83,6 +84,7 @@ fun AdminStoreSettingsRoute(
         onRequestSave = viewModel::requestSaveConfirmation,
         onDismissSaveDialog = viewModel::dismissSaveConfirmation,
         onConfirmSave = viewModel::confirmSave,
+        onSelectAdminTab = onSelectAdminTab,
     )
 }
 
@@ -97,6 +99,7 @@ fun AdminStoreSettingsScreen(
     onRequestSave: () -> Unit,
     onDismissSaveDialog: () -> Unit,
     onConfirmSave: () -> Unit,
+    onSelectAdminTab: ((AdminNavTab) -> Unit)? = null,
 ) {
     Scaffold(
         containerColor = colorResource(R.color.black2),
@@ -105,6 +108,11 @@ fun AdminStoreSettingsScreen(
                 title = stringResource(R.string.admin_settings_title),
                 onBackClick = onBackClick,
             )
+        },
+        bottomBar = {
+            if (onSelectAdminTab != null) {
+                AdminBottomBar(selectedTab = AdminNavTab.SETTINGS, onSelectTab = onSelectAdminTab)
+            }
         },
         snackbarHost = {
             SnackbarHost(hostState = snackbarHostState, modifier = Modifier.navigationBarsPadding())

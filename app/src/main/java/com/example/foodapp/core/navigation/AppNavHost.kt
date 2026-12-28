@@ -29,8 +29,10 @@ import com.example.foodapp.domain.model.SessionEvent
 import com.example.foodapp.domain.model.UserRole
 import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.feature.address.AddressBookRoute
-import com.example.foodapp.feature.admin.AdminDashboardScreen
+import com.example.foodapp.feature.admin.AdminAnalyticsRoute
+import com.example.foodapp.feature.admin.AdminDashboardRoute
 import com.example.foodapp.feature.admin.AdminMenuRoute
+import com.example.foodapp.feature.admin.AdminNavTab
 import com.example.foodapp.feature.admin.AdminOrdersRoute
 import com.example.foodapp.feature.admin.AdminStoreSettingsRoute
 import com.example.foodapp.feature.auth.ChangePasswordRoute
@@ -101,6 +103,7 @@ fun AppNavHost(
                     currentRoute == Screen.AdminDashboard.route ||
                         currentRoute == Screen.AdminOrders.route ||
                         currentRoute == Screen.AdminMenu.route ||
+                        currentRoute == Screen.AdminAnalytics.route ||
                         currentRoute == Screen.AdminStoreSettings.route ||
                         currentRoute == Screen.OrderDetail.route ||
                         currentRoute == Screen.Notifications.route ||
@@ -115,6 +118,7 @@ fun AppNavHost(
                     currentRoute == Screen.AdminDashboard.route ||
                         currentRoute == Screen.AdminOrders.route ||
                         currentRoute == Screen.AdminMenu.route ||
+                        currentRoute == Screen.AdminAnalytics.route ||
                         currentRoute == Screen.AdminStoreSettings.route
                 ) {
                     navController.navigateClearingBackStack(Screen.Home.route)
@@ -126,6 +130,7 @@ fun AppNavHost(
                     currentRoute == Screen.AdminDashboard.route ||
                         currentRoute == Screen.AdminOrders.route ||
                         currentRoute == Screen.AdminMenu.route ||
+                        currentRoute == Screen.AdminAnalytics.route ||
                         currentRoute == Screen.AdminStoreSettings.route ||
                         currentRoute == Screen.Addresses.route ||
                         currentRoute == Screen.ChangePassword.route ||
@@ -658,28 +663,45 @@ fun AppNavHost(
                         }
                     }
 
+                    val navigateToAdminTab: (AdminNavTab) -> Unit = { tab ->
+                        val targetRoute =
+                            when (tab) {
+                                AdminNavTab.DASHBOARD -> Screen.AdminDashboard.route
+                                AdminNavTab.ORDERS -> Screen.AdminOrders.route
+                                AdminNavTab.MENU -> Screen.AdminMenu.route
+                                AdminNavTab.ANALYTICS -> Screen.AdminAnalytics.route
+                                AdminNavTab.SETTINGS -> Screen.AdminStoreSettings.route
+                            }
+                        if (targetRoute == Screen.AdminDashboard.route) {
+                            val popped =
+                                navController.popBackStack(
+                                    route = Screen.AdminDashboard.route,
+                                    inclusive = false,
+                                )
+                            if (!popped) {
+                                navController.navigate(Screen.AdminDashboard.route) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        } else {
+                            navController.navigate(targetRoute) {
+                                popUpTo(Screen.AdminDashboard.route) { saveState = false }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+
                     composable(route = Screen.AdminDashboard.route) {
                         val adminState = sessionState as? UserSessionState.Admin
                         if (adminState != null) {
-                            AdminDashboardScreen(
+                            AdminDashboardRoute(
                                 adminSession = adminState,
                                 isActionInProgress = isSessionActionBusy,
                                 unreadNotificationCount = unreadNotificationCount,
-                                onOpenOrders = {
-                                    navController.navigate(Screen.AdminOrders.route) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onOpenMenu = {
-                                    navController.navigate(Screen.AdminMenu.route) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onOpenStoreSettings = {
-                                    navController.navigate(Screen.AdminStoreSettings.route) {
-                                        launchSingleTop = true
-                                    }
-                                },
+                                onOpenOrders = { navigateToAdminTab(AdminNavTab.ORDERS) },
+                                onOpenMenu = { navigateToAdminTab(AdminNavTab.MENU) },
+                                onOpenAnalytics = { navigateToAdminTab(AdminNavTab.ANALYTICS) },
+                                onOpenStoreSettings = { navigateToAdminTab(AdminNavTab.SETTINGS) },
                                 onOpenNotifications = {
                                     navController.navigate(Screen.Notifications.route) {
                                         launchSingleTop = true
@@ -694,6 +716,7 @@ fun AppNavHost(
                                     sessionViewModel.signOut()
                                     navController.navigateClearingBackStack(Screen.Home.route)
                                 },
+                                onSelectAdminTab = navigateToAdminTab,
                             )
                         } else {
                             SessionLoadingScreen(messageResId = R.string.session_verifying_role)
@@ -709,6 +732,7 @@ fun AppNavHost(
                                         launchSingleTop = true
                                     }
                                 },
+                                onSelectAdminTab = navigateToAdminTab,
                             )
                         } else {
                             SessionLoadingScreen(messageResId = R.string.session_verifying_role)
@@ -717,7 +741,21 @@ fun AppNavHost(
 
                     composable(route = Screen.AdminMenu.route) {
                         if (sessionState is UserSessionState.Admin) {
-                            AdminMenuRoute(onBackClick = { navController.navigateUp() })
+                            AdminMenuRoute(
+                                onBackClick = { navController.navigateUp() },
+                                onSelectAdminTab = navigateToAdminTab,
+                            )
+                        } else {
+                            SessionLoadingScreen(messageResId = R.string.session_verifying_role)
+                        }
+                    }
+
+                    composable(route = Screen.AdminAnalytics.route) {
+                        if (sessionState is UserSessionState.Admin) {
+                            AdminAnalyticsRoute(
+                                onBackClick = { navController.navigateUp() },
+                                onSelectAdminTab = navigateToAdminTab,
+                            )
                         } else {
                             SessionLoadingScreen(messageResId = R.string.session_verifying_role)
                         }
@@ -725,7 +763,10 @@ fun AppNavHost(
 
                     composable(route = Screen.AdminStoreSettings.route) {
                         if (sessionState is UserSessionState.Admin) {
-                            AdminStoreSettingsRoute(onBackClick = { navController.navigateUp() })
+                            AdminStoreSettingsRoute(
+                                onBackClick = { navController.navigateUp() },
+                                onSelectAdminTab = navigateToAdminTab,
+                            )
                         } else {
                             SessionLoadingScreen(messageResId = R.string.session_verifying_role)
                         }
