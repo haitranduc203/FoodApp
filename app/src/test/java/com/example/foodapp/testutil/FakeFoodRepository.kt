@@ -47,6 +47,9 @@ class FakeFoodRepository : FoodRepository {
     private val _isAppInForeground = MutableStateFlow(true)
     override val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
 
+    private val _clockRefreshEpoch = MutableStateFlow(0L)
+    override val clockRefreshEpoch: StateFlow<Long> = _clockRefreshEpoch.asStateFlow()
+
     private val _isRtdbConnected = MutableStateFlow(true)
     override val isRtdbConnected: StateFlow<Boolean> = _isRtdbConnected.asStateFlow()
 
@@ -68,6 +71,10 @@ class FakeFoodRepository : FoodRepository {
 
     fun setServerTimeOffsetMillis(offsetMillis: Long?) {
         _serverTimeOffsetMillis.value = offsetMillis
+    }
+
+    override fun onSystemTimeChanged() {
+        _clockRefreshEpoch.value = _clockRefreshEpoch.value + 1L
     }
 
     private val _verificationEpoch = AtomicLong(0L)
@@ -170,6 +177,7 @@ class FakeFoodRepository : FoodRepository {
 
     override fun onAppForegrounded() {
         _isAppInForeground.value = true
+        _clockRefreshEpoch.value = _clockRefreshEpoch.value + 1L
         _verificationEpoch.incrementAndGet()
     }
 

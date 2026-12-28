@@ -57,6 +57,8 @@ import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.usecase.CalculateCartEstimateUseCase
 import com.example.foodapp.domain.usecase.CalculateCartTotalUseCase
 import com.example.foodapp.domain.usecase.ObserveActiveGuestCartUseCase
+import com.example.foodapp.feature.cart.CartContentState
+import com.example.foodapp.feature.cart.CartDialogState
 import com.example.foodapp.feature.cart.CartRoute
 import com.example.foodapp.feature.cart.CartViewModel
 import com.example.foodapp.feature.fooddetail.FoodDetailRoute
@@ -342,7 +344,18 @@ class CartScreenAndNavigationComposeTest {
             cartRepo.getCartSnapshot(cartRepo.getActiveGuestOwner()!!)
         }
         assertEquals(2, linesBeforeMerge.size)
+        composeTestRule.waitUntil(5_000L) {
+            val content = cartVm.uiState.value.contentState as? CartContentState.Content
+            content != null && content.items.size == 2
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule
+            .onNodeWithTag("cart_items_list")
+            .performScrollToNode(hasText("Ghi chú: Ít cay"))
         composeTestRule.onNodeWithText("Ghi chú: Ít cay").assertIsDisplayed()
+        composeTestRule
+            .onNodeWithTag("cart_items_list")
+            .performScrollToNode(hasText("Ghi chú: Không hành"))
         composeTestRule.onNodeWithText("Ghi chú: Không hành").assertIsDisplayed()
         composeTestRule
             .onNodeWithText(context.getString(R.string.cart_summary_shipping_free))
@@ -350,10 +363,23 @@ class CartScreenAndNavigationComposeTest {
 
         // Edit note of second line ("Không hành") -> "Ít cay" -> merges into 1 line qty 3
         val secondLineId = linesBeforeMerge.first { it.note == "Không hành" }.id
+        composeTestRule
+            .onNodeWithTag("cart_items_list")
+            .performScrollToNode(hasTestTag("cart_edit_note_$secondLineId"))
         composeTestRule.onNodeWithTag("cart_edit_note_$secondLineId").performClick()
+        composeTestRule.waitUntil(5_000L) {
+            cartVm.uiState.value.dialogState is CartDialogState.EditNote
+        }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("cart_edit_note_input").performTextClearance()
+        composeTestRule.waitUntil(5_000L) {
+            (cartVm.uiState.value.dialogState as? CartDialogState.EditNote)?.draftNote == ""
+        }
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("cart_edit_note_input").performTextInput("Ít cay")
+        composeTestRule.waitUntil(5_000L) {
+            (cartVm.uiState.value.dialogState as? CartDialogState.EditNote)?.draftNote == "Ít cay"
+        }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("cart_save_note_button").performClick()
         composeTestRule.waitUntil(5_000L) {
