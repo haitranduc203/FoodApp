@@ -1,5 +1,7 @@
 package com.example.foodapp.domain.model
 
+data class BestSellingFoodItem(val food: Food, val soldCount: Long)
+
 object MenuFilters {
 
     fun visibleFoods(foods: List<Food>, categories: List<Category>): List<Food> {
@@ -11,6 +13,31 @@ object MenuFilters {
         return visibleFoods(foods, categories).filter { food ->
             food.isAvailable && food.isFeatured
         }
+    }
+
+    /**
+     * Joins public `PublicStats/BestSelling/{foodId}/soldCount` with customer-visible menu items
+     * (`isActive == true`, valid category) for both Guest and Customer Home screens.
+     */
+    fun bestSellingFoods(
+        foods: List<Food>,
+        categories: List<Category>,
+        bestSellingCounts: Map<String, Long>,
+        limit: Int = 10,
+    ): List<BestSellingFoodItem> {
+        if (bestSellingCounts.isEmpty() || limit <= 0) return emptyList()
+        return visibleFoods(foods, categories)
+            .mapNotNull { food ->
+                val sold = bestSellingCounts[food.id] ?: 0L
+                if (sold > 0L) BestSellingFoodItem(food = food, soldCount = sold) else null
+            }
+            .sortedWith(
+                compareByDescending<BestSellingFoodItem> { it.soldCount }
+                    .thenByDescending { it.food.isFeatured }
+                    .thenByDescending { it.food.rating ?: -1.0 }
+                    .thenBy { it.food.id }
+            )
+            .take(limit)
     }
 
     fun foodsByCategory(

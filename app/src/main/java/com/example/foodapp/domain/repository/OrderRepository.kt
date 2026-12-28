@@ -131,9 +131,13 @@ interface OrderRepository {
 
     /**
      * Observes the entire `Orders` queue in real time for verified `ADMIN` accounts, sorted
-     * newest-first (`createdAt DESC`).
+     * newest-first (`createdAt DESC`). Implementations share a single `/Orders` listener across
+     * concurrent Admin collectors.
      */
     fun observeAllOrders(): Flow<DataStreamState<List<Order>>>
+
+    /** Forces re-subscription of the shared `/Orders` stream after a transient error or retry. */
+    fun retryAllOrders() {}
 
     /**
      * Executes an atomic multi-path `updateChildren` PATCH on `Orders/{request.orderId}` to
