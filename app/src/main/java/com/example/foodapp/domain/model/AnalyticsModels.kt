@@ -33,6 +33,12 @@ data class RankedBestSellingFood(
     val isCurrentlyAvailable: Boolean,
 )
 
+data class PublicBestSellingEvaluation(
+    val bestSellingMap: Map<String, Long>,
+    val invalidOrderCount: Int,
+    val eligibleOrderCount: Int,
+)
+
 data class AdminDashboardSnapshot(
     val todayRevenueVnd: Long,
     val todayCompletedPaidOrders: Int,
@@ -126,15 +132,116 @@ object AdminAnalyticsEngine {
             !FIREBASE_FORBIDDEN_KEY_CHARS.containsMatchIn(clean)
     }
 
+    fun isValidOrderItem(item: OrderItem): Boolean {
+        if (!isValidFirebaseFoodKey(item.foodId)) return false
+        if (item.foodName.trim().isEmpty()) return false
+        if (item.unitPriceVnd <= 0L) return false
+        if (!CartRules.isValidLineQuantity(item.quantity)) return false
+        val expectedLine =
+            CartRules.multiplyExactVndOrNull(item.unitPriceVnd, item.quantity) ?: return false
+        return item.lineTotalVnd == expectedLine
+    }
+
+    /**
+     * Computes the exact sum of `item.lineTotalVnd` across all items using overflow-checked `Long`
+     * arithmetic (`CartRules.addExactVndOrNull`). Returns `null` if [items] is empty, any item is
+     * invalid, or the sum overflows `Long.MAX_VALUE` (never saturates during validation).
+     */
+    fun computeExactItemsSubtotalOrNull(items: List<OrderItem>): Long? {
+        if (items.isEmpty()) return null
+        var computedSubtotal = 0L
+        for (item in items) {
+            if (!isValidOrderItem(item)) return null
+            computedSubtotal =
+                CartRules.addExactVndOrNull(computedSubtotal, item.lineTotalVnd) ?: return null
+        }
+        return computedSubtotal.takeIf { it > 0L }
+    }
+
+    /**
+     * Single source of truth for order monetary integrity across both Data (`OrderSnapshotMapper`)
+     * and Domain (`AdminAnalyticsEngine`):
+     * - `items` non-empty and every item satisfies [isValidOrderItem]
+     * - `subtotalVnd == sum(item.lineTotalVnd)` (exact `Long`, no overflow)
+     * - `shippingFeeVnd >= 0L`
+     * - `totalAmountVnd == subtotalVnd + shippingFeeVnd` (exact `Long`, no overflow)
+     */
+    fun isValidOrderMoneyAndItems(
+        subtotalVnd: Long,
+        shippingFeeVnd: Long,
+        totalAmountVnd: Long,
+        items: List<OrderItem>,
+    ): Boolean {
+        if (subtotalVnd <= 0L || shippingFeeVnd < 0L || totalAmountVnd <= 0L) return false
+        val computedSubtotal = computeExactItemsSubtotalOrNull(items) ?: return false
+        if (computedSubtotal != subtotalVnd) return false
+        val expectedTotal = CartRules.addExactVndOrNull(subtotalVnd, shippingFeeVnd) ?: return false
+        return expectedTotal == totalAmountVnd
+    }
+
+    /**
+     * Single source of truth for payment/status/timestamp consistency across Data and Domain:
+     * - `createdAt > 0L`; any non-null `paidAt`/`completedAt` must be `> 0L`.
+     * - `COMPLETED` requires `completedAt != null`, `paymentStatus == PAID`, and `paidAt != null`.
+     *     - For COD: requires `createdAt <= paidAt <= completedAt` (accepts `paidAt < completedAt`
+     *       and `paidAt == completedAt`, while rejecting completion before creation or payment
+     *       after completion).
+     *     - For non-COD prepaid methods: requires `createdAt <= completedAt && paidAt <=
+     *       completedAt` (preserving valid prepaid flows without imposing premature
+     *       payment-before-create rules).
+     * - Non-`COMPLETED` statuses must have `completedAt == null`; for COD they must be `UNPAID`
+     *   with `paidAt == null`, while prepaid non-COD methods must be `PAID` with `paidAt != null`.
+     */
+    fun isConsistentOrderPaymentAndTimestamps(
+        status: OrderStatus,
+        paymentMethod: PaymentMethod,
+        paymentStatus: PaymentStatus,
+        createdAt: Long,
+        paidAt: Long?,
+        completedAt: Long?,
+    ): Boolean {
+        if (createdAt <= 0L) return false
+        if (paidAt != null && paidAt <= 0L) return false
+        if (completedAt != null && completedAt <= 0L) return false
+        return if (status == OrderStatus.COMPLETED) {
+            if (completedAt == null || paymentStatus != PaymentStatus.PAID || paidAt == null) {
+                false
+            } else if (paymentMethod == PaymentMethod.COD) {
+                createdAt <= paidAt && paidAt <= completedAt
+            } else {
+                createdAt <= completedAt && paidAt <= completedAt
+            }
+        } else {
+            if (completedAt != null) return false
+            if (paymentMethod == PaymentMethod.COD) {
+                paymentStatus == PaymentStatus.UNPAID && paidAt == null
+            } else {
+                paymentStatus == PaymentStatus.PAID && paidAt != null
+            }
+        }
+    }
+
     fun isValidOperationalOrder(order: Order): Boolean {
         val cleanId = order.orderId.trim()
         if (cleanId.isEmpty() || order.userId.trim().isEmpty()) return false
-        if (order.createdAt <= 0L) return false
-        if (order.subtotalVnd <= 0L || order.shippingFeeVnd < 0L) return false
-        val expectedTotal = CartRules.addExactVndOrNull(order.subtotalVnd, order.shippingFeeVnd)
-        if (expectedTotal == null || expectedTotal != order.totalAmountVnd) return false
-        if (order.items.isEmpty()) return false
-        return order.items.all(::isValidOrderItem)
+        if (
+            !isConsistentOrderPaymentAndTimestamps(
+                status = order.status,
+                paymentMethod = order.paymentMethod,
+                paymentStatus = order.paymentStatus,
+                createdAt = order.createdAt,
+                paidAt = order.paidAt,
+                completedAt = order.completedAt,
+            )
+        ) {
+            return false
+        }
+        return isValidOrderMoneyAndItems(
+            subtotalVnd = order.subtotalVnd,
+            shippingFeeVnd = order.shippingFeeVnd,
+            totalAmountVnd = order.totalAmountVnd,
+            items = order.items,
+        )
     }
 
     fun isRevenueEligibleOrder(order: Order): Boolean {
@@ -144,16 +251,6 @@ object AdminAnalyticsEngine {
         val completedAt = order.completedAt ?: return false
         val paidAt = order.paidAt ?: return false
         return completedAt > 0L && paidAt > 0L && order.totalAmountVnd > 0L
-    }
-
-    private fun isValidOrderItem(item: OrderItem): Boolean {
-        if (!isValidFirebaseFoodKey(item.foodId)) return false
-        if (item.foodName.trim().isEmpty()) return false
-        if (item.unitPriceVnd <= 0L) return false
-        if (!CartRules.isValidLineQuantity(item.quantity)) return false
-        val expectedLine =
-            CartRules.multiplyExactVndOrNull(item.unitPriceVnd, item.quantity) ?: return false
-        return item.lineTotalVnd == expectedLine
     }
 
     internal fun deduplicateAndValidate(orders: List<Order>): DeduplicatedOrders {
@@ -180,16 +277,24 @@ object AdminAnalyticsEngine {
     }
 
     /**
-     * Computes the authoritative all-time `PublicStats/BestSelling` map `{ foodId -> soldCount }`
-     * strictly from revenue-eligible (`COMPLETED + PAID`) deduplicated orders across all time,
-     * summing quantities across every line (including multiple lines with different notes).
-     *
-     * Never affected by Analytics time range filters.
+     * Evaluates the full server order set for `PublicStats/BestSelling` synchronization, returning
+     * both the aggregated `{ foodId -> soldCount }` map and
+     * [PublicBestSellingEvaluation.invalidOrderCount] so callers can distinguish:
+     * - Clean valid dataset with eligible orders -> safe to replace table
+     * - Clean valid dataset with 0 eligible orders and `invalidOrderCount == 0` -> safe to clear
+     * - Any malformed, inconsistent, or missing-timestamp record (`invalidOrderCount > 0`), even
+     *   when mixed with valid orders -> MUST preserve previous table and report error for retry.
      */
-    fun computePublicBestSellingMap(orders: List<Order>): Map<String, Long> {
+    fun evaluatePublicBestSelling(orders: List<Order>): PublicBestSellingEvaluation {
         val dedup = deduplicateAndValidate(orders)
         val revenueOrders = dedup.validOperationalOrders.filter(::isRevenueEligibleOrder)
-        if (revenueOrders.isEmpty()) return emptyMap()
+        if (revenueOrders.isEmpty()) {
+            return PublicBestSellingEvaluation(
+                bestSellingMap = emptyMap(),
+                invalidOrderCount = dedup.skippedMalformedCount,
+                eligibleOrderCount = 0,
+            )
+        }
 
         val totals = HashMap<String, Long>()
         for (order in revenueOrders) {
@@ -210,8 +315,22 @@ object AdminAnalyticsEngine {
         for ((foodId, soldCount) in sortedEntries) {
             ordered[foodId] = soldCount
         }
-        return ordered
+        return PublicBestSellingEvaluation(
+            bestSellingMap = ordered,
+            invalidOrderCount = dedup.skippedMalformedCount,
+            eligibleOrderCount = revenueOrders.size,
+        )
     }
+
+    /**
+     * Computes the authoritative all-time `PublicStats/BestSelling` map `{ foodId -> soldCount }`
+     * strictly from revenue-eligible (`COMPLETED + PAID`) deduplicated orders across all time,
+     * summing quantities across every line (including multiple lines with different notes).
+     *
+     * Never affected by Analytics time range filters.
+     */
+    fun computePublicBestSellingMap(orders: List<Order>): Map<String, Long> =
+        evaluatePublicBestSelling(orders).bestSellingMap
 
     fun countOutOfStockFoods(foods: List<Food>, categories: List<Category>): Int {
         if (foods.isEmpty()) return 0
@@ -463,6 +582,20 @@ object AdminAnalyticsEngine {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
+
+    fun todayStartMillis(nowMillis: Long, timeZoneId: String = VIETNAM_TIMEZONE_ID): Long =
+        todayWindow(nowMillis, resolveTimeZone(timeZoneId)).startInclusive
+
+    /**
+     * Returns the exact positive delay in milliseconds from [nowMillis] until the next
+     * `00:00:00.000` calendar midnight in [timeZoneId] (defaults to `Asia/Ho_Chi_Minh`). Handles
+     * day, week, month (28/29/30/31), and year boundaries using `java.util.Calendar`.
+     */
+    fun millisUntilNextMidnight(nowMillis: Long, timeZoneId: String = VIETNAM_TIMEZONE_ID): Long {
+        val tz = resolveTimeZone(timeZoneId)
+        val nextMidnight = todayWindow(nowMillis, tz).endExclusive
+        return (nextMidnight - nowMillis).coerceAtLeast(1L)
+    }
 
     internal fun todayWindow(nowMillis: Long, tz: TimeZone): TimeWindow {
         val cal = startOfDayCalendar(nowMillis, tz)

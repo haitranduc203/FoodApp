@@ -5,6 +5,7 @@ import com.example.foodapp.data.local.entity.PendingCheckoutEntity
 import com.example.foodapp.data.local.entity.PendingCheckoutItemEntity
 import com.example.foodapp.data.local.entity.PendingCheckoutSnapshotHistoryEntity
 import com.example.foodapp.data.repository.StrictJsonParser
+import com.example.foodapp.domain.model.AdminAnalyticsEngine
 import com.example.foodapp.domain.model.CartRules
 import com.example.foodapp.domain.model.DeliveryAddressSnapshot
 import com.example.foodapp.domain.model.Order
@@ -137,6 +138,28 @@ object OrderSnapshotMapper {
         val itemsRaw = map["items"] as? Map<*, *> ?: return null
         val items = parseItems(itemsRaw) ?: return null
         if (items.isEmpty()) return null
+        if (
+            !AdminAnalyticsEngine.isValidOrderMoneyAndItems(
+                subtotalVnd = subtotal,
+                shippingFeeVnd = shippingFee,
+                totalAmountVnd = totalAmount,
+                items = items,
+            )
+        ) {
+            return null
+        }
+        if (
+            !AdminAnalyticsEngine.isConsistentOrderPaymentAndTimestamps(
+                status = status,
+                paymentMethod = paymentMethod,
+                paymentStatus = paymentStatus,
+                createdAt = createdAt,
+                paidAt = paidAt,
+                completedAt = completedAt,
+            )
+        ) {
+            return null
+        }
 
         val historyRaw = map["statusHistory"] as? Map<*, *> ?: return null
         val statusHistory = parseStatusHistory(historyRaw) ?: return null

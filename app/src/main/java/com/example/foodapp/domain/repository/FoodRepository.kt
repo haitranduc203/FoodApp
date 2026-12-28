@@ -39,6 +39,15 @@ interface FoodRepository {
         get() = MutableStateFlow(true)
 
     /**
+     * Monotonically increasing signal bumped on foreground resume and system time/date/timezone
+     * changes (`ACTION_TIME_CHANGED`, `ACTION_DATE_CHANGED`, `ACTION_TIMEZONE_CHANGED`) so
+     * calendar-day-bound screens (Admin Dashboard/Analytics) re-evaluate Vietnam day boundaries
+     * without periodic polling.
+     */
+    val clockRefreshEpoch: StateFlow<Long>
+        get() = MutableStateFlow(0L)
+
+    /**
      * Live Firebase Realtime Database `.info/connected` state. Fakes default to `true` unless they
      * explicitly simulate offline behavior.
      */
@@ -103,6 +112,8 @@ interface FoodRepository {
     fun onAppBackgrounded() {}
 
     fun onAppForegrounded() {}
+
+    fun onSystemTimeChanged() {}
 
     suspend fun verifyOrderableFoodForCart(foodId: String): FoodVerificationResult =
         FoodVerificationResult.Unverified(UnverifiedReason.VERIFICATION_FAILED)

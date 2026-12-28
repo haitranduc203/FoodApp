@@ -84,6 +84,13 @@ internal constructor(
             },
             sourceForOwner = { adminUid ->
                 val sessionGen = userSessionManager.currentSessionGeneration
+                val dayBoundaryTicks =
+                    observeVietnamDayBoundaryTicks(
+                        serverTimeOffsetMillis = foodRepository.serverTimeOffsetMillis,
+                        isAppInForeground = foodRepository.isAppInForeground,
+                        clockRefreshEpoch = foodRepository.clockRefreshEpoch,
+                        clockMillis = clockMillis,
+                    )
                 retryTrigger.flatMapLatest {
                     combine(
                             orderRepository.observeAllOrders(),
@@ -92,6 +99,7 @@ internal constructor(
                             foodRepository.isRtdbConnected,
                             foodRepository.serverTimeOffsetMillis,
                             bestSellingSyncCoordinator.syncState,
+                            dayBoundaryTicks,
                         ) { values ->
                             @Suppress("UNCHECKED_CAST")
                             val ordersStream =
@@ -109,6 +117,7 @@ internal constructor(
                             val isOnline = values[3] as Boolean
                             val serverTimeOffset = values[4] as Long?
                             val syncState = values[5] as BestSellingSyncUiState
+                            val dayStartMillis = values[6] as Long
 
                             when (ordersStream) {
                                 is DataStreamState.Loading -> AdminDashboardUiState.Loading
@@ -129,7 +138,11 @@ internal constructor(
                                         (categoriesStream as? DataStreamState.Success)
                                             ?.data
                                             .orEmpty()
-                                    val estimatedNow = clockMillis() + (serverTimeOffset ?: 0L)
+                                    val estimatedNow =
+                                        maxOf(
+                                            clockMillis() + (serverTimeOffset ?: 0L),
+                                            dayStartMillis,
+                                        )
                                     val snapshot =
                                         AdminAnalyticsEngine.computeDashboard(
                                             orders = ordersStream.data,

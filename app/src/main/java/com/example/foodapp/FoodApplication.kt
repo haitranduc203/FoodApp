@@ -2,7 +2,12 @@ package com.example.foodapp
 
 import android.app.Activity
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.session.UserSessionManager
 import com.example.foodapp.domain.usecase.BestSellingSyncCoordinator
@@ -22,6 +27,7 @@ class FoodApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         bestSellingSyncCoordinator.startLifecycleObserver()
+        registerTimeChangeReceiver()
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) =
@@ -55,6 +61,25 @@ class FoodApplication : Application() {
 
                 override fun onActivityDestroyed(activity: Activity) = Unit
             }
+        )
+    }
+
+    private fun registerTimeChangeReceiver() {
+        val filter =
+            IntentFilter().apply {
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_DATE_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            }
+        ContextCompat.registerReceiver(
+            this,
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    foodRepository.onSystemTimeChanged()
+                }
+            },
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
         )
     }
 }

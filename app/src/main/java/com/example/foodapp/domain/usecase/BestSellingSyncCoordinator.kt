@@ -311,22 +311,26 @@ internal constructor(
                     }
 
                     is ServerAllOrdersFetchResult.Success -> {
-                        if (fetchResult.malformedCount > 0) {
-                            // Preserve previous PublicStats/BestSelling when server has unreadable
-                            // or corrupted order records.
+                        val evaluation =
+                            withContext(computationDispatcher) {
+                                AdminAnalyticsEngine.evaluatePublicBestSelling(fetchResult.orders)
+                            }
+                        val totalMalformedCount =
+                            fetchResult.malformedCount + evaluation.invalidOrderCount
+                        if (totalMalformedCount > 0) {
+                            // Preserve previous PublicStats/BestSelling when server has any
+                            // unreadable, corrupted, inconsistent, or missing-timestamp order
+                            // records (even when mixed with valid orders).
                             if (guard.isWriteStillAuthorized()) {
                                 _syncState.value =
                                     BestSellingSyncUiState.Error(isMalformedData = true)
                             }
                             return@withLock BestSellingSyncResult.SkippedMalformedData(
-                                malformedOrderCount = fetchResult.malformedCount
+                                malformedOrderCount = totalMalformedCount
                             )
                         }
 
-                        val fullBestSellingMap =
-                            withContext(computationDispatcher) {
-                                AdminAnalyticsEngine.computePublicBestSellingMap(fetchResult.orders)
-                            }
+                        val fullBestSellingMap = evaluation.bestSellingMap
 
                         if (!guard.isWriteStillAuthorized()) {
                             return@withLock BestSellingSyncResult.Unauthorized

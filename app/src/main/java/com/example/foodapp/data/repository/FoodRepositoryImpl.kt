@@ -138,6 +138,8 @@ internal constructor(
     private val isAppInForegroundFlag = AtomicBoolean(true)
     private val _isAppInForeground = MutableStateFlow(true)
     override val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+    private val _clockRefreshEpoch = MutableStateFlow(0L)
+    override val clockRefreshEpoch: StateFlow<Long> = _clockRefreshEpoch.asStateFlow()
     override val verificationEpoch: Long
         get() = verificationEpochCounter.get()
 
@@ -407,9 +409,14 @@ internal constructor(
         cancelActiveSyncWatchdog()
     }
 
+    override fun onSystemTimeChanged() {
+        _clockRefreshEpoch.value = _clockRefreshEpoch.value + 1L
+    }
+
     override fun onAppForegrounded() {
         isAppInForegroundFlag.set(true)
         _isAppInForeground.value = true
+        _clockRefreshEpoch.value = _clockRefreshEpoch.value + 1L
         activeSyncIsCartVerifyOnly.set(false)
         verificationEpochCounter.incrementAndGet()
         LOGGER.log(
