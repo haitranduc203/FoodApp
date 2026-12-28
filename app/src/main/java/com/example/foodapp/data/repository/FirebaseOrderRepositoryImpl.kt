@@ -6,6 +6,7 @@ import com.example.foodapp.data.local.dao.CartDao
 import com.example.foodapp.data.local.dao.PendingCheckoutDao
 import com.example.foodapp.data.mapper.OrderSnapshotMapper
 import com.example.foodapp.data.mapper.SchemaMappingException
+import com.example.foodapp.di.ApplicationScope
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.NotificationReadKey
@@ -46,16 +47,26 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class FirebaseOrderRepositoryImpl
 internal constructor(
@@ -69,6 +80,8 @@ internal constructor(
     private val rtdbTimeoutMillis: Long = DEFAULT_RTDB_TIMEOUT_MILLIS,
     private val orderServerReader: OrderServerReader =
         RtdbRestOrderServerReader(firebaseDatabase = firebaseDatabase),
+    private val sharedStreamScope: CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) : OrderRepository {
 
     internal constructor(
@@ -104,9 +117,16 @@ internal constructor(
         database: AppDatabase,
         authRepository: AuthRepository,
         foodRepository: FoodRepository,
+        @ApplicationScope applicationScope: CoroutineScope,
     ) : this(
         firebaseDatabase = firebaseDatabase,
-        database = database,
+        pendingCheckoutDao = database.pendingCheckoutDao(),
+        cartDao = database.cartDao(),
+        transactionRunner =
+            object : CartTransactionRunner {
+                override suspend fun <T> run(block: suspend () -> T): T =
+                    database.withTransaction { block() }
+            },
         currentAuthUidProvider = { authRepository.currentUser()?.uid },
         isRtdbConnectedProvider = { foodRepository.isRtdbConnected.value },
         clockMillis = System::currentTimeMillis,
@@ -116,7 +136,48 @@ internal constructor(
                 firebaseAuth = firebaseAuth,
                 restConfig = orderServerRestConfig,
             ),
+        sharedStreamScope = applicationScope,
     )
+
+    private val allOrdersRetryTrigger = MutableStateFlow(0L)
+
+    // Single shared ValueEventListener on /Orders across all concurrent Admin screens (Dashboard,
+    // Orders, Analytics, Notifications). stopTimeoutMillis = 0 & replayExpirationMillis = 0 ensure
+    // the RTDB listener detaches and clears replay immediately when the last Admin collector stops.
+    private val sharedAllOrdersFlow: Flow<DataStreamState<List<Order>>> =
+        allOrdersRetryTrigger
+            .flatMapLatest {
+                callbackFlow<DataStreamState<List<Order>>> {
+                    trySend(DataStreamState.Loading)
+                    val ref = firebaseDatabase.getReference(NODE_ORDERS)
+                    val listener =
+                        object : ValueEventListener {
+                            override fun onDataChange(snapshot: DataSnapshot) {
+                                val orders = parseOrderListSnapshot(snapshot, expectedUid = null)
+                                trySend(DataStreamState.Success(orders))
+                            }
+
+                            override fun onCancelled(error: DatabaseError) {
+                                LOGGER.log(
+                                    Level.WARNING,
+                                    "observeAllOrders cancelled (code=${error.code}): ${error.message}",
+                                )
+                                trySend(DataStreamState.Error(error.toException()))
+                            }
+                        }
+                    ref.addValueEventListener(listener)
+                    awaitClose { ref.removeEventListener(listener) }
+                }
+            }
+            .shareIn(
+                scope = sharedStreamScope,
+                started =
+                    SharingStarted.WhileSubscribed(
+                        stopTimeoutMillis = 0L,
+                        replayExpirationMillis = 0L,
+                    ),
+                replay = 1,
+            )
 
     override fun observeActivePendingCheckout(uid: String): Flow<PendingCheckout?> {
         val cleanUid = uid.trim()
@@ -421,6 +482,7 @@ internal constructor(
     override suspend fun submitOrderTransaction(
         pendingCheckout: PendingCheckout
     ): OrderCreateTransactionResult {
+
         if (
             !OrderRules.isValidOrderId(pendingCheckout.orderId) ||
                 pendingCheckout.uid.isBlank() ||
@@ -815,26 +877,10 @@ internal constructor(
             awaitClose { query.removeEventListener(listener) }
         }
 
-    override fun observeAllOrders(): Flow<DataStreamState<List<Order>>> = callbackFlow {
-        trySend(DataStreamState.Loading)
-        val ref = firebaseDatabase.getReference(NODE_ORDERS)
-        val listener =
-            object : ValueEventListener {
-                override fun onDataChange(snapshot: DataSnapshot) {
-                    val orders = parseOrderListSnapshot(snapshot, expectedUid = null)
-                    trySend(DataStreamState.Success(orders))
-                }
+    override fun observeAllOrders(): Flow<DataStreamState<List<Order>>> = sharedAllOrdersFlow
 
-                override fun onCancelled(error: DatabaseError) {
-                    LOGGER.log(
-                        Level.WARNING,
-                        "observeAllOrders cancelled (code=${error.code}): ${error.message}",
-                    )
-                    trySend(DataStreamState.Error(error.toException()))
-                }
-            }
-        ref.addValueEventListener(listener)
-        awaitClose { ref.removeEventListener(listener) }
+    override fun retryAllOrders() {
+        allOrdersRetryTrigger.update { it + 1L }
     }
 
     override suspend fun transitionOrderStatus(

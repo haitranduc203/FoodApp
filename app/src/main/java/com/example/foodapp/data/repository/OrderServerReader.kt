@@ -36,6 +36,15 @@ sealed interface ServerOrderFetchResult {
     data class Error(val code: OrderErrorCode, val detail: String? = null) : ServerOrderFetchResult
 }
 
+sealed interface ServerAllOrdersRawFetchResult {
+    data class Found(val rawMap: Map<String, Any?>) : ServerAllOrdersRawFetchResult
+
+    data object Empty : ServerAllOrdersRawFetchResult
+
+    data class Error(val code: OrderErrorCode, val detail: String? = null) :
+        ServerAllOrdersRawFetchResult
+}
+
 /**
  * Performs a server-authoritative, cache-bypassing read of `Orders/{orderId}` directly from
  * Firebase Realtime Database over HTTP(S). Unlike `DatabaseReference.get()`, this interface NEVER
@@ -47,6 +56,15 @@ interface OrderServerReader {
         expectedUid: String,
         timeoutMillis: Long,
     ): ServerOrderFetchResult
+
+    suspend fun fetchAllOrdersFromServer(
+        expectedUid: String,
+        timeoutMillis: Long,
+    ): ServerAllOrdersRawFetchResult =
+        ServerAllOrdersRawFetchResult.Error(
+            code = OrderErrorCode.UNKNOWN,
+            detail = "Full /Orders server fetch not supported by this OrderServerReader",
+        )
 
     suspend fun writeCancellationTombstone(
         orderId: String,
@@ -163,6 +181,99 @@ internal constructor(
                 code = FirebaseOrderRepositoryImpl.classifyThrowable(e),
                 detail = e.message,
             )
+        }
+    }
+
+    override suspend fun fetchAllOrdersFromServer(
+        expectedUid: String,
+        timeoutMillis: Long,
+    ): ServerAllOrdersRawFetchResult {
+        val cleanUid = expectedUid.trim()
+        if (cleanUid.isEmpty()) {
+            return ServerAllOrdersRawFetchResult.Error(
+                code = OrderErrorCode.UNAUTHENTICATED,
+                detail = "Blank expectedUid for server all-orders lookup",
+            )
+        }
+
+        val tokenResult =
+            try {
+                withTimeout(timeoutMillis) { authTokenProvider(cleanUid) }
+            } catch (e: TimeoutCancellationException) {
+                return ServerAllOrdersRawFetchResult.Error(
+                    code = OrderErrorCode.TIMEOUT,
+                    detail = "Timed out fetching auth token for server all-orders lookup",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return ServerAllOrdersRawFetchResult.Error(
+                    code = FirebaseOrderRepositoryImpl.classifyThrowable(e),
+                    detail = e.message,
+                )
+            }
+
+        val idToken =
+            when (tokenResult) {
+                is AuthTokenFetchResult.Token -> tokenResult.value
+                is AuthTokenFetchResult.Failure ->
+                    return ServerAllOrdersRawFetchResult.Error(
+                        code = tokenResult.code,
+                        detail = tokenResult.detail,
+                    )
+            }
+
+        val config = restConfigProvider()
+        val requestUrl =
+            buildAllOrdersUrl(config = config, idToken = idToken)
+                ?: return ServerAllOrdersRawFetchResult.Error(
+                    code = OrderErrorCode.INVALID_DATA,
+                    detail = "Invalid RTDB REST endpoint configuration for /Orders",
+                )
+
+        if (requireHttps && !requestUrl.protocol.equals("https", ignoreCase = true)) {
+            return ServerAllOrdersRawFetchResult.Error(
+                code = OrderErrorCode.INVALID_DATA,
+                detail = "Refusing non-HTTPS server /Orders lookup in release mode",
+            )
+        }
+
+        val fetch =
+            try {
+                withTimeout(timeoutMillis) {
+                    withContext(Dispatchers.IO) {
+                        executeHttpGet(url = requestUrl, timeoutMillis = timeoutMillis)
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                return ServerAllOrdersRawFetchResult.Error(
+                    code = OrderErrorCode.TIMEOUT,
+                    detail = "Server /Orders lookup timed out",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SocketTimeoutException) {
+                return ServerAllOrdersRawFetchResult.Error(
+                    code = OrderErrorCode.TIMEOUT,
+                    detail = e.message ?: "Socket timed out during server /Orders lookup",
+                )
+            } catch (e: IOException) {
+                return ServerAllOrdersRawFetchResult.Error(
+                    code = OrderErrorCode.NETWORK_OR_OFFLINE,
+                    detail = e.message ?: "Network I/O error during server /Orders lookup",
+                )
+            } catch (e: Exception) {
+                return ServerAllOrdersRawFetchResult.Error(
+                    code = FirebaseOrderRepositoryImpl.classifyThrowable(e),
+                    detail = e.message,
+                )
+            }
+
+        return when (fetch) {
+            is ServerOrderFetchResult.Found -> ServerAllOrdersRawFetchResult.Found(fetch.rawMap)
+            ServerOrderFetchResult.NotFound -> ServerAllOrdersRawFetchResult.Empty
+            is ServerOrderFetchResult.Error ->
+                ServerAllOrdersRawFetchResult.Error(code = fetch.code, detail = fetch.detail)
         }
     }
 
@@ -456,6 +567,23 @@ internal constructor(
                         detail = "Unexpected HTTP $statusCode during server order lookup",
                     )
             }
+        }
+
+        internal fun buildAllOrdersUrl(config: OrderServerRestConfig, idToken: String): URL? {
+            val cleanBase = config.baseUrl.trim().trimEnd('/')
+            if (cleanBase.isEmpty()) return null
+            val encodedToken = URLEncoder.encode(idToken, "UTF-8")
+            val query = buildString {
+                val ns = config.namespace?.trim().orEmpty()
+                if (ns.isNotEmpty()) {
+                    append("ns=").append(URLEncoder.encode(ns, "UTF-8")).append('&')
+                }
+                append("auth=").append(encodedToken)
+            }
+            return runCatching {
+                    URL("$cleanBase/${FirebaseOrderRepositoryImpl.NODE_ORDERS}.json?$query")
+                }
+                .getOrNull()
         }
 
         internal fun buildOrderUrl(

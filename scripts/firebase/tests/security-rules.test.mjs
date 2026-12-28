@@ -3816,24 +3816,24 @@ test("Task 9 (FAV-01..FAV-12): Favorites owner-only isolation, ServerValue.TIMES
       null,
     );
 
-    // 10. PublicStats/BestSelling: Guest & Customer can read, only Admin can write
+    // 10. PublicStats/BestSelling: Guest & Customer can read, only Admin can write valid {foodId: {soldCount}}
     assert.equal(
       (
         await req("/PublicStats/BestSelling", "PUT", {
           token: adminJwt,
-          body: { food_003: 42 },
+          body: { food_003: { soldCount: 42 } },
         })
       ).status,
       200,
     );
     const guestStats = await req("/PublicStats/BestSelling", "GET");
     assert.equal(guestStats.status, 200);
-    assert.deepEqual(guestStats.data, { food_003: 42 });
+    assert.deepEqual(guestStats.data, { food_003: { soldCount: 42 } });
     assert.equal(
       (
         await req("/PublicStats/BestSelling", "PUT", {
           token: custAJwt,
-          body: { food_003: 999 },
+          body: { food_003: { soldCount: 999 } },
         })
       ).status,
       401,
@@ -3869,5 +3869,192 @@ test("Task 9 (FAV-01..FAV-12): Favorites owner-only isolation, ServerValue.TIMES
     await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${adminUid}`, "DELETE");
     await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custAUid}`, "DELETE");
     await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custBUid}`, "DELETE");
+  }
+});
+
+test("TASK10-RULES: PublicStats/BestSelling enforces strict {foodId: {soldCount: Int >= 1}}, blocks Guest/Customer/revoked Admin writes, blocks PII/malformed payloads, and allows Admin full replacement & empty clear", async () => {
+  await ensureEmulatorAvailable();
+  await importSeedToEmulator({
+    emulatorUrl: TEST_EMULATOR_URL,
+    namespace: RULES_TEST_NAMESPACE,
+  });
+
+  const adminUid = "task10_rules_admin";
+  const custUid = "task10_rules_customer";
+  const adminJwt = makeEmulatorJwt(adminUid);
+  const custJwt = makeEmulatorJwt(custUid);
+
+  const req = async (
+    subPath,
+    method = "GET",
+    { token = null, body = undefined } = {},
+  ) => {
+    const authParam = token ? `&auth=${encodeURIComponent(token)}` : "";
+    const url = `${TEST_EMULATOR_URL}${subPath}.json?${nsQuery}${authParam}`;
+    const init = { method, headers: {} };
+    if (body !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    const res = await fetch(url, init);
+    const text = await res.text();
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+    return { status: res.status, data };
+  };
+
+  try {
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      `/Roles/${adminUid}`,
+      "PUT",
+      "ADMIN",
+    );
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      `/Roles/${custUid}`,
+      "PUT",
+      "CUSTOMER",
+    );
+
+    // 1. Admin writes valid full BestSelling map
+    assert.equal(
+      (
+        await req("/PublicStats/BestSelling", "PUT", {
+          token: adminJwt,
+          body: {
+            food_001: { soldCount: 15 },
+            food_002: { soldCount: 7 },
+          },
+        })
+      ).status,
+      200,
+    );
+
+    // 2. Guest and Customer can read PublicStats/BestSelling
+    const guestRead = await req("/PublicStats/BestSelling", "GET");
+    assert.equal(guestRead.status, 200);
+    assert.deepEqual(guestRead.data, {
+      food_001: { soldCount: 15 },
+      food_002: { soldCount: 7 },
+    });
+    const custRead = await req("/PublicStats/BestSelling", "GET", {
+      token: custJwt,
+    });
+    assert.equal(custRead.status, 200);
+    assert.deepEqual(custRead.data, guestRead.data);
+
+    // 3. Guest and Customer cannot write, patch, or delete PublicStats/BestSelling
+    assert.equal(
+      (
+        await req("/PublicStats/BestSelling", "PUT", {
+          body: { food_001: { soldCount: 99 } },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/PublicStats/BestSelling", "PUT", {
+          token: custJwt,
+          body: { food_001: { soldCount: 99 } },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await req("/PublicStats/BestSelling", "DELETE", {
+          token: custJwt,
+        })
+      ).status,
+      401,
+    );
+
+    // 4. Admin cannot write invalid schemas (scalar root, direct number, 0, negative, float, string, missing soldCount, extra PII field)
+    const invalidPayloads = [
+      "scalar_string",
+      42,
+      { food_001: 10 },
+      { food_001: { soldCount: 0 } },
+      { food_001: { soldCount: -3 } },
+      { food_001: { soldCount: 4.5 } },
+      { food_001: { soldCount: "5" } },
+      { food_001: { count: 5 } },
+      { food_001: { soldCount: 5, userId: "leak_uid" } },
+      { food_001: { soldCount: 5, phone: "0901234567" } },
+      { food_001: { soldCount: 1000000001 } },
+    ];
+    for (const payload of invalidPayloads) {
+      const res = await req("/PublicStats/BestSelling", "PUT", {
+        token: adminJwt,
+        body: payload,
+      });
+      assert.equal(
+        res.status,
+        401,
+        `Expected 401 for malformed PublicStats/BestSelling payload: ${JSON.stringify(payload)}`,
+      );
+    }
+
+    // Previous valid data must remain intact after all rejected writes
+    assert.deepEqual((await req("/PublicStats/BestSelling", "GET")).data, {
+      food_001: { soldCount: 15 },
+      food_002: { soldCount: 7 },
+    });
+
+    // 5. Admin full replacement removes foods that dropped off the ranking
+    assert.equal(
+      (
+        await req("/PublicStats/BestSelling", "PUT", {
+          token: adminJwt,
+          body: { food_004: { soldCount: 3 } },
+        })
+      ).status,
+      200,
+    );
+    assert.deepEqual((await req("/PublicStats/BestSelling", "GET")).data, {
+      food_004: { soldCount: 3 },
+    });
+
+    // 6. Admin can clear the table with DELETE (equivalent to setValue(null)) when server confirms empty eligible set
+    assert.equal(
+      (
+        await req("/PublicStats/BestSelling", "DELETE", {
+          token: adminJwt,
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await req("/PublicStats/BestSelling", "GET")).data, null);
+
+    // 7. Revoking Admin role immediately blocks subsequent writes
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      `/Roles/${adminUid}`,
+      "PUT",
+      "CUSTOMER",
+    );
+    assert.equal(
+      (
+        await req("/PublicStats/BestSelling", "PUT", {
+          token: adminJwt,
+          body: { food_001: { soldCount: 1 } },
+        })
+      ).status,
+      401,
+    );
+  } finally {
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      "/PublicStats/BestSelling",
+      "DELETE",
+    );
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${adminUid}`, "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custUid}`, "DELETE");
   }
 });

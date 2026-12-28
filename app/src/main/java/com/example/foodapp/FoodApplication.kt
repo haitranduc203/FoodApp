@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.session.UserSessionManager
+import com.example.foodapp.domain.usecase.BestSellingSyncCoordinator
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -13,12 +14,14 @@ class FoodApplication : Application() {
 
     @Inject lateinit var foodRepository: FoodRepository
     @Inject lateinit var userSessionManager: UserSessionManager
+    @Inject lateinit var bestSellingSyncCoordinator: BestSellingSyncCoordinator
 
     private var startedActivityCount: Int = 0
     private var hasEnteredBackground: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
+        bestSellingSyncCoordinator.startLifecycleObserver()
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) =
@@ -31,6 +34,7 @@ class FoodApplication : Application() {
                         hasEnteredBackground = false
                         foodRepository.onAppForegrounded()
                         userSessionManager.onAppForegrounded()
+                        bestSellingSyncCoordinator.onAppForegrounded()
                     }
                 }
 

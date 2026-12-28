@@ -129,7 +129,17 @@
     "PublicStats": {
       "BestSelling": {
         ".read": true,
-        ".write": "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN'"
+        ".write": "auth != null && root.child('Roles').child(auth.uid).val() === 'ADMIN'",
+        ".validate": "newData.hasChildren()",
+        "$foodId": {
+          ".validate": "$foodId.length > 0 && $foodId.length <= 100 && newData.hasChildren(['soldCount']) && newData.child('soldCount').isNumber() && newData.child('soldCount').val() >= 1 && newData.child('soldCount').val() <= 1000000000 && newData.child('soldCount').val() % 1 === 0",
+          "soldCount": {
+            ".validate": true
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
       }
     },
     "Roles": {

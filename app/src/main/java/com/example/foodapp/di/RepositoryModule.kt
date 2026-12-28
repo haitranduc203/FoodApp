@@ -6,6 +6,7 @@ import com.example.foodapp.data.repository.FirebaseAdminCatalogRepositoryImpl
 import com.example.foodapp.data.repository.FirebaseAuthRepositoryImpl
 import com.example.foodapp.data.repository.FirebaseFavoriteRepositoryImpl
 import com.example.foodapp.data.repository.FirebaseOrderRepositoryImpl
+import com.example.foodapp.data.repository.FirebaseStatisticsRepositoryImpl
 import com.example.foodapp.data.repository.FirebaseUserRepositoryImpl
 import com.example.foodapp.data.repository.FoodRepositoryImpl
 import com.example.foodapp.domain.repository.AdminCatalogRepository
@@ -15,6 +16,7 @@ import com.example.foodapp.domain.repository.FavoriteRepository
 import com.example.foodapp.domain.repository.FoodRepository
 import com.example.foodapp.domain.repository.OrderRepository
 import com.example.foodapp.domain.repository.SearchHistoryRepository
+import com.example.foodapp.domain.repository.StatisticsRepository
 import com.example.foodapp.domain.repository.UserRepository
 import com.example.foodapp.domain.session.SessionStateProvider
 import com.example.foodapp.domain.session.UserSessionManager
@@ -73,4 +75,10 @@ abstract class RepositoryModule {
     abstract fun bindSearchHistoryRepository(
         searchHistoryDataStore: SearchHistoryDataStore
     ): SearchHistoryRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindStatisticsRepository(
+        statisticsRepositoryImpl: FirebaseStatisticsRepositoryImpl
+    ): StatisticsRepository
 }

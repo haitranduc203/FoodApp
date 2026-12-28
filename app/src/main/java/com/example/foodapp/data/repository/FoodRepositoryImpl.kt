@@ -733,6 +733,17 @@ internal constructor(
                         delay(halfOpenMs)
                         if (syncGenerationCounter.get() != nextGen) return@launch
                         if (isGenerationVerified(nextGen)) return@launch
+                        if (
+                            rtdbConnected.get() &&
+                                categoriesRequest.subscriptionCount.value == 0 &&
+                                foodsRequest.subscriptionCount.value == 0
+                        ) {
+                            LOGGER.log(
+                                Level.INFO,
+                                "Menu sync gen=$nextGen ($reason) has no active Category/Foods subscribers while RTDB is connected; skipping spurious reconnect",
+                            )
+                            return@launch
+                        }
 
                         LOGGER.log(
                             Level.WARNING,
@@ -1132,19 +1143,13 @@ internal constructor(
         return DataStreamState.Success(mapped)
     }
 
-    private fun parseBestSellingSnapshot(snapshot: DataSnapshot): Map<String, Long> {
-        if (!snapshot.exists()) return emptyMap()
+    internal fun parseBestSellingSnapshot(snapshot: DataSnapshot): Map<String, Long> {
+        if (!snapshot.exists() || snapshot.value == null) return emptyMap()
         val counts = LinkedHashMap<String, Long>()
         for (child in snapshot.children) {
             val foodId = child.key?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val raw = child.value
-            val soldCount: Long? =
-                when (raw) {
-                    is Map<*, *> -> (raw["soldCount"] as? Number)?.toLong()
-                    is Number -> raw.toLong()
-                    else -> null
-                }
-            if (soldCount != null && soldCount >= 0L) {
+            val soldCount = parseBestSellingEntryCount(child.value)
+            if (soldCount != null && soldCount > 0L) {
                 counts[foodId] = soldCount
             }
         }
@@ -1152,6 +1157,24 @@ internal constructor(
     }
 
     internal companion object {
+        internal fun parseBestSellingEntryCount(raw: Any?): Long? =
+            when (raw) {
+                is Map<*, *> -> {
+                    val primary =
+                        if (raw.containsKey("soldCount")) {
+                            StrictSnapshotValueParser.parseExactLong(raw["soldCount"])
+                        } else {
+                            // Read-only backward compatibility for legacy stats formats.
+                            val legacyRaw =
+                                raw["totalQuantitySold"] ?: raw["quantity"] ?: raw["count"]
+                            StrictSnapshotValueParser.parseExactLong(legacyRaw)
+                        }
+                    primary?.takeIf { it > 0L }
+                }
+                is Number -> StrictSnapshotValueParser.parseExactLong(raw)?.takeIf { it > 0L }
+                else -> null
+            }
+
         const val NODE_CATEGORY = "Category"
         const val NODE_FOODS = "Foods"
         const val NODE_STORE_SETTINGS = "StoreSettings"
