@@ -7,6 +7,7 @@ import com.example.foodapp.R
 import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.core.ui.UiState
 import com.example.foodapp.core.ui.toStoreSettingsUiState
+import com.example.foodapp.domain.model.BestSellingFoodItem
 import com.example.foodapp.domain.model.Category
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.FavoriteWriteResult
@@ -175,6 +176,31 @@ private constructor(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
                 initialValue = UiState.Loading,
+            )
+
+    val bestSellingFoodsState: StateFlow<List<BestSellingFoodItem>> =
+        combine(
+                foodRepository.categoriesState,
+                foodRepository.foodsState,
+                foodRepository.bestSellingCountsState,
+            ) { categoriesStream, foodsStream, countsStream ->
+                val categories = (categoriesStream as? DataStreamState.Success)?.data.orEmpty()
+                val foods = (foodsStream as? DataStreamState.Success)?.data.orEmpty()
+                val counts = (countsStream as? DataStreamState.Success)?.data.orEmpty()
+                if (categories.isEmpty() || foods.isEmpty() || counts.isEmpty()) {
+                    emptyList()
+                } else {
+                    MenuFilters.bestSellingFoods(
+                        foods = foods,
+                        categories = categories,
+                        bestSellingCounts = counts,
+                    )
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
             )
 
     fun toggleFavorite(foodId: String) {

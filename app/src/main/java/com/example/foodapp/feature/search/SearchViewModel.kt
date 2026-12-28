@@ -253,6 +253,15 @@ constructor(
             initialValue = foodRepository.menuSyncState.value,
         )
 
+    val bestSellingCounts: StateFlow<Map<String, Long>> =
+        foodRepository.bestSellingCountsState
+            .map { state -> (state as? DataStreamState.Success)?.data.orEmpty() }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyMap(),
+            )
+
     private val historyStateHolder =
         userSessionManager.sessionScopedStateHolder(
             scope = viewModelScope,

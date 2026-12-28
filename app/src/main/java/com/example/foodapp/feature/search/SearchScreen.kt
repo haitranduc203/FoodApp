@@ -102,6 +102,7 @@ fun SearchRoute(
     val favoriteUiState by viewModel.favoriteUiState.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
+    val bestSellingCounts by viewModel.bestSellingCounts.collectAsStateWithLifecycle()
     val busyFavoriteFoodIds by viewModel.busyFavoriteFoodIds.collectAsStateWithLifecycle()
     val menuSyncState by viewModel.menuSyncState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -145,6 +146,7 @@ fun SearchRoute(
         historySessionKey = historySessionKey,
         categories = categories,
         resultsState = resultsState,
+        bestSellingCounts = bestSellingCounts,
         favoriteFoodIds = favoriteUiState.value,
         busyFavoriteFoodIds = busyFavoriteFoodIds,
         menuSyncState = menuSyncState,
@@ -172,6 +174,7 @@ fun SearchScreen(
     searchHistory: List<String>,
     categories: List<Category>,
     resultsState: SearchResultsUiState,
+    bestSellingCounts: Map<String, Long> = emptyMap(),
     historySessionKey: String = "",
     favoriteFoodIds: Set<String> = emptySet(),
     busyFavoriteFoodIds: Set<String> = emptySet(),
@@ -601,6 +604,7 @@ fun SearchScreen(
                     items(items = resultsState.foods, key = { "food_${it.id}" }) { food ->
                         SearchFoodResultCard(
                             food = food,
+                            soldCount = bestSellingCounts[food.id] ?: 0L,
                             isFavorite = food.id in favoriteFoodIds,
                             isFavoriteBusy = food.id in busyFavoriteFoodIds,
                             onClick = { onOpenDetail(food.id) },
@@ -617,6 +621,7 @@ fun SearchScreen(
 @Composable
 private fun SearchFoodResultCard(
     food: Food,
+    soldCount: Long,
     isFavorite: Boolean,
     isFavoriteBusy: Boolean,
     onClick: () -> Unit,
@@ -704,6 +709,15 @@ private fun SearchFoodResultCard(
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 12.sp,
                     )
+                    if (soldCount > 0L) {
+                        Text(
+                            text = stringResource(R.string.food_sold_count_badge, soldCount),
+                            color = colorResource(R.color.green),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("search_food_sold_${food.id}"),
+                        )
+                    }
                 }
             }
 

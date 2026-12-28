@@ -1,27 +1,40 @@
 package com.example.foodapp.feature.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as lazyRowItems
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Scaffold
 import androidx.compose.material.Text
 import androidx.compose.material.rememberScaffoldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,11 +43,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.core.ui.UiState
+import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.core.ui.components.EmptyStateView
 import com.example.foodapp.core.ui.components.ErrorStateView
+import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.LoadingStateView
 import com.example.foodapp.core.ui.components.MenuSyncBanner
 import com.example.foodapp.core.ui.theme.FoodAppTheme
+import com.example.foodapp.domain.model.BestSellingFoodItem
 import com.example.foodapp.domain.model.Category
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.MenuSyncState
@@ -58,6 +74,7 @@ fun HomeRoute(
     val menuSyncState by viewModel.menuSyncState.collectAsStateWithLifecycle()
     val categoriesState by viewModel.categoriesState.collectAsStateWithLifecycle()
     val featuredFoodsState by viewModel.featuredFoodsState.collectAsStateWithLifecycle()
+    val bestSellingFoods by viewModel.bestSellingFoodsState.collectAsStateWithLifecycle()
     val cartBadgeCount by viewModel.cartBadgeCount.collectAsStateWithLifecycle()
     val favoriteFoodIds by viewModel.favoriteFoodIds.collectAsStateWithLifecycle()
     val busyFavoriteFoodIds by viewModel.busyFavoriteFoodIds.collectAsStateWithLifecycle()
@@ -82,6 +99,7 @@ fun HomeRoute(
         storeSettingsState = storeSettingsState,
         categoriesState = categoriesState,
         featuredFoodsState = featuredFoodsState,
+        bestSellingFoods = bestSellingFoods,
         onOpenItems = onOpenItems,
         onOpenDetail = onOpenDetail,
         onOpenSearch = onOpenSearch,
@@ -127,6 +145,7 @@ fun HomeScreen(
     onToggleFavorite: ((String) -> Unit)? = null,
     menuSyncState: MenuSyncState = MenuSyncState.Verified(0L),
     onRetryMenuSync: () -> Unit = {},
+    bestSellingFoods: List<BestSellingFoodItem> = emptyList(),
     scaffoldState: androidx.compose.material.ScaffoldState = rememberScaffoldState(),
 ) {
     Scaffold(
@@ -183,6 +202,15 @@ fun HomeScreen(
                     onCategoryClick = { category -> onOpenItems(category.id, category.name) },
                     onRetry = onRetryCategories,
                 )
+            }
+            if (bestSellingFoods.isNotEmpty()) {
+                item(
+                    key = "best_selling_section",
+                    span = { GridItemSpan(2) },
+                    contentType = "best_selling_section",
+                ) {
+                    HomeBestSellingSection(items = bestSellingFoods, onOpenDetail = onOpenDetail)
+                }
             }
             item(key = "foods_header", span = { GridItemSpan(2) }, contentType = "section_header") {
                 Text(
@@ -247,6 +275,92 @@ fun HomeScreen(
                                 onToggleFavorite?.let { toggle -> { toggle(food.id) } },
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeBestSellingSection(
+    items: List<BestSellingFoodItem>,
+    onOpenDetail: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("home_best_selling_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.home_best_selling_title),
+            color = colorResource(R.color.white),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 16.dp),
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().testTag("home_best_selling_row"),
+        ) {
+            lazyRowItems(
+                items = items,
+                key = { "best_${it.food.id}" },
+                contentType = { "best_selling_card" },
+            ) { entry ->
+                val food = entry.food
+                Column(
+                    modifier =
+                        Modifier.width(156.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colorResource(R.color.black3))
+                            .testTag("home_best_selling_card_${food.id}")
+                            .clickable { onOpenDetail(food.id) }
+                            .padding(bottom = 8.dp)
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth().height(98.dp)) {
+                        FoodAsyncImage(
+                            imagePath = food.imagePath,
+                            contentDescription = food.name,
+                            contentScale = ContentScale.Crop,
+                            modifier =
+                                Modifier.fillMaxWidth()
+                                    .height(98.dp)
+                                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
+                        )
+                        Text(
+                            text = stringResource(R.string.food_sold_count_badge, entry.soldCount),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier =
+                                Modifier.align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .background(
+                                        colorResource(R.color.green),
+                                        RoundedCornerShape(50.dp),
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .testTag("home_best_selling_sold_${food.id}"),
+                        )
+                    }
+                    Text(
+                        text = food.name,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp, start = 8.dp, end = 8.dp),
+                    )
+                    Text(
+                        text = VndFormatter.format(food.priceVnd),
+                        color = colorResource(R.color.orange),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp, start = 8.dp, end = 8.dp),
+                    )
                 }
             }
         }
