@@ -1306,4 +1306,207 @@ class CartViewModelTest {
                 },
             )
         }
+
+    @Test
+    fun task112_removeItem_emitsUndoCandidate_andUndoRestoresItemInSameSession() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
+            val foodRepo = verifiedFoodRepo(pizza)
+            val cartRepo = FakeCartRepository()
+            val guest = cartRepo.setActiveGuestDirect("guest_undo_ok")
+            val line = cartRepo.seedItem(guest, pizza, quantity = 2, note = "Ít cay")
+
+            val vm = createViewModel(cartRepo, foodRepo)
+            val events = mutableListOf<CartEvent>()
+            val uiJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.uiState.collect {}
+                }
+            val eventJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.events.collect { events.add(it) }
+                }
+            runCurrent()
+
+            // Remove single item -> Cart moves to Empty and emits ItemRemovedUndoable
+            vm.removeItem(line.id)
+            runCurrent()
+            assertEquals(CartContentState.Empty, vm.uiState.value.contentState)
+            assertEquals(0, vm.uiState.value.totalBadgeQuantity)
+            val undoEvent = events.filterIsInstance<CartEvent.ItemRemovedUndoable>().single()
+            assertEquals(guest, undoEvent.candidate.owner)
+            assertEquals(pizza.id, undoEvent.candidate.foodId)
+            assertEquals(2, undoEvent.candidate.quantity)
+            assertEquals("Ít cay", undoEvent.candidate.note)
+
+            // Undo in same session -> re-verifies live food and restores exact quantity & note
+            vm.undoRemoveItem(undoEvent.candidate)
+            runCurrent()
+            val restored = vm.uiState.value.contentState as CartContentState.Content
+            assertEquals(1, restored.items.size)
+            assertEquals(2, restored.items.single().quantity)
+            assertEquals("Ít cay", restored.items.single().note)
+            assertEquals(2, vm.uiState.value.totalBadgeQuantity)
+            assertEquals(CartActionMessage.UndoRestored(pizza.name), vm.uiState.value.actionMessage)
+
+            uiJob.cancel()
+            eventJob.cancel()
+        }
+
+    @Test
+    fun task112_undoRemoveItem_blockedOnOwnerOrSessionChange_andDoubleTapIsIdempotent() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
+            val burger = TestMenuFixtures.food(id = "food_002", priceVnd = 75_000L)
+            val foodRepo = verifiedFoodRepo(pizza, burger)
+            val cartRepo = FakeCartRepository()
+            val guestA = cartRepo.setActiveGuestDirect("guest_undo_a")
+            val lineA = cartRepo.seedItem(guestA, pizza, quantity = 2, note = "PRIVATE_A")
+
+            val vm = createViewModel(cartRepo, foodRepo)
+            val events = mutableListOf<CartEvent>()
+            val uiJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.uiState.collect {}
+                }
+            val eventJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.events.collect { events.add(it) }
+                }
+            runCurrent()
+
+            vm.removeItem(lineA.id)
+            runCurrent()
+            val candidateA =
+                events.filterIsInstance<CartEvent.ItemRemovedUndoable>().single().candidate
+
+            // Switch to guest B -> DismissUndoSnackbar emitted; calling stale Undo for A writes
+            // ZERO rows to A or B
+            val guestB = cartRepo.setActiveGuestDirect("guest_undo_b")
+            cartRepo.seedItem(guestB, burger, quantity = 1, note = "ONLY_B")
+            runCurrent()
+            assertTrue(events.any { it is CartEvent.DismissUndoSnackbar })
+
+            vm.undoRemoveItem(candidateA)
+            runCurrent()
+            assertTrue(cartRepo.getCartSnapshot(guestA).isEmpty())
+            val bItems = cartRepo.getCartSnapshot(guestB)
+            assertEquals(1, bItems.size)
+            assertEquals("food_002", bItems.single().foodId)
+            assertEquals("ONLY_B", bItems.single().note)
+
+            // Double-tap Undo on guest B is strictly idempotent (restores only once)
+            val lineB = bItems.single()
+            vm.removeItem(lineB.id)
+            runCurrent()
+            val candidateB =
+                events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+
+            val verifyGate = CompletableDeferred<FoodVerificationResult>()
+            foodRepo.onVerifyFoodForCart = { verifyGate.await() }
+            vm.undoRemoveItem(candidateB)
+            vm.undoRemoveItem(candidateB) // second rapid tap dropped by atomic CAS
+            runCurrent()
+            verifyGate.complete(FoodVerificationResult.Orderable(burger))
+            runCurrent()
+            foodRepo.onVerifyFoodForCart = null
+
+            assertEquals(1, cartRepo.getCartSnapshot(guestB).size)
+            assertEquals(1, cartRepo.getCartSnapshot(guestB).single().quantity)
+
+            uiJob.cancel()
+            eventJob.cancel()
+        }
+
+    @Test
+    fun task112_undoRemoveItem_blockedWhenOutOfStock_priceChanged_unverified_orExceedsMax99() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
+            val foodRepo = verifiedFoodRepo(pizza)
+            val cartRepo = FakeCartRepository()
+            val guest = cartRepo.setActiveGuestDirect("guest_undo_guards")
+
+            val vm = createViewModel(cartRepo, foodRepo)
+            val events = mutableListOf<CartEvent>()
+            val uiJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.uiState.collect {}
+                }
+            val eventJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.events.collect { events.add(it) }
+                }
+            runCurrent()
+
+            // 1. Out of stock blocks Undo
+            val l1 = cartRepo.seedItem(guest, pizza, quantity = 1, note = "N1")
+            runCurrent()
+            vm.removeItem(l1.id)
+            runCurrent()
+            val c1 = events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+            foodRepo.emitFoods(DataStreamState.Success(listOf(pizza.copy(isAvailable = false))))
+            runCurrent()
+            vm.undoRemoveItem(c1)
+            runCurrent()
+            assertTrue(cartRepo.getCartSnapshot(guest).isEmpty())
+            assertEquals(
+                CartActionMessage.Resource(R.string.cart_undo_blocked_unavailable),
+                vm.uiState.value.actionMessage,
+            )
+
+            // 2. Price changed blocks Undo with UndoPriceChanged
+            foodRepo.emitFoods(DataStreamState.Success(listOf(pizza)))
+            runCurrent()
+            val l2 = cartRepo.seedItem(guest, pizza, quantity = 1, note = "N2")
+            runCurrent()
+            vm.removeItem(l2.id)
+            runCurrent()
+            val c2 = events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+            val pizza99k = pizza.copy(priceVnd = 99_000L)
+            foodRepo.emitFoods(DataStreamState.Success(listOf(pizza99k)))
+            runCurrent()
+            vm.undoRemoveItem(c2)
+            runCurrent()
+            assertTrue(cartRepo.getCartSnapshot(guest).isEmpty())
+            assertEquals(
+                CartActionMessage.UndoPriceChanged(pizza99k.name, 99_000L),
+                vm.uiState.value.actionMessage,
+            )
+
+            // 3. Offline / Unverified menu blocks Undo
+            foodRepo.emitFoods(DataStreamState.Success(listOf(pizza)))
+            runCurrent()
+            val l3 = cartRepo.seedItem(guest, pizza, quantity = 1, note = "N3")
+            runCurrent()
+            vm.removeItem(l3.id)
+            runCurrent()
+            val c3 = events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+            foodRepo.emitMenuSyncState(MenuSyncState.Unverified(UnverifiedReason.DISCONNECTED))
+            runCurrent()
+            vm.undoRemoveItem(c3)
+            runCurrent()
+            assertTrue(cartRepo.getCartSnapshot(guest).isEmpty())
+            assertEquals(
+                CartActionMessage.Resource(R.string.cart_undo_blocked_unverified),
+                vm.uiState.value.actionMessage,
+            )
+
+            // 4. Quantity cap > 99 when merging back into an existing line blocks Undo
+            foodRepo.emitMenuSyncState(MenuSyncState.Verified(5L))
+            runCurrent()
+            val l4 = cartRepo.seedItem(guest, pizza, quantity = 5, note = "CAP")
+            runCurrent()
+            vm.removeItem(l4.id)
+            runCurrent()
+            val c4 = events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+            cartRepo.seedItem(guest, pizza, quantity = 96, note = "CAP")
+            runCurrent()
+            vm.undoRemoveItem(c4)
+            runCurrent()
+            assertEquals(96, cartRepo.getCartSnapshot(guest).single().quantity)
+            assertTrue(vm.uiState.value.actionMessage is CartActionMessage.QuantityLimitExceeded)
+
+            uiJob.cancel()
+            eventJob.cancel()
+        }
 }

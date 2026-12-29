@@ -78,11 +78,13 @@ import java.net.URL
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1386,59 +1388,90 @@ class Task9SearchFavoritesReorderInstrumentedTest {
             composeRule.runOnUiThread { showSearchRoute = true }
             composeRule.waitForIdle()
             val tokenB = vm.currentSessionToken
-            assertEquals(SearchHistoryRepository.accountScopeKey(resolvedUidB), tokenB.ownerKey)
-            vm.submitSearch("pho bo", tokenB)
-            vm.submitSearch("pizza", tokenB)
             val scopeB = SearchHistoryRepository.accountScopeKey(resolvedUidB)
-            withTimeout(10_000L) {
-                vm.searchHistory.first { it == listOf("pizza", "pho bo") }
-                historyStore.observeHistory(scopeB).first { it == listOf("pizza", "pho bo") }
-            }
-            composeRule.waitUntil(10_000L) {
-                runCatching {
-                        composeRule
-                            .onNodeWithTag("search_results_list")
-                            .performScrollToKey("history_section")
-                        composeRule.onNodeWithTag("search_history_chip_pizza").assertIsDisplayed()
-                        composeRule.onNodeWithTag("search_history_chip_pho bo").assertIsDisplayed()
-                        true
-                    }
-                    .getOrDefault(false)
-            }
+            assertEquals(scopeB, tokenB.ownerKey)
 
-            // P2-01 verification: fire ALL stale callbacks retained from A after B is fully loaded
-            staleTapA()
-            staleRemoveA()
-            staleClearA()
-            staleQueryA()
-            staleSubmitA()
-            delay(400L)
-            composeRule.waitForIdle()
+            // Register a persistent DataStore observer BEFORE mutating B so we never race a fresh
+            // cold DataStore.data collector against an in-flight edit transaction.
+            val observedStoreHistoryB = MutableStateFlow<List<String>?>(null)
+            val storeCollectorB =
+                dsScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    historyStore.observeHistory(scopeB).collect { observedStoreHistoryB.value = it }
+                }
+            try {
+                withTimeout(10_000L) { observedStoreHistoryB.first { it != null && it.isEmpty() } }
 
-            // Both Compose UI and persistent DataStore for B must remain completely untouched
-            assertEquals("pizza", vm.filterState.value.query)
-            assertEquals(listOf("pizza", "pho bo"), vm.searchHistory.value)
-            assertEquals(listOf("pizza", "pho bo"), historyStore.observeHistory(scopeB).first())
-            composeRule.onNodeWithTag("search_history_chip_pizza").assertIsDisplayed()
-            composeRule.onNodeWithTag("search_history_chip_pho bo").assertIsDisplayed()
-            composeRule.onNodeWithTag("search_history_chip_Phở Bò").assertDoesNotExist()
+                vm.submitSearch("pho bo", tokenB)
+                vm.submitSearch("pizza", tokenB)
+                withTimeout(10_000L) {
+                    vm.searchHistory.first { it == listOf("pizza", "pho bo") }
+                    observedStoreHistoryB.first { it == listOf("pizza", "pho bo") }
+                }
+                assertEquals(listOf("pizza", "pho bo"), historyStore.observeHistory(scopeB).first())
+                composeRule.waitUntil(10_000L) {
+                    runCatching {
+                            composeRule
+                                .onNodeWithTag("search_results_list")
+                                .performScrollToKey("history_section")
+                            composeRule
+                                .onNodeWithTag("search_history_chip_pizza")
+                                .assertIsDisplayed()
+                            composeRule
+                                .onNodeWithTag("search_history_chip_pho bo")
+                                .assertIsDisplayed()
+                            true
+                        }
+                        .getOrDefault(false)
+                }
 
-            // Legitimate Compose UI interactions by B must still work end-to-end
-            composeRule.onNodeWithTag("search_history_chip_pho bo").performClick()
-            withTimeout(10_000L) {
-                historyStore.observeHistory(scopeB).first { it == listOf("pho bo", "pizza") }
-            }
-            assertEquals("pho bo", vm.filterState.value.query)
-            composeRule.onNodeWithTag("search_history_remove_pizza").performClick()
-            withTimeout(10_000L) {
-                historyStore.observeHistory(scopeB).first { it == listOf("pho bo") }
-            }
-            composeRule.waitUntil(10_000L) {
-                runCatching {
-                        composeRule.onNodeWithTag("search_history_chip_pizza").assertDoesNotExist()
-                        true
-                    }
-                    .getOrDefault(false)
+                // P2-01 verification: fire ALL stale callbacks retained from A after B is fully
+                // loaded
+                staleTapA()
+                staleRemoveA()
+                staleClearA()
+                staleQueryA()
+                staleSubmitA()
+                delay(400L)
+                composeRule.waitForIdle()
+
+                // Both Compose UI and persistent DataStore for B must remain completely untouched
+                assertEquals("pizza", vm.filterState.value.query)
+                assertEquals(listOf("pizza", "pho bo"), vm.searchHistory.value)
+                assertEquals(listOf("pizza", "pho bo"), observedStoreHistoryB.value)
+                assertEquals(listOf("pizza", "pho bo"), historyStore.observeHistory(scopeB).first())
+                composeRule.onNodeWithTag("search_history_chip_pizza").assertIsDisplayed()
+                composeRule.onNodeWithTag("search_history_chip_pho bo").assertIsDisplayed()
+                composeRule.onNodeWithTag("search_history_chip_Phở Bò").assertDoesNotExist()
+
+                // Legitimate Compose UI interactions by B must still work end-to-end
+                composeRule.onNodeWithTag("search_history_chip_pho bo").performClick()
+                withTimeout(10_000L) {
+                    observedStoreHistoryB.first { it == listOf("pho bo", "pizza") }
+                    vm.searchHistory.first { it == listOf("pho bo", "pizza") }
+                }
+                assertEquals("pho bo", vm.filterState.value.query)
+                assertEquals(listOf("pho bo", "pizza"), historyStore.observeHistory(scopeB).first())
+
+                composeRule.onNodeWithTag("search_history_remove_pizza").performClick()
+                withTimeout(10_000L) {
+                    observedStoreHistoryB.first { it == listOf("pho bo") }
+                    vm.searchHistory.first { it == listOf("pho bo") }
+                }
+                composeRule.waitUntil(10_000L) {
+                    runCatching {
+                            composeRule
+                                .onNodeWithTag("search_history_chip_pizza")
+                                .assertDoesNotExist()
+                            composeRule
+                                .onNodeWithTag("search_history_chip_pho bo")
+                                .assertIsDisplayed()
+                            true
+                        }
+                        .getOrDefault(false)
+                }
+                assertEquals(listOf("pho bo"), historyStore.observeHistory(scopeB).first())
+            } finally {
+                storeCollectorB.cancel()
             }
         } finally {
             sessionManager.signOut()
@@ -1457,4 +1490,88 @@ class Task9SearchFavoritesReorderInstrumentedTest {
             tmpFile.delete()
         }
     }
+
+    @Test
+    fun task1101_p301_consecutiveSubmitSearch_preservesWriteOrderInViewModelAndDataStore(): Unit =
+        runBlocking {
+            val ep = debugEntryPoint()
+            val sessionManager = ep.userSessionManager()
+            val foodRepo = ep.foodRepository()
+            val favRepo = ep.favoriteRepository()
+            val toggleFav = ep.toggleFavoriteUseCase()
+
+            val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val tmpFile =
+                File(appContext.cacheDir, "t1101_search_order_${UUID.randomUUID()}.preferences_pb")
+            val dataStore =
+                PreferenceDataStoreFactory.create(scope = dsScope, produceFile = { tmpFile })
+            val historyStore = SearchHistoryDataStore(dataStore)
+
+            try {
+                sessionManager.signOut()
+                withTimeout(15_000L) {
+                    sessionManager.sessionState.first { it is UserSessionState.Guest }
+                }
+
+                val vm =
+                    SearchViewModel(
+                        foodRepository = foodRepo,
+                        searchHistoryRepository = historyStore,
+                        favoriteRepository = favRepo,
+                        toggleFavoriteUseCase = toggleFav,
+                        userSessionManager = sessionManager,
+                        savedStateHandle = SavedStateHandle(),
+                    )
+
+                val guestScope = SearchHistoryRepository.GUEST_SCOPE_KEY
+                val observedStore = MutableStateFlow<List<String>?>(null)
+                val observedVm = MutableStateFlow<List<String>?>(null)
+                val storeJob =
+                    dsScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        historyStore.observeHistory(guestScope).collect { observedStore.value = it }
+                    }
+                val vmJob =
+                    dsScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        vm.searchHistory.collect { observedVm.value = it }
+                    }
+
+                try {
+                    withTimeout(10_000L) {
+                        observedStore.first { it != null && it.isEmpty() }
+                        observedVm.first { it != null && it.isEmpty() }
+                    }
+
+                    val token = vm.currentSessionToken
+                    assertEquals(guestScope, token.ownerKey)
+
+                    // Issue 4 consecutive back-to-back submitSearch writes and verify strict order.
+                    vm.submitSearch("bún chả", token)
+                    vm.submitSearch("phở bò", token)
+                    vm.submitSearch("bánh mì", token)
+                    vm.submitSearch("pizza", token)
+
+                    val expectedOrder = listOf("pizza", "bánh mì", "phở bò", "bún chả")
+                    withTimeout(10_000L) {
+                        observedStore.first { it == expectedOrder }
+                        observedVm.first { it == expectedOrder }
+                    }
+                    assertEquals(expectedOrder, historyStore.observeHistory(guestScope).first())
+
+                    // Re-submitting an accent-folded duplicate promotes it to the front.
+                    vm.submitSearch("bun cha", token)
+                    val expectedPromoted = listOf("bun cha", "pizza", "bánh mì", "phở bò")
+                    withTimeout(10_000L) {
+                        observedStore.first { it == expectedPromoted }
+                        observedVm.first { it == expectedPromoted }
+                    }
+                    assertEquals(expectedPromoted, historyStore.observeHistory(guestScope).first())
+                } finally {
+                    storeJob.cancel()
+                    vmJob.cancel()
+                }
+            } finally {
+                dsScope.cancel()
+                tmpFile.delete()
+            }
+        }
 }
