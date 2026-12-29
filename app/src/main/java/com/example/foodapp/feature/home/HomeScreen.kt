@@ -1,15 +1,27 @@
 package com.example.foodapp.feature.home
 
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -17,25 +29,52 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items as lazyRowItems
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.Scaffold
-import androidx.compose.material.Text
-import androidx.compose.material.rememberScaffoldState
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -46,20 +85,33 @@ import com.example.foodapp.core.ui.UiState
 import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.core.ui.components.EmptyStateView
 import com.example.foodapp.core.ui.components.ErrorStateView
+import com.example.foodapp.core.ui.components.FoodAppAnimatedSnackbarHost
 import com.example.foodapp.core.ui.components.FoodAsyncImage
-import com.example.foodapp.core.ui.components.LoadingStateView
 import com.example.foodapp.core.ui.components.MenuSyncBanner
+import com.example.foodapp.core.ui.components.foodAppPressScale
+import com.example.foodapp.core.ui.components.foodAppShimmer
+import com.example.foodapp.core.ui.components.rememberShimmerProgress
+import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
+import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
+import com.example.foodapp.core.ui.motion.FoodAppMotionSprings
+import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
+import com.example.foodapp.core.ui.motion.LocalNavAnimatedVisibilityScope
+import com.example.foodapp.core.ui.motion.LocalSharedTransitionScope
+import com.example.foodapp.core.ui.motion.foodAppSharedFoodImage
 import com.example.foodapp.core.ui.theme.FoodAppTheme
 import com.example.foodapp.domain.model.BestSellingFoodItem
 import com.example.foodapp.domain.model.Category
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
+import kotlin.math.abs
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeRoute(
     onOpenItems: (id: String, title: String) -> Unit,
     onOpenDetail: (foodId: String) -> Unit,
+    selectedBottomTab: String = BOTTOM_NAV_HOME,
     onOpenSearch: () -> Unit = {},
     onOpenCart: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
@@ -78,7 +130,8 @@ fun HomeRoute(
     val cartBadgeCount by viewModel.cartBadgeCount.collectAsStateWithLifecycle()
     val favoriteFoodIds by viewModel.favoriteFoodIds.collectAsStateWithLifecycle()
     val busyFavoriteFoodIds by viewModel.busyFavoriteFoodIds.collectAsStateWithLifecycle()
-    val scaffoldState = rememberScaffoldState()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     val resources = LocalResources.current
 
     LaunchedEffect(viewModel, resources) {
@@ -86,9 +139,10 @@ fun HomeRoute(
             when (event) {
                 HomeEvent.RequireLoginForFavorite -> onRequireLoginForFavorite()
                 is HomeEvent.Message -> {
-                    scaffoldState.snackbarHostState.currentSnackbarData?.dismiss()
-                    scaffoldState.snackbarHostState.showSnackbar(
-                        message = resources.getString(event.messageResId)
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = resources.getString(event.messageResId),
+                        duration = SnackbarDuration.Short,
                     )
                 }
             }
@@ -100,6 +154,7 @@ fun HomeRoute(
         categoriesState = categoriesState,
         featuredFoodsState = featuredFoodsState,
         bestSellingFoods = bestSellingFoods,
+        selectedBottomTab = selectedBottomTab,
         onOpenItems = onOpenItems,
         onOpenDetail = onOpenDetail,
         onOpenSearch = onOpenSearch,
@@ -118,10 +173,42 @@ fun HomeRoute(
         onRetryStoreSettings = viewModel::retryStoreSettings,
         menuSyncState = menuSyncState,
         onRetryMenuSync = viewModel::retryMenuSync,
-        scaffoldState = scaffoldState,
+        isRefreshing = isRefreshing,
+        onRefreshHome = viewModel::refreshHome,
+        snackbarHostState = snackbarHostState,
     )
 }
 
+/**
+ * Pure refresh-cache state machine for Home lists (`categories` and `featuredFoods`).
+ *
+ * Keeps previously displayed valid content visible ONLY when transitioning directly from
+ * [UiState.Success] into [UiState.Loading] (e.g., pull-to-refresh or realtime re-sync). Receiving
+ * [UiState.Empty] or [UiState.Error] clears the cache immediately so subsequent [UiState.Loading]
+ * transitions show a clean skeleton and NEVER resurrect removed/hidden items.
+ */
+internal class HomeRefreshCache<T> {
+    private var lastSuccessData: List<T>? = null
+
+    fun resolve(state: UiState<List<T>>): UiState<List<T>> =
+        when (state) {
+            is UiState.Success -> {
+                lastSuccessData = state.data
+                state
+            }
+            is UiState.Empty,
+            is UiState.Error -> {
+                lastSuccessData = null
+                state
+            }
+            is UiState.Loading -> {
+                val cached = lastSuccessData
+                if (cached != null) UiState.Success(cached) else state
+            }
+        }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun HomeScreen(
     storeSettingsState: StoreSettingsUiState,
@@ -132,6 +219,7 @@ fun HomeScreen(
     onRetryCategories: () -> Unit,
     onRetryFeaturedFoods: () -> Unit,
     onRetryStoreSettings: () -> Unit,
+    selectedBottomTab: String = BOTTOM_NAV_HOME,
     onOpenSearch: () -> Unit = {},
     onOpenCart: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
@@ -146,134 +234,301 @@ fun HomeScreen(
     menuSyncState: MenuSyncState = MenuSyncState.Verified(0L),
     onRetryMenuSync: () -> Unit = {},
     bestSellingFoods: List<BestSellingFoodItem> = emptyList(),
-    scaffoldState: androidx.compose.material.ScaffoldState = rememberScaffoldState(),
+    isRefreshing: Boolean = false,
+    onRefreshHome: () -> Unit = onRetryMenuSync,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
+    val motionConfig = LocalFoodAppMotion.current
+    val sharedTransitionScope = LocalSharedTransitionScope.current
+    val animatedVisibilityScope = LocalNavAnimatedVisibilityScope.current
+
+    // Hoist frequently-used colors, painters, and strings once at screen level to avoid repeated
+    // CompositionLocal / Resources lookups inside every LazyVerticalGrid / LazyRow item.
+    val screenBgColor = colorResource(R.color.black2)
+    val cardBgColor = colorResource(R.color.black3)
+    val textColor = colorResource(R.color.white)
+    val greenColor = colorResource(R.color.green)
+    val orangeColor = colorResource(R.color.orange)
+    val starPainter = painterResource(R.drawable.star)
+    val timePainter = painterResource(R.drawable.time)
+    val favAddCd = stringResource(R.string.cd_favorite_add)
+    val favRemoveCd = stringResource(R.string.cd_favorite_remove)
+
+    // Keep previously displayed content ONLY when refreshing directly from Success; Empty/Error
+    // invalidates the cache immediately so removed items are never resurrected on subsequent
+    // Loading.
+    val categoriesCache = remember { HomeRefreshCache<Category>() }
+    val featuredFoodsCache = remember { HomeRefreshCache<Food>() }
+    val effectiveCategoriesState = categoriesCache.resolve(categoriesState)
+    val effectiveFeaturedFoodsState = featuredFoodsCache.resolve(featuredFoodsState)
+
+    val needsSkeleton =
+        effectiveCategoriesState is UiState.Loading ||
+            effectiveFeaturedFoodsState is UiState.Loading
+    val shimmerProgress =
+        if (needsSkeleton) {
+            rememberShimmerProgress(motionConfig)
+        } else {
+            null
+        }
+
+    var selectedQuickCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    val availableCategories = (effectiveCategoriesState as? UiState.Success)?.data.orEmpty()
+    val activeQuickCategoryId =
+        selectedQuickCategoryId?.takeIf { id -> availableCategories.any { it.id == id } }
+
+    val displayedFeaturedFoods =
+        remember(effectiveFeaturedFoodsState, activeQuickCategoryId) {
+            val allFoods = (effectiveFeaturedFoodsState as? UiState.Success)?.data.orEmpty()
+            if (activeQuickCategoryId == null) {
+                allFoods
+            } else {
+                allFoods.filter { it.categoryId == activeQuickCategoryId }
+            }
+        }
+
+    val itemFadeSpec =
+        remember(motionConfig) {
+            if (motionConfig.isMotionEnabled) {
+                motionConfig.tweenSpec<Float>(
+                    durationMillis = FoodAppMotionDurations.CONTENT_TRANSITION_MS
+                )
+            } else {
+                null
+            }
+        }
+    val itemPlacementSpec =
+        remember(motionConfig) {
+            if (motionConfig.isMotionEnabled) {
+                motionConfig.springSpec<IntOffset>(FoodAppMotionSprings.Spatial)
+            } else {
+                null
+            }
+        }
+
     Scaffold(
+        containerColor = screenBgColor,
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+        snackbarHost = {
+            FoodAppAnimatedSnackbarHost(hostState = snackbarHostState, motionConfig = motionConfig)
+        },
         bottomBar = {
             MyBottomBar(
                 cartBadgeCount = cartBadgeCount,
+                selectedItemId = selectedBottomTab,
                 onOpenCart = onOpenCart,
                 onOpenFavorites = onOpenFavorites,
                 onOpenOrders = onOpenOrders,
                 onOpenProfile = onOpenProfile,
             )
         },
-        scaffoldState = scaffoldState,
     ) { paddingValues ->
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefreshHome,
             modifier =
                 Modifier.fillMaxSize()
-                    .background(colorResource(R.color.black2))
-                    .padding(paddingValues),
-            contentPadding = PaddingValues(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .background(screenBgColor)
+                    .padding(paddingValues)
+                    .testTag("home_pull_refresh_box"),
         ) {
-            item(key = "top_bar", span = { GridItemSpan(2) }, contentType = "top_bar") {
-                TopBar(
-                    storeSettingsState = storeSettingsState,
-                    onRetryStoreSettings = onRetryStoreSettings,
-                    onOpenProfile = onOpenProfile,
-                    unreadNotificationCount = unreadNotificationCount,
-                    onOpenNotifications = onOpenNotifications,
-                    onOpenSearch = onOpenSearch,
-                )
-            }
-            if (
-                menuSyncState !is MenuSyncState.Verified &&
-                    (categoriesState is UiState.Success || featuredFoodsState is UiState.Success)
+            val featuredFoodIds =
+                remember(displayedFeaturedFoods) {
+                    displayedFeaturedFoods.mapTo(HashSet(displayedFeaturedFoods.size)) { it.id }
+                }
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize().testTag("home_content_grid"),
+                contentPadding = PaddingValues(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item(
-                    key = "menu_sync_banner",
-                    span = { GridItemSpan(2) },
-                    contentType = "menu_sync_banner",
-                ) {
-                    MenuSyncBanner(
-                        menuSyncState = menuSyncState,
-                        onRetry = onRetryMenuSync,
-                        modifier = Modifier.padding(horizontal = 8.dp),
+                item(key = "top_bar", span = { GridItemSpan(2) }, contentType = "top_bar") {
+                    TopBar(
+                        storeSettingsState = storeSettingsState,
+                        onRetryStoreSettings = onRetryStoreSettings,
+                        onOpenProfile = onOpenProfile,
+                        unreadNotificationCount = unreadNotificationCount,
+                        onOpenNotifications = onOpenNotifications,
+                        onOpenSearch = onOpenSearch,
+                        motionConfig = motionConfig,
                     )
                 }
-            }
-            item(key = "categories", span = { GridItemSpan(2) }, contentType = "categories") {
-                CategorySection(
-                    categoriesState = categoriesState,
-                    onCategoryClick = { category -> onOpenItems(category.id, category.name) },
-                    onRetry = onRetryCategories,
-                )
-            }
-            if (bestSellingFoods.isNotEmpty()) {
-                item(
-                    key = "best_selling_section",
-                    span = { GridItemSpan(2) },
-                    contentType = "best_selling_section",
+                if (
+                    menuSyncState !is MenuSyncState.Verified &&
+                        (effectiveCategoriesState is UiState.Success ||
+                            effectiveFeaturedFoodsState is UiState.Success)
                 ) {
-                    HomeBestSellingSection(items = bestSellingFoods, onOpenDetail = onOpenDetail)
-                }
-            }
-            item(key = "foods_header", span = { GridItemSpan(2) }, contentType = "section_header") {
-                Text(
-                    text = stringResource(R.string.home_featured_title),
-                    color = colorResource(R.color.white),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 16.dp, top = 16.dp),
-                )
-            }
-
-            when (featuredFoodsState) {
-                is UiState.Loading -> {
                     item(
-                        key = "featured_foods_loading",
+                        key = "menu_sync_banner",
                         span = { GridItemSpan(2) },
-                        contentType = "loading_state",
+                        contentType = "menu_sync_banner",
                     ) {
-                        LoadingStateView(modifier = Modifier.fillMaxWidth().height(200.dp))
-                    }
-                }
-
-                is UiState.Empty -> {
-                    item(
-                        key = "featured_foods_empty",
-                        span = { GridItemSpan(2) },
-                        contentType = "empty_state",
-                    ) {
-                        EmptyStateView(
-                            message = stringResource(R.string.empty_featured_foods),
-                            modifier = Modifier.fillMaxWidth().height(160.dp),
+                        MenuSyncBanner(
+                            menuSyncState = menuSyncState,
+                            onRetry = onRetryMenuSync,
+                            modifier = Modifier.padding(horizontal = 8.dp),
                         )
                     }
                 }
-
-                is UiState.Error -> {
+                item(
+                    key = "promo_banner",
+                    span = { GridItemSpan(2) },
+                    contentType = "promo_banner",
+                ) {
+                    HomePromoBannerCarousel(
+                        storeSettingsState = storeSettingsState,
+                        greenColor = greenColor,
+                        orangeColor = orangeColor,
+                        motionConfig = motionConfig,
+                    )
+                }
+                item(key = "categories", span = { GridItemSpan(2) }, contentType = "categories") {
+                    CategorySection(
+                        categoriesState = effectiveCategoriesState,
+                        onCategoryClick = { category -> onOpenItems(category.id, category.name) },
+                        onRetry = onRetryCategories,
+                        highlightedCategoryId = activeQuickCategoryId,
+                        motionConfig = motionConfig,
+                        shimmerProgress = shimmerProgress,
+                    )
+                }
+                if (bestSellingFoods.isNotEmpty()) {
                     item(
-                        key = "featured_foods_error",
+                        key = "best_selling_section",
                         span = { GridItemSpan(2) },
-                        contentType = "error_state",
+                        contentType = "best_selling_section",
                     ) {
-                        ErrorStateView(
-                            message = stringResource(featuredFoodsState.messageResId),
-                            onRetry = onRetryFeaturedFoods,
-                            modifier = Modifier.fillMaxWidth().height(180.dp),
+                        HomeBestSellingSection(
+                            items = bestSellingFoods,
+                            excludedSharedElementIds = featuredFoodIds,
+                            cardBgColor = cardBgColor,
+                            greenColor = greenColor,
+                            orangeColor = orangeColor,
+                            motionConfig = motionConfig,
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            onOpenDetail = onOpenDetail,
                         )
                     }
                 }
-
-                is UiState.Success -> {
-                    items(
-                        items = featuredFoodsState.data,
-                        key = { food -> food.id },
-                        contentType = { "food_grid_item" },
-                    ) { food ->
-                        FoodItemCardGrid(
-                            item = food,
-                            onClick = { onOpenDetail(food.id) },
-                            isFavorite = food.id in favoriteFoodIds,
-                            isFavoriteBusy = food.id in busyFavoriteFoodIds,
-                            onToggleFavorite =
-                                onToggleFavorite?.let { toggle -> { toggle(food.id) } },
+                item(
+                    key = "foods_header",
+                    span = { GridItemSpan(2) },
+                    contentType = "section_header",
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_featured_title),
+                            color = textColor,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 8.dp),
                         )
+                        if (
+                            availableCategories.size > 1 &&
+                                effectiveFeaturedFoodsState is UiState.Success
+                        ) {
+                            HomeQuickCategoryFilterRow(
+                                categories = availableCategories,
+                                selectedCategoryId = activeQuickCategoryId,
+                                greenColor = greenColor,
+                                baseColor = cardBgColor,
+                                onSelectCategory = { selectedQuickCategoryId = it },
+                            )
+                        }
+                    }
+                }
+
+                when (effectiveFeaturedFoodsState) {
+                    is UiState.Loading -> {
+                        item(
+                            key = "featured_foods_loading",
+                            span = { GridItemSpan(2) },
+                            contentType = "loading_state",
+                        ) {
+                            val progress = shimmerProgress ?: rememberShimmerProgress(motionConfig)
+                            HomeFoodsGridSkeleton(
+                                shimmerProgress = progress,
+                                motionEnabled = motionConfig.isMotionEnabled,
+                            )
+                        }
+                    }
+
+                    is UiState.Empty -> {
+                        item(
+                            key = "featured_foods_empty",
+                            span = { GridItemSpan(2) },
+                            contentType = "empty_state",
+                        ) {
+                            EmptyStateView(
+                                message = stringResource(R.string.empty_featured_foods),
+                                modifier = Modifier.fillMaxWidth().height(160.dp),
+                            )
+                        }
+                    }
+
+                    is UiState.Error -> {
+                        item(
+                            key = "featured_foods_error",
+                            span = { GridItemSpan(2) },
+                            contentType = "error_state",
+                        ) {
+                            ErrorStateView(
+                                message = stringResource(effectiveFeaturedFoodsState.messageResId),
+                                onRetry = onRetryFeaturedFoods,
+                                modifier = Modifier.fillMaxWidth().height(180.dp),
+                            )
+                        }
+                    }
+
+                    is UiState.Success -> {
+                        if (displayedFeaturedFoods.isEmpty()) {
+                            item(
+                                key = "featured_foods_filtered_empty",
+                                span = { GridItemSpan(2) },
+                                contentType = "empty_state",
+                            ) {
+                                EmptyStateView(
+                                    message = stringResource(R.string.empty_category_foods),
+                                    modifier = Modifier.fillMaxWidth().height(140.dp),
+                                )
+                            }
+                        } else {
+                            items(
+                                items = displayedFeaturedFoods,
+                                key = { food -> food.id },
+                                contentType = { "food_grid_item" },
+                            ) { food ->
+                                FoodItemCardGrid(
+                                    item = food,
+                                    onClick = { onOpenDetail(food.id) },
+                                    isFavorite = food.id in favoriteFoodIds,
+                                    isFavoriteBusy = food.id in busyFavoriteFoodIds,
+                                    motionConfig = motionConfig,
+                                    cardBackgroundColor = cardBgColor,
+                                    textColor = textColor,
+                                    starPainter = starPainter,
+                                    timePainter = timePainter,
+                                    favAddCd = favAddCd,
+                                    favRemoveCd = favRemoveCd,
+                                    sharedTransitionScope = sharedTransitionScope,
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                    onToggleFavorite =
+                                        onToggleFavorite?.let { toggle -> { toggle(food.id) } },
+                                    modifier =
+                                        Modifier.animateItem(
+                                            fadeInSpec = itemFadeSpec,
+                                            placementSpec = itemPlacementSpec,
+                                            fadeOutSpec = itemFadeSpec,
+                                        ),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -281,21 +536,350 @@ fun HomeScreen(
     }
 }
 
+private data class HomePromoSlide(val title: String, val subtitle: String, val accentColor: Color)
+
+private val BannerCardShape = RoundedCornerShape(14.dp)
+private val BestSellingCardShape = RoundedCornerShape(14.dp)
+private val BestSellingImageShape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+private val BestSellingBadgeShape = RoundedCornerShape(50.dp)
+
+@Composable
+private fun HomePromoBannerCarousel(
+    storeSettingsState: StoreSettingsUiState,
+    greenColor: Color,
+    orangeColor: Color,
+    motionConfig: FoodAppMotionConfig,
+    modifier: Modifier = Modifier,
+) {
+    val verifiedSettings = (storeSettingsState as? StoreSettingsUiState.Success)?.settings
+    val firstSlideTitle =
+        if (verifiedSettings != null && !verifiedSettings.isAcceptingOrders) {
+            stringResource(R.string.home_banner_paused_title)
+        } else {
+            stringResource(R.string.home_banner_fast_delivery_title)
+        }
+    val firstSlideSubtitle =
+        when {
+            verifiedSettings == null ->
+                stringResource(R.string.home_banner_fast_delivery_neutral_subtitle)
+            !verifiedSettings.isAcceptingOrders ->
+                stringResource(R.string.home_banner_paused_subtitle)
+            else -> {
+                val freeShipText =
+                    remember(verifiedSettings.freeShippingThresholdVnd) {
+                        VndFormatter.format(verifiedSettings.freeShippingThresholdVnd)
+                    }
+                stringResource(
+                    R.string.home_banner_fast_delivery_subtitle,
+                    verifiedSettings.estimatedPreparationMinutes,
+                    freeShipText,
+                )
+            }
+        }
+    val firstSlideAccent =
+        if (verifiedSettings != null && !verifiedSettings.isAcceptingOrders) {
+            orangeColor
+        } else {
+            greenColor
+        }
+
+    val freshTitle = stringResource(R.string.home_banner_fresh_menu_title)
+    val freshSubtitle = stringResource(R.string.home_banner_fresh_menu_subtitle)
+    val codTitle = stringResource(R.string.home_banner_cod_safe_title)
+    val codSubtitle = stringResource(R.string.home_banner_cod_safe_subtitle)
+
+    val slides =
+        remember(
+            firstSlideTitle,
+            firstSlideSubtitle,
+            firstSlideAccent,
+            freshTitle,
+            freshSubtitle,
+            codTitle,
+            codSubtitle,
+            greenColor,
+            orangeColor,
+        ) {
+            listOf(
+                HomePromoSlide(
+                    title = firstSlideTitle,
+                    subtitle = firstSlideSubtitle,
+                    accentColor = firstSlideAccent,
+                ),
+                HomePromoSlide(
+                    title = freshTitle,
+                    subtitle = freshSubtitle,
+                    accentColor = orangeColor,
+                ),
+                HomePromoSlide(title = codTitle, subtitle = codSubtitle, accentColor = greenColor),
+            )
+        }
+
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { slides.size })
+    val coroutineScope = rememberCoroutineScope()
+    val inactiveDotColor = Color.White.copy(alpha = 0.3f)
+
+    Column(
+        modifier =
+            modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("home_promo_banner_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            pageSpacing = 10.dp,
+            modifier = Modifier.fillMaxWidth().testTag("home_promo_banner_pager"),
+        ) { page ->
+            val slide = slides[page]
+            val gradientBrush =
+                remember(slide.accentColor) {
+                    Brush.horizontalGradient(
+                        colors = listOf(slide.accentColor.copy(alpha = 0.24f), Color(0xFF303030))
+                    )
+                }
+            Surface(
+                color = Color.Transparent,
+                shape = BannerCardShape,
+                border = BorderStroke(1.dp, slide.accentColor.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth().testTag("home_promo_banner_slide_$page"),
+            ) {
+                Column(
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .background(gradientBrush)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = slide.title,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = slide.subtitle,
+                        color = Color.White.copy(alpha = 0.82f),
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // Draw-phase dot indicators: reads pagerState.currentPageOffsetFraction inside drawBehind
+        // so zero Animatable / animateDpAsState allocations occur on Home scroll or swipe.
+        Row(
+            modifier = Modifier.fillMaxWidth().testTag("home_promo_banner_indicators"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            slides.indices.forEach { index ->
+                val isCurrent = pagerState.currentPage == index
+                val dotCd =
+                    stringResource(R.string.home_banner_page_indicator_cd, index + 1, slides.size)
+                Box(
+                    modifier =
+                        Modifier.width(28.dp)
+                            .height(24.dp)
+                            .semantics {
+                                contentDescription = dotCd
+                                selected = isCurrent
+                            }
+                            .testTag("home_banner_dot_$index")
+                            .clickable(role = Role.Tab) {
+                                coroutineScope.launch {
+                                    if (motionConfig.isMotionEnabled) {
+                                        pagerState.animateScrollToPage(index)
+                                    } else {
+                                        pagerState.scrollToPage(index)
+                                    }
+                                }
+                            }
+                            .drawBehind {
+                                val rawFraction =
+                                    if (motionConfig.isMotionEnabled) {
+                                        val pagePos =
+                                            pagerState.currentPage +
+                                                pagerState.currentPageOffsetFraction
+                                        (1f - abs(pagePos - index)).coerceIn(0f, 1f)
+                                    } else {
+                                        if (pagerState.currentPage == index) 1f else 0f
+                                    }
+                                val minW = 7.dp.toPx()
+                                val maxW = 20.dp.toPx()
+                                val pillW = minW + (maxW - minW) * rawFraction
+                                val pillH = 6.dp.toPx()
+                                val radius = pillH / 2f
+                                drawRoundRect(
+                                    color = lerp(inactiveDotColor, greenColor, rawFraction),
+                                    topLeft =
+                                        Offset(
+                                            x = (size.width - pillW) / 2f,
+                                            y = (size.height - pillH) / 2f,
+                                        ),
+                                    size = Size(pillW, pillH),
+                                    cornerRadius = CornerRadius(radius, radius),
+                                )
+                            }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeQuickCategoryFilterRow(
+    categories: List<Category>,
+    selectedCategoryId: String?,
+    greenColor: Color,
+    baseColor: Color,
+    onSelectCategory: (String?) -> Unit,
+) {
+    // Bounded small list (~10 category chips): standard horizontalScroll Row avoids nested
+    // LazyRow SubcomposeLayout overhead inside LazyVerticalGrid (jetpack-compose-performance).
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp)
+                .testTag("home_quick_category_row"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HomeQuickCategoryChip(
+            label = stringResource(R.string.home_quick_filter_all),
+            isSelected = selectedCategoryId == null,
+            selectedColor = greenColor,
+            unselectedColor = baseColor,
+            onClick = { onSelectCategory(null) },
+            modifier = Modifier.testTag("home_quick_cat_all"),
+        )
+        categories.forEach { category ->
+            HomeQuickCategoryChip(
+                label = category.name,
+                isSelected = selectedCategoryId == category.id,
+                selectedColor = greenColor,
+                unselectedColor = baseColor,
+                onClick = { onSelectCategory(category.id) },
+                modifier = Modifier.testTag("home_quick_cat_${category.id}"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeQuickCategoryChip(
+    label: String,
+    isSelected: Boolean,
+    selectedColor: Color,
+    unselectedColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FilterChip(
+        selected = isSelected,
+        onClick = onClick,
+        label = {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        colors =
+            FilterChipDefaults.filterChipColors(
+                containerColor = unselectedColor,
+                labelColor = Color.White,
+                selectedContainerColor = selectedColor,
+                selectedLabelColor = Color.White,
+            ),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun HomeFoodsGridSkeleton(
+    shimmerProgress: State<Float>,
+    motionEnabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val loadingCd = stringResource(R.string.home_skeleton_loading_cd)
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = loadingCd }
+                .testTag("home_foods_skeleton"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        repeat(2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                repeat(2) {
+                    Box(
+                        modifier =
+                            Modifier.weight(1f)
+                                .height(196.dp)
+                                .foodAppShimmer(
+                                    progressState = shimmerProgress,
+                                    motionEnabled = motionEnabled,
+                                    cornerRadius = 14.dp,
+                                )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun HomeBestSellingSection(
     items: List<BestSellingFoodItem>,
+    excludedSharedElementIds: Set<String> = emptySet(),
+    cardBgColor: Color,
+    greenColor: Color,
+    orangeColor: Color,
+    motionConfig: FoodAppMotionConfig,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onOpenDetail: (String) -> Unit,
 ) {
+    val itemFadeSpec =
+        remember(motionConfig) {
+            if (motionConfig.isMotionEnabled) {
+                motionConfig.tweenSpec<Float>(
+                    durationMillis = FoodAppMotionDurations.CONTENT_TRANSITION_MS
+                )
+            } else {
+                null
+            }
+        }
+    val itemPlacementSpec =
+        remember(motionConfig) {
+            if (motionConfig.isMotionEnabled) {
+                motionConfig.springSpec<IntOffset>(FoodAppMotionSprings.Spatial)
+            } else {
+                null
+            }
+        }
+
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("home_best_selling_section"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = stringResource(R.string.home_best_selling_title),
-            color = colorResource(R.color.white),
+            color = Color.White,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 16.dp),
+            modifier = Modifier.padding(start = 8.dp),
         )
         LazyRow(
             contentPadding = PaddingValues(horizontal = 8.dp),
@@ -308,16 +892,33 @@ private fun HomeBestSellingSection(
                 contentType = { "best_selling_card" },
             ) { entry ->
                 val food = entry.food
+                val interactionSource = remember { MutableInteractionSource() }
+                val formattedPrice = remember(food.priceVnd) { VndFormatter.format(food.priceVnd) }
                 Column(
                     modifier =
                         Modifier.width(156.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colorResource(R.color.black3))
+                            .animateItem(
+                                fadeInSpec = itemFadeSpec,
+                                placementSpec = itemPlacementSpec,
+                                fadeOutSpec = itemFadeSpec,
+                            )
+                            .foodAppPressScale(
+                                interactionSource = interactionSource,
+                                motionConfig = motionConfig,
+                                pressedScale = 0.96f,
+                            )
+                            .clip(BestSellingCardShape)
+                            .background(cardBgColor)
                             .testTag("home_best_selling_card_${food.id}")
-                            .clickable { onOpenDetail(food.id) }
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = LocalIndication.current,
+                                onClick = { onOpenDetail(food.id) },
+                            )
                             .padding(bottom = 8.dp)
                 ) {
                     Box(modifier = Modifier.fillMaxWidth().height(98.dp)) {
+                        val attachShared = food.id !in excludedSharedElementIds
                         FoodAsyncImage(
                             imagePath = food.imagePath,
                             contentDescription = food.name,
@@ -325,7 +926,21 @@ private fun HomeBestSellingSection(
                             modifier =
                                 Modifier.fillMaxWidth()
                                     .height(98.dp)
-                                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
+                                    .then(
+                                        if (attachShared) {
+                                            Modifier.foodAppSharedFoodImage(
+                                                foodId = food.id,
+                                                imagePath = food.imagePath,
+                                                sharedTransitionScope = sharedTransitionScope,
+                                                animatedVisibilityScope = animatedVisibilityScope,
+                                                motionConfig = motionConfig,
+                                                deferUntilVisible = true,
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clip(BestSellingImageShape),
                         )
                         Text(
                             text = stringResource(R.string.food_sold_count_badge, entry.soldCount),
@@ -335,10 +950,7 @@ private fun HomeBestSellingSection(
                             modifier =
                                 Modifier.align(Alignment.TopStart)
                                     .padding(6.dp)
-                                    .background(
-                                        colorResource(R.color.green),
-                                        RoundedCornerShape(50.dp),
-                                    )
+                                    .background(greenColor, BestSellingBadgeShape)
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                                     .testTag("home_best_selling_sold_${food.id}"),
                         )
@@ -353,8 +965,8 @@ private fun HomeBestSellingSection(
                         modifier = Modifier.padding(top = 6.dp, start = 8.dp, end = 8.dp),
                     )
                     Text(
-                        text = VndFormatter.format(food.priceVnd),
-                        color = colorResource(R.color.orange),
+                        text = formattedPrice,
+                        color = orangeColor,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,

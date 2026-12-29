@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.foodapp.R
+import com.example.foodapp.core.ui.motion.MotionSessionKey
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.FavoriteWriteResult
 import com.example.foodapp.domain.model.Food
@@ -43,6 +44,7 @@ sealed interface FavoritesUiState {
         val unavailableItems: List<UnavailableFavoriteItem>,
         val isOnline: Boolean,
         val busyFoodIds: Set<String>,
+        val sessionKey: MotionSessionKey? = null,
     ) : FavoritesUiState
 }
 
@@ -136,6 +138,12 @@ constructor(
                                     unavailableItems = unavailable,
                                     isOnline = isOnline,
                                     busyFoodIds = busy,
+                                    sessionKey =
+                                        MotionSessionKey(
+                                            ownerKey = uid,
+                                            sessionGeneration =
+                                                userSessionManager.currentSessionGeneration,
+                                        ),
                                 )
                             }
                         }

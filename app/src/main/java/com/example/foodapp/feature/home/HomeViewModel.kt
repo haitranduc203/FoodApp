@@ -25,6 +25,7 @@ import com.example.foodapp.domain.usecase.stateInResettingOnStop
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -84,6 +85,9 @@ private constructor(
 
     private val _busyFavoriteFoodIds = MutableStateFlow<Set<String>>(emptySet())
     val busyFavoriteFoodIds: StateFlow<Set<String>> = _busyFavoriteFoodIds.asStateFlow()
+
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
     private val _events = Channel<HomeEvent>(Channel.BUFFERED)
     val events: Flow<HomeEvent> = _events.receiveAsFlow()
@@ -289,6 +293,20 @@ private constructor(
 
     fun retryMenuSync() {
         foodRepository.retryMenuSync()
+    }
+
+    fun refreshHome() {
+        if (_isRefreshing.value) return
+        _isRefreshing.value = true
+        foodRepository.retryMenuSync()
+        foodRepository.retryStoreSettings()
+        viewModelScope.launch {
+            try {
+                delay(320L)
+            } finally {
+                _isRefreshing.value = false
+            }
+        }
     }
 
     private companion object {

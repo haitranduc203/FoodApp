@@ -1,8 +1,13 @@
 package com.example.foodapp.feature.itemlist
 
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -16,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Text
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -32,31 +38,69 @@ import androidx.compose.ui.unit.sp
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.core.ui.components.FoodAsyncImage
+import com.example.foodapp.core.ui.components.foodAppPressScale
+import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
+import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
+import com.example.foodapp.core.ui.motion.LocalNavAnimatedVisibilityScope
+import com.example.foodapp.core.ui.motion.LocalSharedTransitionScope
+import com.example.foodapp.core.ui.motion.foodAppSharedFoodImage
 import com.example.foodapp.domain.model.Food
 import java.util.Locale
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ItemsList(items: List<Food>, onItemClick: (Food) -> Unit) {
+    val motionConfig = LocalFoodAppMotion.current
+    val sharedTransitionScope = LocalSharedTransitionScope.current
+    val animatedVisibilityScope = LocalNavAnimatedVisibilityScope.current
     LazyColumn(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         items(items = items, key = { item -> item.id }, contentType = { "food_list_item" }) { item
             ->
-            FoodListItemCard(item = item, onItemClick = { onItemClick(item) })
+            FoodListItemCard(
+                item = item,
+                motionConfig = motionConfig,
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+                onItemClick = { onItemClick(item) },
+            )
         }
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun FoodListItemCard(item: Food, onItemClick: () -> Unit) {
+fun FoodListItemCard(
+    item: Food,
+    onItemClick: () -> Unit,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier =
             Modifier.padding(vertical = 8.dp)
                 .fillMaxWidth()
+                .foodAppPressScale(
+                    interactionSource = interactionSource,
+                    motionConfig = motionConfig,
+                    pressedScale = 0.98f,
+                )
                 .background(colorResource(R.color.black3), shape = RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
                 .wrapContentHeight()
-                .clickable { onItemClick() }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = onItemClick,
+                )
     ) {
-        FoodImage(item = item)
+        FoodImage(
+            item = item,
+            motionConfig = motionConfig,
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
+        )
         FoodDetail(item = item)
     }
 }
@@ -156,13 +200,27 @@ fun TimingRow(preparationTimeMinutes: Int) {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun FoodImage(item: Food) {
+fun FoodImage(
+    item: Food,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+) {
     FoodAsyncImage(
         imagePath = item.imagePath,
         contentDescription = item.name,
         modifier =
             Modifier.size(125.dp)
+                .foodAppSharedFoodImage(
+                    foodId = item.id,
+                    imagePath = item.imagePath,
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    motionConfig = motionConfig,
+                    deferUntilVisible = true,
+                )
                 .clip(RoundedCornerShape(10.dp))
                 .alpha(if (item.canBeOrdered) 1f else 0.55f),
         contentScale = ContentScale.Crop,
