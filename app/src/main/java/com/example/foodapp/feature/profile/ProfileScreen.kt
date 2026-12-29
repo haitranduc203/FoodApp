@@ -12,11 +12,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Scaffold
@@ -38,11 +38,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.components.ErrorStateView
 import com.example.foodapp.core.ui.components.FoodAppBanner
+import com.example.foodapp.core.ui.components.FoodAppDialogSurface
 import com.example.foodapp.core.ui.components.FoodAppInputField
 import com.example.foodapp.core.ui.components.FoodAppPrimaryButton
 import com.example.foodapp.core.ui.components.FoodAppScreenHeader
@@ -296,47 +298,55 @@ fun ProfileScreen(
     }
 
     if (uiState.showSignOutConfirm) {
-        AlertDialog(
-            onDismissRequest = onDismissSignOut,
-            containerColor = colorResource(R.color.black3),
-            titleContentColor = Color.White,
-            textContentColor = Color.White,
-            title = {
-                Text(
-                    text = stringResource(R.string.profile_sign_out_title),
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.profile_sign_out_message),
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 14.sp,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = onConfirmSignOut,
-                    colors =
-                        ButtonDefaults.buttonColors(
-                            containerColor = colorResource(R.color.orange),
-                            contentColor = Color.Black,
-                        ),
-                    modifier = Modifier.testTag("profile_confirm_sign_out_button"),
+        Dialog(onDismissRequest = onDismissSignOut) {
+            FoodAppDialogSurface(
+                modifier = Modifier.fillMaxWidth().testTag("profile_sign_out_dialog")
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = stringResource(R.string.auth_action_sign_out),
+                        text = stringResource(R.string.profile_sign_out_title),
+                        color = Color.White,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                     )
+                    Text(
+                        text = stringResource(R.string.profile_sign_out_message),
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 14.sp,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = onDismissSignOut) {
+                            Text(
+                                text = stringResource(R.string.cart_dialog_cancel),
+                                color = Color.White,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onConfirmSignOut,
+                            colors =
+                                ButtonDefaults.buttonColors(
+                                    containerColor = colorResource(R.color.orange),
+                                    contentColor = Color.Black,
+                                ),
+                            modifier = Modifier.testTag("profile_confirm_sign_out_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.auth_action_sign_out),
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissSignOut) {
-                    Text(text = stringResource(R.string.cart_dialog_cancel), color = Color.White)
-                }
-            },
-        )
+            }
+        }
     }
 }
 

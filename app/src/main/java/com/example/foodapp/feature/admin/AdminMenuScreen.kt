@@ -36,7 +36,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -72,7 +71,9 @@ import coil3.compose.AsyncImage
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.BundledAssetFolder
 import com.example.foodapp.core.ui.VndFormatter
+import com.example.foodapp.core.ui.components.FoodAppAnimatedSnackbarHost
 import com.example.foodapp.core.ui.components.FoodAppBanner
+import com.example.foodapp.core.ui.components.FoodAppDialogSurface
 import com.example.foodapp.core.ui.components.FoodAppPrimaryButton
 import com.example.foodapp.core.ui.components.FoodAppScreenHeader
 import com.example.foodapp.domain.model.AdminCategoryDraft
@@ -175,7 +176,10 @@ fun AdminMenuScreen(
             }
         },
         snackbarHost = {
-            SnackbarHost(hostState = snackbarHostState, modifier = Modifier.navigationBarsPadding())
+            FoodAppAnimatedSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.navigationBarsPadding(),
+            )
         },
     ) { paddingValues ->
         Box(
@@ -761,8 +765,8 @@ private fun CategoryEditorDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            color = colorResource(R.color.black3),
+        FoodAppDialogSurface(
+            containerColor = colorResource(R.color.black3),
             shape = RoundedCornerShape(16.dp),
             modifier =
                 Modifier.fillMaxWidth(0.94f)
@@ -869,8 +873,8 @@ private fun FoodEditorDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            color = colorResource(R.color.black3),
+        FoodAppDialogSurface(
+            containerColor = colorResource(R.color.black3),
             shape = RoundedCornerShape(16.dp),
             modifier =
                 Modifier.fillMaxWidth(0.95f)

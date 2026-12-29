@@ -1,0 +1,28 @@
+<resources>
+    <!-- Task 11.1 / 11.1.1: UI Polish, Splash, Home Banner/Filter/Refresh & Accessibility (kept separate from strings.xml to preserve ZaloPay Sandbox working tree checksum) -->
+    <string name="splash_brand_tagline">Món ngon nóng hổi • Giao tận nơi</string>
+    <string name="home_banner_fast_delivery_title">Giao nóng tận cửa</string>
+    <string name="home_banner_fast_delivery_subtitle">Món chuẩn bị trong khoảng %1$d phút • Miễn phí giao từ %2$s</string>
+    <string name="home_banner_fast_delivery_neutral_subtitle">Đặt món trực tiếp từ bếp Love Food • Phí giao và thời gian chuẩn bị hiển thị khi đồng bộ cửa hàng</string>
+    <string name="home_banner_paused_title">Cửa hàng tạm ngừng nhận đơn</string>
+    <string name="home_banner_paused_subtitle">Bạn vẫn có thể xem trước thực đơn và lưu món yêu thích cho lần đặt tới</string>
+    <string name="home_banner_fresh_menu_title">Thực đơn Việt chuẩn vị mỗi ngày</string>
+    <string name="home_banner_fresh_menu_subtitle">Tìm nhanh có dấu hoặc không dấu • Rõ giá &amp; tình trạng món</string>
+    <string name="home_banner_cod_safe_title">Đặt món nhanh • Thanh toán COD an tâm</string>
+    <string name="home_banner_cod_safe_subtitle">Theo dõi trạng thái đơn trực tiếp từ lúc xác nhận tới khi nhận món</string>
+    <string name="home_banner_page_indicator_cd">Trang quảng bá %1$d trên %2$d</string>
+    <string name="home_quick_filter_all">Tất cả</string>
+    <string name="home_skeleton_loading_cd">Đang tải thực đơn trang chủ</string>
+
+    <!-- Task 11.2: Food Detail & Cart Animation, Swipe-to-Delete, Undo & Free-Shipping Progress -->
+    <string name="cart_swipe_delete_label">Xóa</string>
+    <string name="cart_item_removed_undo_snackbar">Đã xóa %1$s khỏi giỏ hàng</string>
+    <string name="cart_action_undo">Hoàn tác</string>
+    <string name="cart_undo_restored_message">Đã khôi phục %1$s vào giỏ hàng.</string>
+    <string name="cart_undo_blocked_unavailable">Không thể hoàn tác vì món hiện tạm hết hàng hoặc ngừng phục vụ.</string>
+    <string name="cart_undo_blocked_unverified">Chưa xác minh được thực đơn trực tuyến nên chưa thể hoàn tác.</string>
+    <string name="cart_undo_price_changed">Giá của %1$s đã thay đổi sang %2$s nên không thể tự động hoàn tác.</string>
+    <string name="cart_undo_session_changed">Phiên giỏ hàng đã thay đổi nên thao tác hoàn tác không còn hiệu lực.</string>
+    <string name="cart_free_shipping_progress_cd">Tiến độ miễn phí giao hàng: %1$d%%</string>
+    <string name="cart_free_shipping_achieved_cd">Đã đạt ngưỡng miễn phí giao hàng</string>
+</resources>

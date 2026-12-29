@@ -1,8 +1,10 @@
 package com.example.foodapp.feature.admin
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +48,10 @@ import coil3.compose.AsyncImage
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.BundledAssetFolder
 import com.example.foodapp.core.ui.BundledMenuAssets
+import com.example.foodapp.core.ui.components.pressScaleLayer
+import com.example.foodapp.core.ui.components.rememberPressScaleState
+import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
+import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
 import com.example.foodapp.domain.model.VietnameseTextNormalizer
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -56,8 +63,10 @@ fun AdminImagePickerSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val motionConfig = LocalFoodAppMotion.current
+    val greenColor = colorResource(R.color.green)
     val allAssets = remember(context, folder) { BundledMenuAssets.listAssets(context, folder) }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val filteredAssets =
         remember(allAssets, searchQuery) {
             val q = VietnameseTextNormalizer.normalizeForSearch(searchQuery)
@@ -133,20 +142,45 @@ fun AdminImagePickerSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(filteredAssets, key = { it.imageUri }) { option ->
+                    items(
+                        items = filteredAssets,
+                        key = { it.imageUri },
+                        contentType = { "asset_option" },
+                    ) { option ->
                         val isSelected = option.imageUri == selectedUri
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val pressScale =
+                            rememberPressScaleState(
+                                interactionSource = interactionSource,
+                                motionConfig = motionConfig,
+                                pressedScale = 0.96f,
+                            )
+                        val borderColor by
+                            animateColorAsState(
+                                targetValue =
+                                    if (isSelected) greenColor else Color.White.copy(alpha = 0.14f),
+                                animationSpec =
+                                    motionConfig.tweenSpec(
+                                        durationMillis = FoodAppMotionDurations.SELECTION_MS
+                                    ),
+                                label = "asset_option_border",
+                            )
                         Column(
                             modifier =
-                                Modifier.clip(RoundedCornerShape(12.dp))
+                                Modifier.pressScaleLayer(pressScale)
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(colorResource(R.color.black2))
                                     .border(
                                         width = if (isSelected) 2.dp else 1.dp,
-                                        color =
-                                            if (isSelected) colorResource(R.color.green)
-                                            else Color.White.copy(alpha = 0.14f),
+                                        color = borderColor,
                                         shape = RoundedCornerShape(12.dp),
                                     )
-                                    .clickable { onSelect(option.imageUri) }
+                                    .clickable(
+                                        interactionSource = interactionSource,
+                                        indication = null,
+                                    ) {
+                                        onSelect(option.imageUri)
+                                    }
                                     .padding(8.dp)
                                     .testTag("admin_asset_option_${option.fileName}"),
                             horizontalAlignment = Alignment.CenterHorizontally,

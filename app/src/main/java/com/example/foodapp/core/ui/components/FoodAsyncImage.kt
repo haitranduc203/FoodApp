@@ -12,6 +12,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.example.foodapp.BuildConfig
 import com.example.foodapp.R
+import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
 import com.example.foodapp.data.mapper.FoodMenuMapper
 import java.net.URI
 
@@ -25,10 +26,11 @@ fun FoodAsyncImage(
     contentScale: ContentScale = ContentScale.Crop,
 ) {
     val context = LocalContext.current
+    val isMotionEnabled = LocalFoodAppMotion.current.isMotionEnabled
     val safeUri = remember(imagePath) { FoodMenuMapper.normalizeSafeImagePath(imagePath) }
     val request =
-        remember(context, safeUri) {
-            ImageRequest.Builder(context).data(safeUri).crossfade(true).build()
+        remember(context, safeUri, isMotionEnabled) {
+            ImageRequest.Builder(context).data(safeUri).crossfade(isMotionEnabled).build()
         }
     val placeholderPainter = painterResource(R.drawable.ic_food_placeholder)
 
