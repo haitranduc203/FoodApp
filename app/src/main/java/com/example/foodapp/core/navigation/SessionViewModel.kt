@@ -67,6 +67,7 @@ private constructor(
     )
 
     val sessionState: StateFlow<UserSessionState> = userSessionManager.sessionState
+    val sessionGeneration: StateFlow<Long> = userSessionManager.sessionGenerationFlow
     val cartIsolationState: StateFlow<CartIsolationState> = userSessionManager.cartIsolationState
     val sessionEvents: SharedFlow<SessionEvent> = userSessionManager.sessionEvents
 

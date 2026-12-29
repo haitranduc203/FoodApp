@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp"
+    android:height="72dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Love Food brand emblem for in-app SessionLoadingScreen matching ic_splash_brand_logo -->
+    <path
+        android:fillColor="#F3C024"
+        android:pathData="M54,20 C45.8,30.5 40.5,39.8 40.5,48.5 C40.5,57 46.6,63.2 54,63.2 C61.4,63.2 67.5,57 67.5,48.5 C67.5,42.2 64.4,36.2 60,31.2 C60.3,35.6 58.4,39 55.7,40.7 C57,34 56.2,26.8 54,20 Z" />
+    <path
+        android:fillColor="#FFF5D6"
+        android:pathData="M54,41 C51,45.2 49,48.6 49,52.4 C49,55.7 51.3,58.2 54,58.2 C56.7,58.2 59,55.7 59,52.4 C59,48.6 57,45.2 54,41 Z" />
+    <path
+        android:fillColor="#0FB85B"
+        android:pathData="M63.5,34.5 C70,32.2 76,35.2 77.6,41 C71.8,43.2 66,40.6 63.5,34.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,62 L80,62 C79,74 68,82.8 54,82.8 C40,82.8 29,74 28,62 Z" />
+    <path
+        android:fillColor="#0FB85B"
+        android:pathData="M27,59 L81,59 C82,59 82.8,59.8 82.8,60.8 C82.8,61.8 82,62.6 81,62.6 L27,62.6 C26,62.6 25.2,61.8 25.2,60.8 C25.2,59.8 26,59 27,59 Z" />
+    <path
+        android:fillColor="#E0E0E0"
+        android:pathData="M42,82.8 L66,82.8 C66,85.4 64.1,87 61.4,87 L46.6,87 C43.9,87 42,85.4 42,82.8 Z" />
+</vector>
