@@ -1,8 +1,11 @@
 package com.example.foodapp.feature.fooddetail
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +22,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -28,17 +33,26 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
@@ -57,15 +71,28 @@ import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.core.ui.UiState
 import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.core.ui.components.ErrorStateView
+import com.example.foodapp.core.ui.components.FoodAppAnimatedSnackbarHost
+import com.example.foodapp.core.ui.components.FoodAppAnimatedVndText
+import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.LoadingStateView
 import com.example.foodapp.core.ui.components.MenuSyncBanner
 import com.example.foodapp.core.ui.components.StoreSettingsErrorBanner
 import com.example.foodapp.core.ui.components.StoreSettingsLoadingBanner
+import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
+import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
+import com.example.foodapp.core.ui.motion.FoodAppMotionEasings
+import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
+import com.example.foodapp.core.ui.motion.LocalNavAnimatedVisibilityScope
+import com.example.foodapp.core.ui.motion.LocalSharedTransitionScope
+import com.example.foodapp.core.ui.motion.OneShotMotionDecision
+import com.example.foodapp.core.ui.motion.rememberOneShotMotionState
 import com.example.foodapp.core.ui.theme.FoodAppTheme
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.StoreSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Composable
 fun FoodDetailRoute(
@@ -92,37 +119,46 @@ fun FoodDetailRoute(
     val snackbarHostState = remember { SnackbarHostState() }
     val resources = LocalResources.current
     val focusManager = LocalFocusManager.current
+    var latestAddedToCartEvent by remember { mutableStateOf<FoodDetailEvent.AddedToCart?>(null) }
 
     LaunchedEffect(viewModel, resources) {
+        var activeSnackbarJob: Job? = null
         viewModel.events.collect { event ->
             when (event) {
                 is FoodDetailEvent.AddedToCart -> {
+                    latestAddedToCartEvent = event
+                    activeSnackbarJob?.cancel()
                     snackbarHostState.currentSnackbarData?.dismiss()
-                    val result =
-                        snackbarHostState.showSnackbar(
-                            message =
-                                resources.getString(
-                                    R.string.detail_added_snackbar,
-                                    event.quantity,
-                                    event.foodName,
-                                ),
-                            actionLabel = resources.getString(R.string.action_view_cart),
-                            withDismissAction = true,
-                            duration = SnackbarDuration.Short,
-                        )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        onOpenCart()
+                    activeSnackbarJob = launch {
+                        val result =
+                            snackbarHostState.showSnackbar(
+                                message =
+                                    resources.getString(
+                                        R.string.detail_added_snackbar,
+                                        event.quantity,
+                                        event.foodName,
+                                    ),
+                                actionLabel = resources.getString(R.string.action_view_cart),
+                                withDismissAction = true,
+                                duration = SnackbarDuration.Short,
+                            )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            onOpenCart()
+                        }
                     }
                 }
                 FoodDetailEvent.RequireLoginForFavorite -> {
                     onRequireLoginForFavorite()
                 }
                 is FoodDetailEvent.NoticeMessage -> {
+                    activeSnackbarJob?.cancel()
                     snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(
-                        message = resources.getString(event.messageResId),
-                        duration = SnackbarDuration.Short,
-                    )
+                    activeSnackbarJob = launch {
+                        snackbarHostState.showSnackbar(
+                            message = resources.getString(event.messageResId),
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
                 }
             }
         }
@@ -161,9 +197,11 @@ fun FoodDetailRoute(
         onRetryMenuSync = viewModel::retryMenuSync,
         onRetryCartSession = viewModel::retryCartSession,
         snackbarHostState = snackbarHostState,
+        addedToCartEvent = latestAddedToCartEvent,
     )
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun FoodDetailScreen(
     foodDetailState: FoodDetailUiState,
@@ -193,6 +231,7 @@ fun FoodDetailScreen(
     onRetryMenuSync: () -> Unit = {},
     onRetryCartSession: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    addedToCartEvent: FoodDetailEvent.AddedToCart? = null,
 ) {
     when (foodDetailState) {
         is FoodDetailUiState.Loading -> {
@@ -247,6 +286,70 @@ fun FoodDetailScreen(
 
         is FoodDetailUiState.Success -> {
             val item = foodDetailState.food
+            val motionConfig = LocalFoodAppMotion.current
+            val sharedTransitionScope = LocalSharedTransitionScope.current
+            val animatedVisibilityScope = LocalNavAnimatedVisibilityScope.current
+            val scrollState = rememberScrollState()
+            val flyEventKey =
+                addedToCartEvent
+                    ?.takeIf { it.eventId > 0L && (it.foodId.isBlank() || it.foodId == item.id) }
+                    ?.let { "fly_${item.id}_${it.eventId}" }
+            val flyHandle =
+                rememberOneShotMotionState(eventKey = flyEventKey, motionConfig = motionConfig)
+            val boundsHolder = remember(item.id) { DetailFlyBoundsHolder() }
+            var activeFlySpec by remember(item.id) { mutableStateOf<FlyToCartSpec?>(null) }
+
+            LaunchedEffect(flyEventKey, flyHandle.decision, motionConfig.isMotionEnabled) {
+                val event = addedToCartEvent ?: return@LaunchedEffect
+                val eventKey = flyEventKey ?: return@LaunchedEffect
+                if (flyHandle.decision != OneShotMotionDecision.PLAY_ONCE) {
+                    if (activeFlySpec?.eventKey == eventKey) {
+                        activeFlySpec = null
+                    }
+                    return@LaunchedEffect
+                }
+                if (activeFlySpec?.eventKey == eventKey) return@LaunchedEffect
+
+                val targetRect = boundsHolder.cartBounds
+                val rootRect = boundsHolder.rootBounds
+                val targetVisible =
+                    boundsHolder.isCartTargetVisible &&
+                        targetRect != null &&
+                        rootRect != null &&
+                        targetRect.width > 0f &&
+                        targetRect.height > 0f &&
+                        targetRect.bottom > rootRect.top &&
+                        targetRect.top < rootRect.bottom
+                val sourceRect = boundsHolder.heroBounds ?: boundsHolder.footerBounds
+                if (!targetVisible || sourceRect == null) {
+                    flyHandle.markCompleted()
+                    return@LaunchedEffect
+                }
+                val nonNullRoot = rootRect ?: return@LaunchedEffect
+                val startOffset =
+                    Offset(
+                        x = sourceRect.center.x - nonNullRoot.left,
+                        y =
+                            (sourceRect.center.y - nonNullRoot.top).coerceIn(
+                                0f,
+                                nonNullRoot.height.coerceAtLeast(1f),
+                            ),
+                    )
+                val endOffset =
+                    Offset(
+                        x = targetRect!!.center.x - nonNullRoot.left,
+                        y = targetRect.center.y - nonNullRoot.top,
+                    )
+                activeFlySpec =
+                    FlyToCartSpec(
+                        eventKey = eventKey,
+                        imagePath = event.imagePath.ifBlank { item.imagePath },
+                        start = startOffset,
+                        end = endOffset,
+                        onMarkCompleted = flyHandle.markCompleted,
+                    )
+            }
+
             val totalPriceVnd = VndFormatter.calculateLineTotal(item.priceVnd, quantity)
             val canEditDraft = item.canBeOrdered && isDraftSessionReady && !isVerifyingAddToCart
             val canOrderNow =
@@ -265,155 +368,290 @@ fun FoodDetailScreen(
                     else -> R.string.action_add_to_cart
                 }
 
-            Scaffold(
-                containerColor = colorResource(R.color.black2),
-                contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
-                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                bottomBar = {
-                    FooterSection(
-                        onAddToCartClick = onAddToCartClick,
-                        totalPriceVnd = totalPriceVnd,
-                        enabled = canOrderNow,
-                        actionLabel = stringResource(footerLabelResId),
-                        modifier = Modifier.navigationBarsPadding().imePadding(),
-                    )
-                },
-            ) { innerPadding ->
-                Column(
-                    modifier =
-                        Modifier.fillMaxSize()
-                            .background(colorResource(R.color.black2))
-                            .padding(innerPadding)
-                            .verticalScroll(rememberScrollState())
-                            .padding(bottom = 16.dp)
-                ) {
-                    HeaderSection(
-                        item = item,
-                        onBackClick = onBackClick,
-                        cartBadgeCount = cartBadgeCount,
-                        onOpenCart = onOpenCart,
-                        isFavorite = isFavorite,
-                        isFavoriteBusy = isFavoriteBusy,
-                        onFavoriteClick = onFavoriteClick,
-                    )
-
-                    TitleNumberRow(
-                        item = item,
-                        quantity = quantity,
-                        enabled = canEditDraft,
-                        onIncrement = onIncrement,
-                        onDecrement = onDecrement,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = VndFormatter.format(item.priceVnd),
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                        )
-                        if (!item.isAvailable) {
-                            Text(
-                                text = stringResource(R.string.label_out_of_stock),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.Black,
-                                modifier =
-                                    Modifier.background(
-                                            color = colorResource(R.color.orange),
-                                            shape = RoundedCornerShape(50.dp),
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+            Box(
+                modifier =
+                    Modifier.fillMaxSize().onPlaced { coords ->
+                        if (coords.isAttached) {
+                            boundsHolder.rootBounds = coords.boundsInRoot()
                         }
                     }
-
-                    if (menuSyncState !is MenuSyncState.Verified) {
-                        MenuSyncBanner(
-                            menuSyncState = menuSyncState,
-                            onRetry = onRetryMenuSync,
-                            modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
+            ) {
+                Scaffold(
+                    containerColor = colorResource(R.color.black2),
+                    contentWindowInsets =
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+                    snackbarHost = {
+                        FoodAppAnimatedSnackbarHost(
+                            hostState = snackbarHostState,
+                            motionConfig = motionConfig,
                         )
-                    }
-
-                    if (isCartSessionError) {
-                        CartSessionErrorBanner(
-                            onRetry = onRetryCartSession,
-                            modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                    },
+                    bottomBar = {
+                        FooterSection(
+                            onAddToCartClick = onAddToCartClick,
+                            totalPriceVnd = totalPriceVnd,
+                            enabled = canOrderNow,
+                            actionLabel = stringResource(footerLabelResId),
+                            motionConfig = motionConfig,
+                            onActionBoundsPlaced = { rect -> boundsHolder.footerBounds = rect },
+                            modifier = Modifier.navigationBarsPadding().imePadding(),
                         )
-                    }
-
-                    val noticeMessage = resolveAddToCartNoticeText(addToCartNotice)
-                    if (noticeMessage != null) {
-                        NoticeBanner(
-                            text = noticeMessage,
-                            modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                    },
+                ) { innerPadding ->
+                    Column(
+                        modifier =
+                            Modifier.fillMaxSize()
+                                .background(colorResource(R.color.black2))
+                                .padding(innerPadding)
+                                .verticalScroll(scrollState)
+                                .padding(bottom = 16.dp)
+                    ) {
+                        HeaderSection(
+                            item = item,
+                            onBackClick = onBackClick,
+                            cartBadgeCount = cartBadgeCount,
+                            onOpenCart = onOpenCart,
+                            isFavorite = isFavorite,
+                            isFavoriteBusy = isFavoriteBusy,
+                            onFavoriteClick = onFavoriteClick,
+                            scrollOffsetProvider = { scrollState.value },
+                            motionConfig = motionConfig,
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            onHeroBoundsPlaced = { rect -> boundsHolder.heroBounds = rect },
+                            onCartBoundsPlaced = { rect, visible ->
+                                boundsHolder.cartBounds = rect
+                                boundsHolder.isCartTargetVisible = visible
+                            },
                         )
-                    }
 
-                    if (!item.isAvailable) {
-                        NoticeBanner(
-                            text = stringResource(R.string.detail_out_of_stock_notice),
-                            modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                        TitleNumberRow(
+                            item = item,
+                            quantity = quantity,
+                            enabled = canEditDraft,
+                            motionConfig = motionConfig,
+                            onIncrement = onIncrement,
+                            onDecrement = onDecrement,
                         )
-                    }
-
-                    when (storeSettingsState) {
-                        is StoreSettingsUiState.Success -> {
-                            if (
-                                item.isAvailable && !storeSettingsState.settings.isAcceptingOrders
-                            ) {
-                                NoticeBanner(
-                                    text = stringResource(R.string.detail_store_paused_notice),
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            FoodAppAnimatedVndText(
+                                amountVnd = item.priceVnd,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                motionConfig = motionConfig,
+                                modifier = Modifier.testTag("detail_unit_price"),
+                            )
+                            if (!item.isAvailable) {
+                                Text(
+                                    text = stringResource(R.string.label_out_of_stock),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Black,
                                     modifier =
-                                        Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                                        Modifier.background(
+                                                color = colorResource(R.color.orange),
+                                                shape = RoundedCornerShape(50.dp),
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
                             }
                         }
 
-                        is StoreSettingsUiState.Error -> {
-                            StoreSettingsErrorBanner(
-                                messageResId = storeSettingsState.messageResId,
-                                lastKnownAcceptingOrders =
-                                    storeSettingsState.lastKnownAcceptingOrders,
-                                onRetry = onRetryStoreSettings,
+                        if (menuSyncState !is MenuSyncState.Verified) {
+                            MenuSyncBanner(
+                                menuSyncState = menuSyncState,
+                                onRetry = onRetryMenuSync,
                                 modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
                             )
                         }
 
-                        is StoreSettingsUiState.Loading -> {
-                            StoreSettingsLoadingBanner(
-                                modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp)
+                        if (isCartSessionError) {
+                            CartSessionErrorBanner(
+                                onRetry = onRetryCartSession,
+                                modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
                             )
                         }
 
-                        is StoreSettingsUiState.Empty -> Unit
+                        val noticeMessage = resolveAddToCartNoticeText(addToCartNotice)
+                        if (noticeMessage != null) {
+                            NoticeBanner(
+                                text = noticeMessage,
+                                modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                            )
+                        }
+
+                        if (!item.isAvailable) {
+                            NoticeBanner(
+                                text = stringResource(R.string.detail_out_of_stock_notice),
+                                modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                            )
+                        }
+
+                        when (storeSettingsState) {
+                            is StoreSettingsUiState.Success -> {
+                                if (
+                                    item.isAvailable &&
+                                        !storeSettingsState.settings.isAcceptingOrders
+                                ) {
+                                    NoticeBanner(
+                                        text = stringResource(R.string.detail_store_paused_notice),
+                                        modifier =
+                                            Modifier.padding(
+                                                top = 12.dp,
+                                                start = 16.dp,
+                                                end = 16.dp,
+                                            ),
+                                    )
+                                }
+                            }
+
+                            is StoreSettingsUiState.Error -> {
+                                StoreSettingsErrorBanner(
+                                    messageResId = storeSettingsState.messageResId,
+                                    lastKnownAcceptingOrders =
+                                        storeSettingsState.lastKnownAcceptingOrders,
+                                    onRetry = onRetryStoreSettings,
+                                    modifier =
+                                        Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                                )
+                            }
+
+                            is StoreSettingsUiState.Loading -> {
+                                StoreSettingsLoadingBanner(
+                                    modifier =
+                                        Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp)
+                                )
+                            }
+
+                            is StoreSettingsUiState.Empty -> Unit
+                        }
+
+                        RowDetail(item)
+
+                        NoteInputSection(
+                            note = note,
+                            enabled = canEditDraft,
+                            onNoteChange = onNoteChange,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+
+                        DescriptionSection(
+                            description = item.description,
+                            storeSettingsState = storeSettingsState,
+                        )
+                        RecommendedList(
+                            recommendedFoodsState = recommendedFoodsState,
+                            onItemClick = onOpenDetail,
+                            onRetry = onRetryRecommended,
+                        )
                     }
+                }
 
-                    RowDetail(item)
-
-                    NoteInputSection(
-                        note = note,
-                        enabled = canEditDraft,
-                        onNoteChange = onNoteChange,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-
-                    DescriptionSection(
-                        description = item.description,
-                        storeSettingsState = storeSettingsState,
-                    )
-                    RecommendedList(
-                        recommendedFoodsState = recommendedFoodsState,
-                        onItemClick = onOpenDetail,
-                        onRetry = onRetryRecommended,
+                val currentFly = activeFlySpec
+                if (currentFly != null && motionConfig.isMotionEnabled) {
+                    FlyToCartOverlay(
+                        spec = currentFly,
+                        motionConfig = motionConfig,
+                        onFinished = { finishedSpec ->
+                            finishedSpec.onMarkCompleted()
+                            if (activeFlySpec?.eventKey == finishedSpec.eventKey) {
+                                activeFlySpec = null
+                            }
+                        },
                     )
                 }
             }
         }
+    }
+}
+
+private class DetailFlyBoundsHolder {
+    var rootBounds: Rect? = null
+    var heroBounds: Rect? = null
+    var footerBounds: Rect? = null
+    var cartBounds: Rect? = null
+    var isCartTargetVisible: Boolean = false
+}
+
+private data class FlyToCartSpec(
+    val eventKey: String,
+    val imagePath: String,
+    val start: Offset,
+    val end: Offset,
+    val onMarkCompleted: () -> Unit,
+)
+
+@Composable
+private fun FlyToCartOverlay(
+    spec: FlyToCartSpec,
+    motionConfig: FoodAppMotionConfig,
+    onFinished: (FlyToCartSpec) -> Unit,
+) {
+    val progress = remember(spec.eventKey) { Animatable(0f) }
+    val tokenSizePx = with(LocalDensity.current) { 44.dp.toPx() }
+    val greenColor = colorResource(R.color.green)
+
+    LaunchedEffect(spec.eventKey, motionConfig.isMotionEnabled) {
+        try {
+            if (motionConfig.isMotionEnabled) {
+                progress.animateTo(
+                    targetValue = 1f,
+                    animationSpec =
+                        motionConfig.tweenSpec(
+                            durationMillis = FoodAppMotionDurations.FLY_TO_CART_MS,
+                            easing = FoodAppMotionEasings.Standard,
+                        ),
+                )
+            }
+        } finally {
+            onFinished(spec)
+        }
+    }
+
+    val controlPoint =
+        remember(spec.start, spec.end) {
+            Offset(
+                x = (spec.start.x + spec.end.x) * 0.5f,
+                y = minOf(spec.start.y, spec.end.y) - 160f,
+            )
+        }
+
+    Box(
+        modifier =
+            Modifier.size(44.dp)
+                .graphicsLayer {
+                    val t = progress.value.coerceIn(0f, 1f)
+                    val inv = 1f - t
+                    val x =
+                        inv * inv * spec.start.x +
+                            2f * inv * t * controlPoint.x +
+                            t * t * spec.end.x
+                    val y =
+                        inv * inv * spec.start.y +
+                            2f * inv * t * controlPoint.y +
+                            t * t * spec.end.y
+                    translationX = x - tokenSizePx / 2f
+                    translationY = y - tokenSizePx / 2f
+                    val s = 1f - 0.65f * t
+                    scaleX = s
+                    scaleY = s
+                    alpha = if (t < 0.8f) 1f else ((1f - t) / 0.2f).coerceIn(0f, 1f)
+                }
+                .clip(CircleShape)
+                .border(width = 2.dp, color = greenColor, shape = CircleShape)
+                .testTag("detail_fly_to_cart_token")
+    ) {
+        FoodAsyncImage(
+            imagePath = spec.imagePath,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

@@ -78,7 +78,13 @@ sealed interface AddToCartNotice {
 }
 
 sealed interface FoodDetailEvent {
-    data class AddedToCart(val foodName: String, val quantity: Int) : FoodDetailEvent
+    data class AddedToCart(
+        val foodName: String,
+        val quantity: Int,
+        val eventId: Long = 0L,
+        val foodId: String = "",
+        val imagePath: String = "",
+    ) : FoodDetailEvent
 
     data object RequireLoginForFavorite : FoodDetailEvent
 
@@ -188,6 +194,7 @@ private constructor(
 
     private val _events = Channel<FoodDetailEvent>(Channel.BUFFERED)
     val events: Flow<FoodDetailEvent> = _events.receiveAsFlow()
+    private val addedToCartEventSeq = AtomicLong(0L)
 
     private val _isFavoriteBusy = MutableStateFlow(false)
     val isFavoriteBusy: StateFlow<Boolean> = _isFavoriteBusy.asStateFlow()
@@ -845,6 +852,9 @@ private constructor(
                                         FoodDetailEvent.AddedToCart(
                                             foodName = verifiedFood.name,
                                             quantity = requestedQuantity,
+                                            eventId = addedToCartEventSeq.incrementAndGet(),
+                                            foodId = verifiedFood.id,
+                                            imagePath = verifiedFood.imagePath,
                                         )
                                     )
                                 }

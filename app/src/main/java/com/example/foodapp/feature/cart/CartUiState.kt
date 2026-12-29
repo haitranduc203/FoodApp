@@ -7,7 +7,9 @@ import com.example.foodapp.domain.model.CartRules
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.GuestCartMergeStatus
 import com.example.foodapp.domain.model.MenuSyncState
+import com.example.foodapp.domain.model.StoreSettings
 import com.example.foodapp.domain.usecase.CartEstimateSummary
+import com.example.foodapp.domain.usecase.CartShippingEstimateStatus
 
 sealed interface CartLineAvailability {
     data class Available(val liveFood: Food) : CartLineAvailability
@@ -82,6 +84,75 @@ sealed interface CartActionMessage {
     data class PriceUpdated(val foodName: String) : CartActionMessage
 
     data class PriceChangedAgain(val foodName: String, val newPriceVnd: Long) : CartActionMessage
+
+    data class UndoRestored(val foodName: String) : CartActionMessage
+
+    data class UndoPriceChanged(val foodName: String, val newPriceVnd: Long) : CartActionMessage
+}
+
+data class CartUndoCandidate(
+    val undoId: Long,
+    val owner: CartOwner,
+    val sessionGeneration: Long,
+    val foodId: String,
+    val foodName: String,
+    val expectedUnitPriceVnd: Long,
+    val quantity: Int,
+    val note: String,
+)
+
+sealed interface CartEvent {
+    data class ItemRemovedUndoable(val candidate: CartUndoCandidate) : CartEvent
+
+    data object DismissUndoSnackbar : CartEvent
+}
+
+data class FreeShippingProgressUiModel(
+    val progress: Float,
+    val percent: Int,
+    val remainingVnd: Long,
+    val thresholdVnd: Long,
+    val isAchieved: Boolean,
+)
+
+/**
+ * Computes free-shipping progress strictly from verified [StoreSettings] and verified
+ * [CartEstimateSummary].
+ *
+ * Returns `null` (progress bar MUST stay hidden) whenever settings or menu/items are unverified,
+ * shipping is already unconditionally free (`shippingFeeVnd <= 0`), no positive threshold is
+ * configured (`freeShippingThresholdVnd <= 0`), or the cart subtotal is non-positive/overflowed.
+ */
+fun resolveFreeShippingProgress(
+    estimate: CartEstimateSummary,
+    storeSettingsState: StoreSettingsUiState,
+): FreeShippingProgressUiModel? {
+    if (estimate.shippingStatus != CartShippingEstimateStatus.VERIFIED) return null
+    if (estimate.hasOverflow) return null
+    val settings: StoreSettings =
+        (storeSettingsState as? StoreSettingsUiState.Success)?.settings ?: return null
+    if (settings.shippingFeeVnd <= 0L || settings.freeShippingThresholdVnd <= 0L) return null
+    val threshold = estimate.freeShippingThresholdVnd ?: settings.freeShippingThresholdVnd
+    if (threshold <= 0L) return null
+    val liveSubtotal = estimate.liveSubtotalVnd ?: return null
+    if (liveSubtotal <= 0L) return null
+
+    val remaining =
+        (estimate.amountToFreeShippingVnd ?: (threshold - liveSubtotal)).coerceAtLeast(0L)
+    val achieved = estimate.isFreeShippingApplied || remaining == 0L
+    val rawProgress =
+        if (achieved) {
+            1f
+        } else {
+            (liveSubtotal.toDouble() / threshold.toDouble()).toFloat().coerceIn(0f, 1f)
+        }
+    return FreeShippingProgressUiModel(
+        progress = rawProgress,
+        percent = (rawProgress * 100f).toInt().coerceIn(0, 100),
+        remainingVnd = if (achieved) 0L else remaining,
+        thresholdVnd = threshold,
+        isAchieved = achieved,
+    )
 }
 
 sealed interface CartContentState {
@@ -95,6 +166,7 @@ sealed interface CartContentState {
         val activeOwner: CartOwner,
         val items: List<CartLineUiModel>,
         val estimate: CartEstimateSummary,
+        val sessionGeneration: Long = 0L,
     ) : CartContentState
 }
 

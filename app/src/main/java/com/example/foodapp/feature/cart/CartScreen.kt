@@ -1,10 +1,24 @@
 package com.example.foodapp.feature.cart
 
 import androidx.annotation.StringRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,31 +45,53 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -68,6 +104,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -76,11 +113,23 @@ import com.example.foodapp.R
 import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.core.ui.components.ErrorStateView
+import com.example.foodapp.core.ui.components.FoodAppAnimatedCountText
+import com.example.foodapp.core.ui.components.FoodAppAnimatedSnackbarHost
+import com.example.foodapp.core.ui.components.FoodAppAnimatedVndText
 import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.LoadingStateView
 import com.example.foodapp.core.ui.components.MenuSyncBanner
 import com.example.foodapp.core.ui.components.StoreSettingsErrorBanner
 import com.example.foodapp.core.ui.components.StoreSettingsLoadingBanner
+import com.example.foodapp.core.ui.components.foodAppPressScale
+import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
+import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
+import com.example.foodapp.core.ui.motion.FoodAppMotionEasings
+import com.example.foodapp.core.ui.motion.FoodAppMotionSprings
+import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
+import com.example.foodapp.core.ui.motion.MotionSessionKey
+import com.example.foodapp.core.ui.motion.MotionTransitionPlan
+import com.example.foodapp.core.ui.motion.resolveSessionTransitionPlan
 import com.example.foodapp.core.ui.theme.FoodAppTheme
 import com.example.foodapp.domain.model.CartMergeConflictReason
 import com.example.foodapp.domain.model.CartOwner
@@ -91,6 +140,8 @@ import com.example.foodapp.domain.model.StoreSettings
 import com.example.foodapp.domain.session.CartIsolationState
 import com.example.foodapp.domain.usecase.CartEstimateSummary
 import com.example.foodapp.domain.usecase.CartShippingEstimateStatus
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Composable
 fun CartRoute(
@@ -114,9 +165,47 @@ fun CartRoute(
     viewModel: CartViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val resources = LocalResources.current
+
+    LaunchedEffect(viewModel, resources) {
+        var activeSnackbarJob: Job? = null
+        viewModel.events.collect { event ->
+            when (event) {
+                is CartEvent.ItemRemovedUndoable -> {
+                    activeSnackbarJob?.cancel()
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    activeSnackbarJob = launch {
+                        val result =
+                            snackbarHostState.showSnackbar(
+                                message =
+                                    resources.getString(
+                                        R.string.cart_item_removed_undo_snackbar,
+                                        event.candidate.foodName,
+                                    ),
+                                actionLabel = resources.getString(R.string.cart_action_undo),
+                                withDismissAction = true,
+                                duration = SnackbarDuration.Long,
+                            )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            viewModel.undoRemoveItem(event.candidate)
+                        } else {
+                            viewModel.dismissPendingUndo(event.candidate.undoId)
+                        }
+                    }
+                }
+                CartEvent.DismissUndoSnackbar -> {
+                    activeSnackbarJob?.cancel()
+                    activeSnackbarJob = null
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                }
+            }
+        }
+    }
 
     CartScreen(
         uiState = uiState,
+        snackbarHostState = snackbarHostState,
         onBackClick = onBackClick,
         onBackToMenu = onBackToMenu,
         onIncrementQuantity = viewModel::incrementQuantity,
@@ -192,8 +281,47 @@ fun CartScreen(
     onConfirmResetUnreadableCartLock: () -> Unit = {},
     onConfirmResetUnreadableCartLockWithContext: ((String) -> Unit)? = null,
     onDismissCartRecoveryError: () -> Unit = {},
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
+    val motionConfig = LocalFoodAppMotion.current
     val contentState = uiState.contentState
+    val currentMotionSession =
+        remember(contentState) {
+            when (contentState) {
+                is CartContentState.Content ->
+                    MotionSessionKey(
+                        ownerKey = contentState.activeOwner.storageKey,
+                        sessionGeneration = contentState.sessionGeneration,
+                    )
+                else -> DEFAULT_CART_MOTION_SESSION
+            }
+        }
+    val previousSessionHolder = remember { arrayOf<MotionSessionKey?>(currentMotionSession) }
+    val transitionPlan =
+        resolveSessionTransitionPlan(
+            previousSession = previousSessionHolder[0],
+            currentSession = currentMotionSession,
+            motionConfig = motionConfig,
+        )
+    SideEffect { previousSessionHolder[0] = currentMotionSession }
+
+    val allowListAnimations = transitionPlan == MotionTransitionPlan.ANIMATE
+    val itemFadeSpec =
+        remember(motionConfig, allowListAnimations) {
+            if (allowListAnimations) {
+                motionConfig.tweenSpec<Float>(durationMillis = FoodAppMotionDurations.SELECTION_MS)
+            } else {
+                null
+            }
+        }
+    val itemPlacementSpec =
+        remember(motionConfig, allowListAnimations) {
+            if (allowListAnimations) {
+                motionConfig.springSpec<IntOffset>(FoodAppMotionSprings.Spatial)
+            } else {
+                null
+            }
+        }
     val isJournalReadError = cartIsolationState is CartIsolationState.JournalReadError
     val currentResetContextKey =
         if (isJournalReadError) {
@@ -230,6 +358,12 @@ fun CartScreen(
         Scaffold(
             containerColor = colorResource(R.color.black2),
             contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+            snackbarHost = {
+                FoodAppAnimatedSnackbarHost(
+                    hostState = snackbarHostState,
+                    motionConfig = motionConfig,
+                )
+            },
             topBar = {
                 CartTopBar(
                     showClearAll = canClearAll,
@@ -247,6 +381,8 @@ fun CartScreen(
                                 uiState.guestCartMergeStatus is GuestCartMergeStatus.Merged)
                     CartSummaryBar(
                         estimate = contentState.estimate,
+                        storeSettingsState = uiState.storeSettingsState,
+                        motionConfig = motionConfig,
                         isGuestSession = uiState.isGuestSession,
                         onLoginForCheckout = onLoginForCheckout,
                         onProceedToCheckout = onProceedToCheckout,
@@ -290,6 +426,7 @@ fun CartScreen(
                 }
 
                 is CartContentState.Empty -> {
+                    val emptyMessageText = resolveCartActionMessage(uiState.actionMessage)
                     Column(
                         modifier =
                             Modifier.fillMaxSize()
@@ -299,6 +436,12 @@ fun CartScreen(
                                 .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        if (emptyMessageText != null) {
+                            CartActionNoticeBanner(
+                                text = emptyMessageText,
+                                onDismiss = onDismissMessage,
+                            )
+                        }
                         if (isJournalReadError) {
                             CartJournalRecoveryBanner(
                                 isInProgress = isCartRecoveryInProgress,
@@ -332,6 +475,7 @@ fun CartScreen(
                         }
                         CartEmptyContent(
                             onBackToMenu = onBackToMenu,
+                            motionConfig = motionConfig,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -339,7 +483,7 @@ fun CartScreen(
 
                 is CartContentState.Content -> {
                     val messageText = resolveCartActionMessage(uiState.actionMessage)
-                    key(contentState.activeOwner.storageKey) {
+                    key(contentState.activeOwner.storageKey, contentState.sessionGeneration) {
                         val listState = rememberLazyListState()
                         LazyColumn(
                             state = listState,
@@ -463,13 +607,21 @@ fun CartScreen(
                                 key = { line -> line.cartItemId },
                                 contentType = { "cart_line" },
                             ) { line ->
-                                CartLineCard(
+                                SwipeableCartLineItem(
                                     line = line,
+                                    canSwipeRemove = line.canRemove && !uiState.isClearingAll,
+                                    motionConfig = motionConfig,
                                     onIncrement = { onIncrementQuantity(line.cartItemId) },
                                     onDecrement = { onDecrementQuantity(line.cartItemId) },
                                     onRemove = { onRemoveItem(line.cartItemId) },
                                     onEditNote = { onEditNoteClick(line.cartItemId) },
                                     onUpdatePrice = { onConfirmUpdatePrice(line.cartItemId) },
+                                    modifier =
+                                        Modifier.animateItem(
+                                            fadeInSpec = itemFadeSpec,
+                                            placementSpec = itemPlacementSpec,
+                                            fadeOutSpec = itemFadeSpec,
+                                        ),
                                 )
                             }
 
@@ -484,6 +636,8 @@ fun CartScreen(
                                                     GuestCartMergeStatus.Merged)
                                     CartSummaryBar(
                                         estimate = contentState.estimate,
+                                        storeSettingsState = uiState.storeSettingsState,
+                                        motionConfig = motionConfig,
                                         isGuestSession = uiState.isGuestSession,
                                         onLoginForCheckout = onLoginForCheckout,
                                         onProceedToCheckout = onProceedToCheckout,
@@ -616,18 +770,20 @@ private fun CartTopBar(
     }
 }
 
+private val DEFAULT_CART_MOTION_SESSION = MotionSessionKey(ownerKey = "", sessionGeneration = 0L)
+
 @Composable
-private fun CartEmptyContent(onBackToMenu: () -> Unit, modifier: Modifier = Modifier) {
+private fun CartEmptyContent(
+    onBackToMenu: () -> Unit,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
+    modifier: Modifier = Modifier,
+) {
     Column(
-        modifier = modifier.padding(24.dp),
+        modifier = modifier.padding(24.dp).testTag("cart_empty_state"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Image(
-            painter = painterResource(R.drawable.btn_2),
-            contentDescription = null,
-            modifier = Modifier.size(56.dp).alpha(0.75f),
-        )
+        CartEmptyIllustration(motionConfig = motionConfig)
         Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = stringResource(R.string.cart_empty_title),
@@ -644,15 +800,23 @@ private fun CartEmptyContent(onBackToMenu: () -> Unit, modifier: Modifier = Modi
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(20.dp))
+        val ctaInteraction = remember { MutableInteractionSource() }
         Button(
             onClick = onBackToMenu,
+            interactionSource = ctaInteraction,
             shape = RoundedCornerShape(24.dp),
             colors =
                 ButtonDefaults.buttonColors(
                     containerColor = colorResource(R.color.green),
                     contentColor = Color.White,
                 ),
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            modifier =
+                Modifier.defaultMinSize(minHeight = 48.dp)
+                    .foodAppPressScale(
+                        interactionSource = ctaInteraction,
+                        motionConfig = motionConfig,
+                        pressedScale = 0.96f,
+                    ),
         ) {
             Text(
                 text = stringResource(R.string.cart_action_back_to_menu),
@@ -664,8 +828,225 @@ private fun CartEmptyContent(onBackToMenu: () -> Unit, modifier: Modifier = Modi
 }
 
 @Composable
+private fun CartEmptyIllustration(motionConfig: FoodAppMotionConfig) {
+    val greenColor = colorResource(R.color.green)
+    val orangeColor = colorResource(R.color.orange)
+    val cardColor = colorResource(R.color.black3)
+    val floatOffsetPx =
+        if (motionConfig.isMotionEnabled) {
+            val infinite = rememberInfiniteTransition(label = "cart_empty_float")
+            infinite.animateFloat(
+                initialValue = -4f,
+                targetValue = 4f,
+                animationSpec =
+                    infiniteRepeatable(
+                        animation =
+                            tween(durationMillis = 1_600, easing = FoodAppMotionEasings.Standard),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                label = "cart_empty_float_y",
+            )
+        } else {
+            null
+        }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.size(116.dp)
+                .graphicsLayer { translationY = floatOffsetPx?.value ?: 0f }
+                .testTag("cart_empty_illustration"),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val radius = size.minDimension / 2f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            drawCircle(color = cardColor, radius = radius, center = center)
+            drawCircle(
+                color = greenColor.copy(alpha = 0.35f),
+                radius = radius - 3.dp.toPx(),
+                center = center,
+                style = Stroke(width = 2.dp.toPx()),
+            )
+            // Stylized food bag / basket silhouette
+            val w = size.width
+            val h = size.height
+            val basket =
+                Path().apply {
+                    moveTo(w * 0.28f, h * 0.44f)
+                    lineTo(w * 0.72f, h * 0.44f)
+                    lineTo(w * 0.66f, h * 0.72f)
+                    lineTo(w * 0.34f, h * 0.72f)
+                    close()
+                }
+            drawPath(
+                path = basket,
+                color = Color.White.copy(alpha = 0.9f),
+                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            // Handle arc
+            val handle =
+                Path().apply {
+                    moveTo(w * 0.38f, h * 0.44f)
+                    quadraticTo(w * 0.50f, h * 0.24f, w * 0.62f, h * 0.44f)
+                }
+            drawPath(
+                path = handle,
+                color = greenColor,
+                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
+            )
+            // Warm accent steam/sparkle dots
+            drawCircle(
+                color = orangeColor,
+                radius = 3.dp.toPx(),
+                center = Offset(w * 0.74f, h * 0.32f),
+            )
+            drawCircle(
+                color = greenColor.copy(alpha = 0.75f),
+                radius = 2.dp.toPx(),
+                center = Offset(w * 0.26f, h * 0.34f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwipeableCartLineItem(
+    line: CartLineUiModel,
+    canSwipeRemove: Boolean,
+    motionConfig: FoodAppMotionConfig,
+    onIncrement: () -> Unit,
+    onDecrement: () -> Unit,
+    onRemove: () -> Unit,
+    onEditNote: () -> Unit,
+    onUpdatePrice: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    val offsetX = remember(line.cartItemId) { Animatable(0f) }
+    var cardWidthPx by remember(line.cartItemId) { mutableFloatStateOf(0f) }
+    val latestCanSwipe by rememberUpdatedState(canSwipeRemove)
+    val latestOnRemove by rememberUpdatedState(onRemove)
+    val latestMotionConfig by rememberUpdatedState(motionConfig)
+
+    LaunchedEffect(canSwipeRemove) {
+        if (!canSwipeRemove && offsetX.value != 0f) {
+            if (latestMotionConfig.isMotionEnabled) {
+                offsetX.animateTo(
+                    targetValue = 0f,
+                    animationSpec = latestMotionConfig.springSpec(FoodAppMotionSprings.Spatial),
+                )
+            } else {
+                offsetX.snapTo(0f)
+            }
+        }
+    }
+
+    val dragState = rememberDraggableState { delta ->
+        if (!latestCanSwipe) return@rememberDraggableState
+        val maxSwipe = -(cardWidthPx.coerceAtLeast(1f))
+        val next = (offsetX.value + delta).coerceIn(maxSwipe, 0f)
+        if (next.isFinite()) {
+            scope.launch { offsetX.snapTo(next) }
+        }
+    }
+
+    val dismissThresholdPx = (cardWidthPx * 0.35f).coerceAtLeast(120f)
+    val isPastThreshold = offsetX.value <= -dismissThresholdPx
+    val isSwiping = offsetX.value < -1f
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .onSizeChanged { size -> cardWidthPx = size.width.toFloat() }
+                .testTag("cart_swipe_item_${line.cartItemId}")
+    ) {
+        if (isSwiping) {
+            val bgColor by
+                animateColorAsState(
+                    targetValue = if (isPastThreshold) Color(0xFFD32F2F) else Color(0xFF7F1D1D),
+                    animationSpec =
+                        motionConfig.tweenSpec(
+                            durationMillis = FoodAppMotionDurations.PRESS_FEEDBACK_MS
+                        ),
+                    label = "cart_swipe_bg",
+                )
+            Row(
+                modifier =
+                    Modifier.matchParentSize().background(bgColor).padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.cart_swipe_delete_label),
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        Box(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .graphicsLayer {
+                        val tx = offsetX.value
+                        translationX = if (tx.isFinite()) tx else 0f
+                    }
+                    .draggable(
+                        state = dragState,
+                        orientation = Orientation.Horizontal,
+                        enabled = canSwipeRemove,
+                        onDragStopped = { velocity ->
+                            val shouldRemove =
+                                latestCanSwipe &&
+                                    (offsetX.value <= -dismissThresholdPx ||
+                                        (velocity < -1200f && offsetX.value < -48f))
+                            if (shouldRemove) {
+                                latestOnRemove()
+                            } else {
+                                scope.launch {
+                                    if (latestMotionConfig.isMotionEnabled) {
+                                        offsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec =
+                                                latestMotionConfig.springSpec(
+                                                    FoodAppMotionSprings.Spatial
+                                                ),
+                                        )
+                                    } else {
+                                        offsetX.snapTo(0f)
+                                    }
+                                }
+                            }
+                        },
+                    )
+        ) {
+            CartLineCard(
+                line = line,
+                motionConfig = motionConfig,
+                onIncrement = onIncrement,
+                onDecrement = onDecrement,
+                onRemove = onRemove,
+                onEditNote = onEditNote,
+                onUpdatePrice = onUpdatePrice,
+            )
+        }
+    }
+}
+
+@Composable
 private fun CartLineCard(
     line: CartLineUiModel,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
     onIncrement: () -> Unit,
     onDecrement: () -> Unit,
     onRemove: () -> Unit,
@@ -781,24 +1162,45 @@ private fun CartLineCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            val lineTotalText =
-                line.savedLineTotalVnd?.let { VndFormatter.format(it) }
-                    ?: stringResource(R.string.cart_summary_total_unverified)
-            Text(
-                text = stringResource(R.string.cart_item_line_total, lineTotalText),
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val savedTotal = line.savedLineTotalVnd
+            if (savedTotal != null) {
+                val linePrefix = stringResource(R.string.cart_item_line_total, "")
+                FoodAppAnimatedVndText(
+                    amountVnd = savedTotal,
+                    prefix = linePrefix,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    motionConfig = motionConfig,
+                    modifier =
+                        Modifier.weight(1f)
+                            .padding(end = 8.dp)
+                            .testTag("cart_line_total_${line.cartItemId}"),
+                )
+            } else {
+                Text(
+                    text =
+                        stringResource(
+                            R.string.cart_item_line_total,
+                            stringResource(R.string.cart_summary_total_unverified),
+                        ),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
             CartQuantityStepper(
                 cartItemId = line.cartItemId,
                 quantity = line.quantity,
                 canDecrement = line.canDecrement,
                 canIncrement = line.canIncrement,
+                motionConfig = motionConfig,
                 onDecrement = onDecrement,
                 onIncrement = onIncrement,
             )
@@ -816,7 +1218,7 @@ private fun CartLineCard(
                 shape = RoundedCornerShape(20.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier =
-                    Modifier.defaultMinSize(minHeight = 36.dp)
+                    Modifier.defaultMinSize(minHeight = 40.dp)
                         .semantics { contentDescription = editNoteCd }
                         .testTag("cart_edit_note_${line.cartItemId}"),
             ) {
@@ -841,9 +1243,9 @@ private fun CartLineCard(
             TextButton(
                 onClick = onRemove,
                 enabled = line.canRemove,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier =
-                    Modifier.defaultMinSize(minHeight = 36.dp)
+                    Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .semantics { contentDescription = removeCd }
                         .testTag("cart_remove_${line.cartItemId}"),
             ) {
@@ -897,11 +1299,29 @@ private fun CartQuantityStepper(
     quantity: Int,
     canDecrement: Boolean,
     canIncrement: Boolean,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
 ) {
     val decCd = stringResource(R.string.cd_decrease_quantity)
     val incCd = stringResource(R.string.cd_increase_quantity)
+    val greenColor = colorResource(R.color.green)
+    val decInteraction = remember { MutableInteractionSource() }
+    val incInteraction = remember { MutableInteractionSource() }
+    val decColor by
+        animateColorAsState(
+            targetValue = if (canDecrement) greenColor else Color.Gray,
+            animationSpec =
+                motionConfig.tweenSpec(durationMillis = FoodAppMotionDurations.PRESS_FEEDBACK_MS),
+            label = "cart_dec_bg",
+        )
+    val incColor by
+        animateColorAsState(
+            targetValue = if (canIncrement) greenColor else Color.Gray,
+            animationSpec =
+                motionConfig.tweenSpec(durationMillis = FoodAppMotionDurations.PRESS_FEEDBACK_MS),
+            label = "cart_inc_bg",
+        )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -913,13 +1333,21 @@ private fun CartQuantityStepper(
             contentAlignment = Alignment.Center,
             modifier =
                 Modifier.size(32.dp)
-                    .background(
-                        color = if (canDecrement) colorResource(R.color.green) else Color.Gray,
-                        shape = RoundedCornerShape(50.dp),
+                    .foodAppPressScale(
+                        interactionSource = decInteraction,
+                        motionConfig = motionConfig,
+                        pressedScale = 0.88f,
                     )
+                    .background(color = decColor, shape = RoundedCornerShape(50.dp))
                     .semantics { contentDescription = decCd }
                     .testTag("cart_dec_$cartItemId")
-                    .clickable(enabled = canDecrement, role = Role.Button, onClick = onDecrement),
+                    .clickable(
+                        interactionSource = decInteraction,
+                        indication = LocalIndication.current,
+                        enabled = canDecrement,
+                        role = Role.Button,
+                        onClick = onDecrement,
+                    ),
         ) {
             Text(
                 text = "-",
@@ -929,11 +1357,12 @@ private fun CartQuantityStepper(
                 textAlign = TextAlign.Center,
             )
         }
-        Text(
-            text = quantity.toString(),
+        FoodAppAnimatedCountText(
+            count = quantity,
             color = Color.White,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
+            motionConfig = motionConfig,
             modifier = Modifier.defaultMinSize(minWidth = 24.dp).testTag("cart_qty_$cartItemId"),
             textAlign = TextAlign.Center,
         )
@@ -941,13 +1370,21 @@ private fun CartQuantityStepper(
             contentAlignment = Alignment.Center,
             modifier =
                 Modifier.size(32.dp)
-                    .background(
-                        color = if (canIncrement) colorResource(R.color.green) else Color.Gray,
-                        shape = RoundedCornerShape(50.dp),
+                    .foodAppPressScale(
+                        interactionSource = incInteraction,
+                        motionConfig = motionConfig,
+                        pressedScale = 0.88f,
                     )
+                    .background(color = incColor, shape = RoundedCornerShape(50.dp))
                     .semantics { contentDescription = incCd }
                     .testTag("cart_inc_$cartItemId")
-                    .clickable(enabled = canIncrement, role = Role.Button, onClick = onIncrement),
+                    .clickable(
+                        interactionSource = incInteraction,
+                        indication = LocalIndication.current,
+                        enabled = canIncrement,
+                        role = Role.Button,
+                        onClick = onIncrement,
+                    ),
         ) {
             Text(
                 text = "+",
@@ -1005,12 +1442,19 @@ private fun PendingCheckoutCartBanner(orderId: String, onOpenRecovery: () -> Uni
 @Composable
 private fun CartSummaryBar(
     estimate: CartEstimateSummary,
+    storeSettingsState: StoreSettingsUiState = StoreSettingsUiState.Loading,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
     isGuestSession: Boolean = false,
     onLoginForCheckout: (() -> Unit)? = null,
     onProceedToCheckout: (() -> Unit)? = null,
     canProceedToCheckout: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val freeShippingProgress =
+        remember(estimate, storeSettingsState) {
+            resolveFreeShippingProgress(estimate, storeSettingsState)
+        }
+
     Column(
         modifier =
             modifier
@@ -1021,16 +1465,18 @@ private fun CartSummaryBar(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (estimate.hasPriceDifference) {
-            SummaryRow(
+            SummaryAmountRow(
                 label = stringResource(R.string.cart_summary_saved_subtotal),
-                value = VndFormatter.format(estimate.savedSubtotalVnd),
+                amountVnd = estimate.savedSubtotalVnd,
                 valueColor = Color.White.copy(alpha = 0.85f),
+                motionConfig = motionConfig,
             )
             estimate.liveSubtotalVnd?.let { liveSub ->
-                SummaryRow(
+                SummaryAmountRow(
                     label = stringResource(R.string.cart_summary_live_subtotal),
-                    value = VndFormatter.format(liveSub),
+                    amountVnd = liveSub,
                     valueColor = colorResource(R.color.orange),
+                    motionConfig = motionConfig,
                 )
             }
             Text(
@@ -1040,15 +1486,18 @@ private fun CartSummaryBar(
                 fontWeight = FontWeight.Medium,
             )
         } else {
-            SummaryRow(
-                label = stringResource(R.string.cart_summary_subtotal, estimate.totalQuantity),
-                value =
-                    if (estimate.hasOverflow) {
-                        stringResource(R.string.cart_summary_total_unverified)
-                    } else {
-                        VndFormatter.format(estimate.savedSubtotalVnd)
-                    },
-            )
+            if (estimate.hasOverflow) {
+                SummaryRow(
+                    label = stringResource(R.string.cart_summary_subtotal, estimate.totalQuantity),
+                    value = stringResource(R.string.cart_summary_total_unverified),
+                )
+            } else {
+                SummaryAmountRow(
+                    label = stringResource(R.string.cart_summary_subtotal, estimate.totalQuantity),
+                    amountVnd = estimate.savedSubtotalVnd,
+                    motionConfig = motionConfig,
+                )
+            }
         }
 
         val shippingValueText =
@@ -1084,6 +1533,10 @@ private fun CartSummaryBar(
             value = shippingValueText,
             valueColor = shippingColor,
         )
+
+        if (freeShippingProgress != null) {
+            CartFreeShippingProgressBar(model = freeShippingProgress, motionConfig = motionConfig)
+        }
 
         if (estimate.shippingStatus == CartShippingEstimateStatus.VERIFIED) {
             val remainingFree = estimate.amountToFreeShippingVnd ?: 0L
@@ -1147,26 +1600,26 @@ private fun CartSummaryBar(
 
         HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
 
-        val totalText =
-            if (
-                estimate.shippingStatus == CartShippingEstimateStatus.VERIFIED &&
-                    estimate.estimatedTotalVnd != null
-            ) {
-                VndFormatter.format(estimate.estimatedTotalVnd)
-            } else {
-                stringResource(R.string.cart_summary_total_unverified)
-            }
-        SummaryRow(
-            label = stringResource(R.string.cart_summary_estimated_total),
-            value = totalText,
-            labelBold = true,
-            valueColor =
-                if (estimate.shippingStatus == CartShippingEstimateStatus.VERIFIED) {
-                    Color.White
-                } else {
-                    colorResource(R.color.orange)
-                },
-        )
+        if (
+            estimate.shippingStatus == CartShippingEstimateStatus.VERIFIED &&
+                estimate.estimatedTotalVnd != null
+        ) {
+            SummaryAmountRow(
+                label = stringResource(R.string.cart_summary_estimated_total),
+                amountVnd = estimate.estimatedTotalVnd,
+                labelBold = true,
+                valueColor = Color.White,
+                motionConfig = motionConfig,
+                valueTag = "cart_summary_total_value",
+            )
+        } else {
+            SummaryRow(
+                label = stringResource(R.string.cart_summary_estimated_total),
+                value = stringResource(R.string.cart_summary_total_unverified),
+                labelBold = true,
+                valueColor = colorResource(R.color.orange),
+            )
+        }
 
         Spacer(modifier = Modifier.height(2.dp))
 
@@ -1249,6 +1702,92 @@ private fun CartSummaryBar(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+}
+
+@Composable
+private fun CartFreeShippingProgressBar(
+    model: FreeShippingProgressUiModel,
+    motionConfig: FoodAppMotionConfig,
+) {
+    val greenColor = colorResource(R.color.green)
+    val orangeColor = colorResource(R.color.orange)
+    val trackColor = Color.White.copy(alpha = 0.14f)
+    val animatedProgress =
+        animateFloatAsState(
+            targetValue = model.progress,
+            animationSpec =
+                motionConfig.tweenSpec(
+                    durationMillis = FoodAppMotionDurations.CONTENT_TRANSITION_MS,
+                    easing = FoodAppMotionEasings.Standard,
+                ),
+            label = "cart_free_shipping_progress",
+        )
+    val fillColor =
+        animateColorAsState(
+            targetValue = if (model.isAchieved) greenColor else orangeColor,
+            animationSpec =
+                motionConfig.tweenSpec(durationMillis = FoodAppMotionDurations.SELECTION_MS),
+            label = "cart_free_shipping_color",
+        )
+    val progressCd =
+        if (model.isAchieved) {
+            stringResource(R.string.cart_free_shipping_achieved_cd)
+        } else {
+            stringResource(R.string.cart_free_shipping_progress_cd, model.percent)
+        }
+
+    Box(
+        modifier =
+            Modifier.fillMaxWidth()
+                .height(8.dp)
+                .semantics { contentDescription = progressCd }
+                .testTag("cart_free_shipping_progress")
+                .drawBehind {
+                    val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                    drawRoundRect(color = trackColor, cornerRadius = radius)
+                    val fraction = animatedProgress.value.coerceIn(0f, 1f)
+                    if (fraction > 0f) {
+                        drawRoundRect(
+                            color = fillColor.value,
+                            size = Size(width = size.width * fraction, height = size.height),
+                            cornerRadius = radius,
+                        )
+                    }
+                }
+    )
+}
+
+@Composable
+private fun SummaryAmountRow(
+    label: String,
+    amountVnd: Long,
+    labelBold: Boolean = false,
+    valueColor: Color = Color.White,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
+    valueTag: String? = null,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = if (labelBold) Color.White else Color.White.copy(alpha = 0.8f),
+            fontSize = if (labelBold) 15.sp else 13.sp,
+            fontWeight = if (labelBold) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+        )
+        FoodAppAnimatedVndText(
+            amountVnd = amountVnd,
+            color = valueColor,
+            fontSize = if (labelBold) 16.sp else 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            motionConfig = motionConfig,
+            modifier = if (valueTag != null) Modifier.testTag(valueTag) else Modifier,
+        )
     }
 }
 
@@ -1903,6 +2442,16 @@ private fun resolveCartActionMessage(message: CartActionMessage?): String? =
         is CartActionMessage.PriceChangedAgain ->
             stringResource(
                 R.string.cart_price_changed_again_message,
+                message.foodName,
+                VndFormatter.format(message.newPriceVnd),
+            )
+
+        is CartActionMessage.UndoRestored ->
+            stringResource(R.string.cart_undo_restored_message, message.foodName)
+
+        is CartActionMessage.UndoPriceChanged ->
+            stringResource(
+                R.string.cart_undo_price_changed,
                 message.foodName,
                 VndFormatter.format(message.newPriceVnd),
             )
