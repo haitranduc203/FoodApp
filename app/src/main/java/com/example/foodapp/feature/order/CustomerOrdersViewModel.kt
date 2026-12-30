@@ -124,6 +124,7 @@ private constructor(
                 .collect { identity ->
                     if (identity != lastIdentity) {
                         lastIdentity = identity
+                        selectedFilter.value = CustomerOrderFilter.ALL
                         _reorderUiState.value = ReorderUiState.Idle
                     }
                 }
@@ -131,7 +132,10 @@ private constructor(
     }
 
     private val ordersStream =
-        combine(customerUidFlow, retryTrigger) { uid, _ -> uid }
+        combine(customerUidFlow, userSessionManager.sessionGenerationFlow, retryTrigger) { uid, _, _
+                ->
+                uid
+            }
             .flatMapLatest { uid ->
                 if (uid == null) {
                     flowOf(DataStreamState.Success(emptyList()))
@@ -158,7 +162,11 @@ private constructor(
             }
             .stateIn(
                 scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                started =
+                    SharingStarted.WhileSubscribed(
+                        stopTimeoutMillis = STOP_TIMEOUT_MILLIS,
+                        replayExpirationMillis = 0L,
+                    ),
                 initialValue = CustomerOrdersUiState.Loading,
             )
 

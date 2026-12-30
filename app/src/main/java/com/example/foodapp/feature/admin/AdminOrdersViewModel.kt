@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 enum class AdminOrderFilter {
     ALL,
@@ -67,8 +68,34 @@ constructor(
             .map { session -> (session as? UserSessionState.Admin)?.user?.uid }
             .distinctUntilChanged()
 
+    init {
+        var lastIdentity: Pair<String?, Long> =
+            ((userSessionManager.sessionState.value as? UserSessionState.Admin)?.user?.uid) to
+                userSessionManager.currentSessionGeneration
+        viewModelScope.launch {
+            combine(userSessionManager.sessionState, userSessionManager.sessionGenerationFlow) {
+                    session,
+                    gen ->
+                    ((session as? UserSessionState.Admin)?.user?.uid) to gen
+                }
+                .distinctUntilChanged()
+                .collect { identity ->
+                    if (identity != lastIdentity) {
+                        lastIdentity = identity
+                        selectedFilter.value = AdminOrderFilter.ALL
+                        searchQuery.value = ""
+                    }
+                }
+        }
+    }
+
     private val ordersStream =
-        combine(adminUidFlow, retryTrigger) { adminUid, _ -> adminUid }
+        combine(adminUidFlow, userSessionManager.sessionGenerationFlow, retryTrigger) {
+                adminUid,
+                _,
+                _ ->
+                adminUid
+            }
             .flatMapLatest { adminUid ->
                 if (adminUid == null) {
                     flowOf(DataStreamState.Error(SecurityException("Admin role required")))
@@ -106,7 +133,11 @@ constructor(
             }
             .stateIn(
                 scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                started =
+                    SharingStarted.WhileSubscribed(
+                        stopTimeoutMillis = STOP_TIMEOUT_MILLIS,
+                        replayExpirationMillis = 0L,
+                    ),
                 initialValue = AdminOrdersUiState.Loading,
             )
 

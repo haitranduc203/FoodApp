@@ -1,9 +1,21 @@
 package com.example.foodapp.feature.checkout
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -27,7 +39,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +52,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -47,6 +64,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,12 +93,19 @@ import com.example.foodapp.R
 import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.core.ui.components.EmptyStateView
 import com.example.foodapp.core.ui.components.ErrorStateView
+import com.example.foodapp.core.ui.components.FoodAppAnimatedVndText
 import com.example.foodapp.core.ui.components.FoodAppBanner
 import com.example.foodapp.core.ui.components.FoodAppInputField
 import com.example.foodapp.core.ui.components.FoodAppPrimaryButton
 import com.example.foodapp.core.ui.components.FoodAppScreenHeader
 import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.LoadingStateView
+import com.example.foodapp.core.ui.components.foodAppAnimatedSelectionSurface
+import com.example.foodapp.core.ui.components.foodAppPressScale
+import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
+import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
+import com.example.foodapp.core.ui.motion.FoodAppMotionEasings
+import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
 import com.example.foodapp.domain.model.OrderRules
 import com.example.foodapp.domain.model.PendingCheckout
 import com.example.foodapp.domain.model.PendingCheckoutState
@@ -84,6 +113,7 @@ import com.example.foodapp.domain.model.UserAddress
 import com.example.foodapp.domain.usecase.CheckoutBlockReason
 import com.example.foodapp.domain.usecase.QuoteChangeDetail
 import com.example.foodapp.feature.address.AddressEditorDialogState
+import kotlinx.coroutines.launch
 
 @Composable
 fun CheckoutRoute(
@@ -158,6 +188,14 @@ fun CheckoutScreen(
     onOpenConfirmedOrder: (String) -> Unit,
 ) {
     val fontScale = LocalDensity.current.fontScale
+    val motionConfig = LocalFoodAppMotion.current
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+
+    var addressShakeCount by remember { mutableIntStateOf(0) }
+    var noteShakeCount by remember { mutableIntStateOf(0) }
+    var bannerShakeCount by remember { mutableIntStateOf(0) }
+    var lastErrorSignature by remember { mutableStateOf<String?>(null) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useInlineFooter = shouldUseInlineCheckoutFooter(maxHeight, fontScale)
@@ -166,6 +204,90 @@ fun CheckoutScreen(
                 !uiState.isMergingGuestCart &&
                 !uiState.isEmptyCart &&
                 uiState.activePendingCheckout == null
+        val orderedListKeys =
+            remember(
+                uiState.feedbackMessageResId,
+                uiState.activePendingCheckout,
+                uiState.blockingReasons.isNotEmpty(),
+                uiState.quoteChangesRequiringConfirmation.isNotEmpty(),
+                uiState.items.size,
+                useInlineFooter,
+            ) {
+                buildList {
+                    if (uiState.feedbackMessageResId != null) add("checkout_feedback")
+                    if (uiState.activePendingCheckout != null) add("pending_recovery")
+                    if (uiState.activePendingCheckout == null) {
+                        if (uiState.blockingReasons.isNotEmpty()) add("blocking_reasons")
+                        if (uiState.quoteChangesRequiringConfirmation.isNotEmpty()) {
+                            add("quote_changed")
+                        }
+                        add("delivery_address")
+                        add("items_header")
+                        repeat(uiState.items.size) { add("item_$it") }
+                        add("order_note")
+                        add("payment_method")
+                        add("cost_breakdown")
+                        if (useInlineFooter) add("inline_submit_footer")
+                    }
+                }
+            }
+
+        val currentErrorSignature = resolveCheckoutValidationErrorSignature(uiState)
+        val currentValidationTarget = resolveCheckoutValidationScrollTarget(uiState)
+
+        LaunchedEffect(currentErrorSignature, uiState.isLoading, uiState.isEmptyCart) {
+            if (uiState.isLoading || uiState.isEmptyCart || uiState.activePendingCheckout != null) {
+                return@LaunchedEffect
+            }
+            if (currentErrorSignature == null) {
+                lastErrorSignature = null
+                return@LaunchedEffect
+            }
+            if (currentErrorSignature != lastErrorSignature) {
+                val hadPreviousState = lastErrorSignature != null
+                lastErrorSignature = currentErrorSignature
+                val shouldScrollAndShake =
+                    hadPreviousState ||
+                        uiState.orderNoteErrorResId != null ||
+                        uiState.isFeedbackError ||
+                        uiState.quoteChangesRequiringConfirmation.isNotEmpty()
+                if (shouldScrollAndShake && currentValidationTarget != null) {
+                    when (currentValidationTarget) {
+                        CheckoutValidationTarget.ORDER_NOTE -> noteShakeCount++
+                        CheckoutValidationTarget.ADDRESS -> addressShakeCount++
+                        CheckoutValidationTarget.QUOTE_CHANGED,
+                        CheckoutValidationTarget.BLOCKING_REASONS -> bannerShakeCount++
+                    }
+                    val targetIndex = orderedListKeys.indexOf(currentValidationTarget.listItemKey)
+                    if (targetIndex >= 0) {
+                        if (motionConfig.isMotionEnabled) {
+                            listState.animateScrollToItem(targetIndex)
+                        } else {
+                            listState.scrollToItem(targetIndex)
+                        }
+                    }
+                }
+            }
+        }
+
+        val jumpToValidationTarget: (CheckoutValidationTarget) -> Unit = { target ->
+            when (target) {
+                CheckoutValidationTarget.ORDER_NOTE -> noteShakeCount++
+                CheckoutValidationTarget.ADDRESS -> addressShakeCount++
+                CheckoutValidationTarget.QUOTE_CHANGED,
+                CheckoutValidationTarget.BLOCKING_REASONS -> bannerShakeCount++
+            }
+            val targetIndex = orderedListKeys.indexOf(target.listItemKey)
+            if (targetIndex >= 0) {
+                coroutineScope.launch {
+                    if (motionConfig.isMotionEnabled) {
+                        listState.animateScrollToItem(targetIndex)
+                    } else {
+                        listState.scrollToItem(targetIndex)
+                    }
+                }
+            }
+        }
 
         Scaffold(
             containerColor = colorResource(R.color.black2),
@@ -181,6 +303,7 @@ fun CheckoutScreen(
                     CheckoutSubmitBar(
                         uiState = uiState,
                         onPlaceOrder = onPlaceOrder,
+                        motionConfig = motionConfig,
                         modifier =
                             Modifier.windowInsetsPadding(
                                 WindowInsets.safeDrawing.only(
@@ -235,6 +358,7 @@ fun CheckoutScreen(
 
                 else -> {
                     LazyColumn(
+                        state = listState,
                         modifier =
                             Modifier.fillMaxSize()
                                 .padding(innerPadding)
@@ -251,17 +375,24 @@ fun CheckoutScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         uiState.feedbackMessageResId?.let { msgRes ->
-                            item(key = "checkout_feedback") {
+                            item(key = "checkout_feedback", contentType = "feedback_banner") {
                                 FoodAppBanner(
                                     message = stringResource(msgRes),
                                     isError = uiState.isFeedbackError,
-                                    modifier = Modifier.testTag("checkout_feedback_banner"),
+                                    modifier =
+                                        Modifier.foodAppHorizontalShake(
+                                                triggerCount =
+                                                    if (uiState.isFeedbackError) bannerShakeCount
+                                                    else 0,
+                                                motionConfig = motionConfig,
+                                            )
+                                            .testTag("checkout_feedback_banner"),
                                 )
                             }
                         }
 
                         uiState.activePendingCheckout?.let { pending ->
-                            item(key = "pending_recovery") {
+                            item(key = "pending_recovery", contentType = "pending_recovery") {
                                 PendingCheckoutRecoveryCard(
                                     pending = pending,
                                     quotePrompt = uiState.pendingRecoveryQuotePrompt,
@@ -277,28 +408,55 @@ fun CheckoutScreen(
 
                         if (uiState.activePendingCheckout == null) {
                             if (uiState.blockingReasons.isNotEmpty()) {
-                                item(key = "blocking_reasons") {
+                                item(key = "blocking_reasons", contentType = "blocking_reasons") {
                                     CheckoutBlockingCard(
                                         reasons = uiState.blockingReasons,
                                         onBackToCart = onBackToCart,
                                         onRetrySync = onRetryDataSync,
+                                        onJumpToAddress = {
+                                            jumpToValidationTarget(CheckoutValidationTarget.ADDRESS)
+                                        },
+                                        onJumpToNote = {
+                                            jumpToValidationTarget(
+                                                CheckoutValidationTarget.ORDER_NOTE
+                                            )
+                                        },
+                                        modifier =
+                                            Modifier.foodAppHorizontalShake(
+                                                triggerCount = bannerShakeCount,
+                                                motionConfig = motionConfig,
+                                            ),
                                     )
                                 }
                             }
 
                             if (uiState.quoteChangesRequiringConfirmation.isNotEmpty()) {
-                                item(key = "quote_changed") {
+                                item(key = "quote_changed", contentType = "quote_changed") {
                                     CheckoutQuoteChangedCard(
                                         changes = uiState.quoteChangesRequiringConfirmation,
                                         onConfirm = onConfirmQuoteChanges,
                                         enabled = !uiState.isSubmitting,
+                                        modifier =
+                                            Modifier.foodAppHorizontalShake(
+                                                triggerCount = bannerShakeCount,
+                                                motionConfig = motionConfig,
+                                            ),
                                     )
                                 }
                             }
 
-                            item(key = "delivery_address") {
+                            item(key = "delivery_address", contentType = "delivery_address") {
+                                val hasAddressError =
+                                    uiState.addressState is CheckoutAddressState.Empty ||
+                                        uiState.addressState is CheckoutAddressState.Error ||
+                                        uiState.blockingReasons.any {
+                                            it is CheckoutBlockReason.MissingOrInvalidAddress
+                                        }
                                 CheckoutAddressCard(
                                     addressState = uiState.addressState,
+                                    hasValidationError = hasAddressError,
+                                    shakeTriggerCount = addressShakeCount,
+                                    motionConfig = motionConfig,
                                     enabled = !uiState.isSubmitting,
                                     onChangeAddress = onOpenAddressPicker,
                                     onAddAddress = onOpenAddAddress,
@@ -308,7 +466,7 @@ fun CheckoutScreen(
                                 )
                             }
 
-                            item(key = "items_header") {
+                            item(key = "items_header", contentType = "section_header") {
                                 val totalQty = uiState.items.sumOf { it.quantity }
                                 Text(
                                     text =
@@ -319,15 +477,30 @@ fun CheckoutScreen(
                                 )
                             }
 
-                            items(items = uiState.items, key = { it.cartItemId }) { line ->
+                            items(
+                                items = uiState.items,
+                                key = { it.cartItemId },
+                                contentType = { "checkout_item" },
+                            ) { line ->
                                 CheckoutItemRow(line = line)
                             }
 
-                            item(key = "order_note") {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            item(key = "order_note", contentType = "order_note") {
+                                val hasNoteError = uiState.orderNoteErrorResId != null
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier =
+                                        Modifier.foodAppHorizontalShake(
+                                                triggerCount = noteShakeCount,
+                                                motionConfig = motionConfig,
+                                            )
+                                            .testTag("checkout_order_note_section"),
+                                ) {
                                     Text(
                                         text = stringResource(R.string.checkout_section_order_note),
-                                        color = Color.White,
+                                        color =
+                                            if (hasNoteError) colorResource(R.color.orange)
+                                            else Color.White,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -354,24 +527,35 @@ fun CheckoutScreen(
                                                 uiState.orderNote.trim().length,
                                                 OrderRules.MAX_ORDER_NOTE_LENGTH,
                                             ),
-                                        color = Color.White.copy(alpha = 0.65f),
+                                        color =
+                                            if (hasNoteError) colorResource(R.color.orange)
+                                            else Color.White.copy(alpha = 0.65f),
                                         fontSize = 11.sp,
                                         modifier = Modifier.align(Alignment.End),
                                     )
                                 }
                             }
 
-                            item(key = "payment_method") { CheckoutPaymentMethodCard() }
+                            item(key = "payment_method", contentType = "payment_method") {
+                                CheckoutPaymentMethodCard(motionConfig = motionConfig)
+                            }
 
-                            item(key = "cost_breakdown") {
-                                CheckoutCostBreakdownCard(uiState = uiState)
+                            item(key = "cost_breakdown", contentType = "cost_breakdown") {
+                                CheckoutCostBreakdownCard(
+                                    uiState = uiState,
+                                    motionConfig = motionConfig,
+                                )
                             }
 
                             if (useInlineFooter) {
-                                item(key = "inline_submit_footer") {
+                                item(
+                                    key = "inline_submit_footer",
+                                    contentType = "inline_submit_footer",
+                                ) {
                                     CheckoutSubmitBar(
                                         uiState = uiState,
                                         onPlaceOrder = onPlaceOrder,
+                                        motionConfig = motionConfig,
                                         modifier =
                                             Modifier.windowInsetsPadding(
                                                 WindowInsets.safeDrawing.only(
@@ -392,6 +576,7 @@ fun CheckoutScreen(
         CheckoutAddressPickerDialog(
             addresses = uiState.addressState.addresses,
             selectedId = uiState.addressState.selectedAddress?.id,
+            motionConfig = motionConfig,
             onSelect = onSelectAddress,
             onAddNew = onOpenAddAddress,
             onDismiss = onDismissAddressPicker,
@@ -402,6 +587,7 @@ fun CheckoutScreen(
         CheckoutAddressEditorDialog(
             editor = editor,
             isSubmitting = uiState.isAddressSaving,
+            motionConfig = motionConfig,
             onRecipientChange = onEditorRecipientChange,
             onPhoneChange = onEditorPhoneChange,
             onLineChange = onEditorLineChange,
@@ -450,6 +636,29 @@ private fun PendingCheckoutRecoveryCard(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
+            AnimatedVisibility(
+                visible = isBusy,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("checkout_recovery_verifying_row"),
+                ) {
+                    CircularProgressIndicator(
+                        color = colorResource(R.color.orange),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.checkout_recovery_verifying_indicator),
+                        color = colorResource(R.color.orange),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             Text(
                 text = stringResource(R.string.checkout_recovery_order_id, pending.orderId),
                 color = Color.White,
@@ -557,12 +766,15 @@ private fun CheckoutBlockingCard(
     reasons: List<CheckoutBlockReason>,
     onBackToCart: () -> Unit,
     onRetrySync: () -> Unit,
+    modifier: Modifier = Modifier,
+    onJumpToAddress: () -> Unit = {},
+    onJumpToNote: () -> Unit = {},
 ) {
     Surface(
         color = colorResource(R.color.orange).copy(alpha = 0.16f),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, colorResource(R.color.orange)),
-        modifier = Modifier.fillMaxWidth().testTag("checkout_blocked_banner"),
+        modifier = modifier.fillMaxWidth().testTag("checkout_blocked_banner"),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -605,6 +817,30 @@ private fun CheckoutBlockingCard(
                         )
                     }
                 }
+                if (reasons.any { it is CheckoutBlockReason.MissingOrInvalidAddress }) {
+                    TextButton(
+                        onClick = onJumpToAddress,
+                        modifier = Modifier.testTag("checkout_jump_to_address_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.checkout_validation_jump_address),
+                            color = colorResource(R.color.orange),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                if (reasons.any { it is CheckoutBlockReason.InvalidOrderNote }) {
+                    TextButton(
+                        onClick = onJumpToNote,
+                        modifier = Modifier.testTag("checkout_jump_to_note_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.checkout_validation_jump_note),
+                            color = colorResource(R.color.orange),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
             }
         }
     }
@@ -615,12 +851,13 @@ private fun CheckoutQuoteChangedCard(
     changes: List<QuoteChangeDetail>,
     onConfirm: () -> Unit,
     enabled: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
         color = colorResource(R.color.orange).copy(alpha = 0.18f),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, colorResource(R.color.orange)),
-        modifier = Modifier.fillMaxWidth().testTag("checkout_quote_changed_banner"),
+        modifier = modifier.fillMaxWidth().testTag("checkout_quote_changed_banner"),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -748,6 +985,9 @@ private fun QuoteChangeLines(changes: List<QuoteChangeDetail>) {
 @Composable
 private fun CheckoutAddressCard(
     addressState: CheckoutAddressState,
+    hasValidationError: Boolean,
+    shakeTriggerCount: Int,
+    motionConfig: FoodAppMotionConfig,
     enabled: Boolean,
     onChangeAddress: () -> Unit,
     onAddAddress: () -> Unit,
@@ -755,130 +995,205 @@ private fun CheckoutAddressCard(
     onManageAddresses: () -> Unit,
     onRetry: () -> Unit,
 ) {
-    Surface(
-        color = colorResource(R.color.black3),
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().testTag("checkout_address_section"),
+    val isSelectedValid =
+        addressState is CheckoutAddressState.Loaded &&
+            addressState.selectedAddress != null &&
+            !hasValidationError
+    val surfaceColor = colorResource(R.color.black3)
+    val greenColor = colorResource(R.color.green)
+    val orangeColor = colorResource(R.color.orange)
+
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .foodAppHorizontalShake(
+                    triggerCount = shakeTriggerCount,
+                    motionConfig = motionConfig,
+                )
+                .foodAppAnimatedSelectionSurface(
+                    itemKey = "checkout_address_card",
+                    isSelected = isSelectedValid,
+                    selectedFillColor = surfaceColor,
+                    unselectedFillColor = surfaceColor,
+                    selectedBorderColor = greenColor.copy(alpha = 0.65f),
+                    unselectedBorderColor =
+                        if (hasValidationError) orangeColor else Color.White.copy(alpha = 0.12f),
+                    cornerRadius = 14.dp,
+                    borderWidth = if (hasValidationError || isSelectedValid) 1.5.dp else 1.dp,
+                    motionConfig = motionConfig,
+                )
+                .padding(14.dp)
+                .testTag("checkout_address_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = stringResource(R.string.checkout_section_delivery),
-                    color = Color.White,
+                    color = if (hasValidationError) orangeColor else Color.White,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                 )
-                TextButton(onClick = onManageAddresses, enabled = enabled) {
+                if (isSelectedValid) {
                     Text(
-                        text = stringResource(R.string.checkout_action_manage_addresses),
-                        color = colorResource(R.color.green),
-                        fontSize = 12.sp,
+                        text = stringResource(R.string.checkout_address_selected_badge),
+                        color = greenColor,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                        modifier =
+                            Modifier.background(
+                                    greenColor.copy(alpha = 0.16f),
+                                    RoundedCornerShape(50.dp),
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
             }
+            TextButton(onClick = onManageAddresses, enabled = enabled) {
+                Text(
+                    text = stringResource(R.string.checkout_action_manage_addresses),
+                    color = greenColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
 
-            when (addressState) {
-                CheckoutAddressState.Loading -> {
-                    LoadingStateView(modifier = Modifier.fillMaxWidth().height(64.dp))
+        AnimatedContent(
+            targetState = addressState,
+            transitionSpec = {
+                if (!motionConfig.isMotionEnabled) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    fadeIn(
+                        motionConfig.tweenSpec(
+                            durationMillis = FoodAppMotionDurations.CONTENT_TRANSITION_MIN_MS,
+                            easing = FoodAppMotionEasings.EmphasizedDecelerate,
+                        )
+                    ) togetherWith
+                        fadeOut(
+                            motionConfig.tweenSpec(
+                                durationMillis = FoodAppMotionDurations.PRESS_FEEDBACK_MS,
+                                easing = FoodAppMotionEasings.EmphasizedAccelerate,
+                            )
+                        )
                 }
-
-                is CheckoutAddressState.Error -> {
-                    ErrorStateView(
-                        message = stringResource(addressState.messageResId),
-                        onRetry = onRetry,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            },
+            contentKey = { state ->
+                when (state) {
+                    is CheckoutAddressState.Loaded -> "loaded:${state.selectedAddress?.id}"
+                    is CheckoutAddressState.Error -> "error:${state.messageResId}"
+                    CheckoutAddressState.Empty -> "empty"
+                    CheckoutAddressState.Loading -> "loading"
                 }
+            },
+            label = "checkout_address_content",
+        ) { state ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                when (state) {
+                    CheckoutAddressState.Loading -> {
+                        LoadingStateView(modifier = Modifier.fillMaxWidth().height(64.dp))
+                    }
 
-                CheckoutAddressState.Empty -> {
-                    Text(
-                        text = stringResource(R.string.checkout_address_empty),
-                        color = colorResource(R.color.orange),
-                        fontSize = 13.sp,
-                    )
-                    Button(
-                        onClick = onAddAddress,
-                        enabled = enabled,
-                        colors =
-                            ButtonDefaults.buttonColors(
-                                containerColor = colorResource(R.color.green),
-                                contentColor = Color.White,
-                            ),
-                        modifier = Modifier.testTag("checkout_add_address_button"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.checkout_action_add_address),
-                            fontWeight = FontWeight.Bold,
+                    is CheckoutAddressState.Error -> {
+                        ErrorStateView(
+                            message = stringResource(state.messageResId),
+                            onRetry = onRetry,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                }
 
-                is CheckoutAddressState.Loaded -> {
-                    val selected = addressState.selectedAddress
-                    if (selected != null) {
+                    CheckoutAddressState.Empty -> {
                         Text(
-                            text = "${selected.recipientName} • ${selected.phone}",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = selected.addressLine,
-                            color = Color.White.copy(alpha = 0.85f),
+                            text = stringResource(R.string.checkout_address_empty),
+                            color = orangeColor,
                             fontSize = 13.sp,
                         )
-                        if (selected.note.isNotBlank()) {
+                        Button(
+                            onClick = onAddAddress,
+                            enabled = enabled,
+                            colors =
+                                ButtonDefaults.buttonColors(
+                                    containerColor = greenColor,
+                                    contentColor = Color.White,
+                                ),
+                            modifier = Modifier.testTag("checkout_add_address_button"),
+                        ) {
                             Text(
-                                text = selected.note,
-                                color = Color.White.copy(alpha = 0.68f),
-                                fontSize = 12.sp,
+                                text = stringResource(R.string.checkout_action_add_address),
+                                fontWeight = FontWeight.Bold,
                             )
                         }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            TextButton(
-                                onClick = onChangeAddress,
-                                enabled = enabled,
-                                modifier = Modifier.testTag("checkout_change_address_button"),
-                            ) {
+                    }
+
+                    is CheckoutAddressState.Loaded -> {
+                        val selected = state.selectedAddress
+                        if (selected != null) {
+                            Text(
+                                text = "${selected.recipientName} • ${selected.phone}",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = selected.addressLine,
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 13.sp,
+                            )
+                            if (selected.note.isNotBlank()) {
                                 Text(
-                                    text = stringResource(R.string.checkout_action_change_address),
-                                    color = colorResource(R.color.green),
-                                    fontWeight = FontWeight.Bold,
+                                    text = selected.note,
+                                    color = Color.White.copy(alpha = 0.68f),
                                     fontSize = 12.sp,
                                 )
                             }
-                            TextButton(
-                                onClick = { onEditAddress(selected) },
-                                enabled = enabled,
-                                modifier = Modifier.testTag("checkout_edit_address_button"),
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    text = stringResource(R.string.checkout_action_edit_address),
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 12.sp,
-                                )
-                            }
-                            TextButton(
-                                onClick = onAddAddress,
-                                enabled = enabled,
-                                modifier = Modifier.testTag("checkout_add_address_button"),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.checkout_action_add_address),
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 12.sp,
-                                )
+                                TextButton(
+                                    onClick = onChangeAddress,
+                                    enabled = enabled,
+                                    modifier = Modifier.testTag("checkout_change_address_button"),
+                                ) {
+                                    Text(
+                                        text =
+                                            stringResource(R.string.checkout_action_change_address),
+                                        color = greenColor,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onEditAddress(selected) },
+                                    enabled = enabled,
+                                    modifier = Modifier.testTag("checkout_edit_address_button"),
+                                ) {
+                                    Text(
+                                        text =
+                                            stringResource(R.string.checkout_action_edit_address),
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onAddAddress,
+                                    enabled = enabled,
+                                    modifier = Modifier.testTag("checkout_add_address_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.checkout_action_add_address),
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 12.sp,
+                                    )
+                                }
                             }
                         }
                     }
@@ -977,15 +1292,20 @@ private fun CheckoutItemRow(line: CheckoutLineDisplayItem) {
 }
 
 @Composable
-private fun CheckoutPaymentMethodCard() {
+private fun CheckoutPaymentMethodCard(
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current
+) {
+    val greenColor = colorResource(R.color.green)
+    val selectedBg = greenColor.copy(alpha = 0.14f)
+    val baseBg = colorResource(R.color.black2).copy(alpha = 0.45f)
     Surface(
         color = colorResource(R.color.black3),
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().testTag("checkout_payment_method_card"),
+        modifier = Modifier.fillMaxWidth().testTag("checkout_payment_card"),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = stringResource(R.string.checkout_section_payment),
@@ -993,12 +1313,39 @@ private fun CheckoutPaymentMethodCard() {
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Text(
-                text = stringResource(R.string.checkout_payment_cod_title),
-                color = colorResource(R.color.green),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .foodAppAnimatedSelectionSurface(
+                            itemKey = "checkout_payment_cod",
+                            isSelected = true,
+                            selectedFillColor = selectedBg,
+                            unselectedFillColor = baseBg,
+                            selectedBorderColor = greenColor,
+                            unselectedBorderColor = Color.White.copy(alpha = 0.14f),
+                            cornerRadius = 12.dp,
+                            borderWidth = 1.25.dp,
+                            motionConfig = motionConfig,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(greenColor))
+                Text(
+                    text = stringResource(R.string.checkout_payment_cod_title),
+                    color = greenColor,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = stringResource(R.string.checkout_payment_cod_badge),
+                    color = greenColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             Text(
                 text = stringResource(R.string.checkout_payment_cod_subtitle),
                 color = Color.White.copy(alpha = 0.75f),
@@ -1009,8 +1356,14 @@ private fun CheckoutPaymentMethodCard() {
 }
 
 @Composable
-private fun CheckoutCostBreakdownCard(uiState: CheckoutScreenUiState) {
+private fun CheckoutCostBreakdownCard(
+    uiState: CheckoutScreenUiState,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
+) {
     val quote = uiState.activeQuote
+    val greenColor = colorResource(R.color.green)
+    val orangeColor = colorResource(R.color.orange)
+
     Surface(
         color = colorResource(R.color.black3),
         shape = RoundedCornerShape(14.dp),
@@ -1018,7 +1371,7 @@ private fun CheckoutCostBreakdownCard(uiState: CheckoutScreenUiState) {
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = stringResource(R.string.checkout_section_summary),
@@ -1026,35 +1379,81 @@ private fun CheckoutCostBreakdownCard(uiState: CheckoutScreenUiState) {
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
-            CheckoutSummaryRow(
+            CheckoutAnimatedAmountRow(
                 label = stringResource(R.string.checkout_summary_subtotal),
-                value = quote?.let { VndFormatter.format(it.subtotalVnd) } ?: "—",
+                amountVnd = quote?.subtotalVnd,
+                motionConfig = motionConfig,
             )
-            CheckoutSummaryRow(
-                label = stringResource(R.string.checkout_summary_shipping),
-                value =
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.checkout_summary_shipping),
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                AnimatedContent(
+                    targetState = quote?.shippingFeeVnd,
+                    transitionSpec = {
+                        if (!motionConfig.isMotionEnabled) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            fadeIn(
+                                motionConfig.tweenSpec(
+                                    durationMillis = FoodAppMotionDurations.SELECTION_MIN_MS
+                                )
+                            ) togetherWith
+                                fadeOut(
+                                    motionConfig.tweenSpec(
+                                        durationMillis = FoodAppMotionDurations.PRESS_FEEDBACK_MS
+                                    )
+                                )
+                        }
+                    },
+                    label = "checkout_shipping_fee",
+                ) { fee ->
                     when {
-                        quote == null -> "—"
-                        quote.shippingFeeVnd == 0L ->
-                            stringResource(R.string.checkout_summary_shipping_free)
-                        else -> VndFormatter.format(quote.shippingFeeVnd)
-                    },
-                valueColor =
-                    if (quote != null && quote.shippingFeeVnd == 0L) {
-                        colorResource(R.color.green)
-                    } else {
-                        Color.White
-                    },
-            )
-            if (quote != null) {
-                if (quote.isFreeShippingApplied && quote.freeShippingThresholdVnd > 0L) {
+                        fee == null -> {
+                            Text(
+                                text = "—",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        fee == 0L -> {
+                            Text(
+                                text = stringResource(R.string.checkout_summary_shipping_free),
+                                color = greenColor,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        else -> {
+                            FoodAppAnimatedVndText(
+                                amountVnd = fee,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                motionConfig = motionConfig,
+                            )
+                        }
+                    }
+                }
+            }
+            if (quote != null && quote.freeShippingThresholdVnd > 0L) {
+                CheckoutFreeShippingProgressBar(quote = quote, motionConfig = motionConfig)
+                if (quote.isFreeShippingApplied) {
                     Text(
                         text =
                             stringResource(
                                 R.string.checkout_free_shipping_applied,
                                 VndFormatter.format(quote.freeShippingThresholdVnd),
                             ),
-                        color = colorResource(R.color.green),
+                        color = greenColor,
                         fontSize = 12.sp,
                     )
                 } else if (quote.amountToFreeShippingVnd > 0L) {
@@ -1065,17 +1464,18 @@ private fun CheckoutCostBreakdownCard(uiState: CheckoutScreenUiState) {
                                 VndFormatter.format(quote.amountToFreeShippingVnd),
                                 VndFormatter.format(quote.freeShippingThresholdVnd),
                             ),
-                        color = colorResource(R.color.orange),
+                        color = orangeColor,
                         fontSize = 12.sp,
                     )
                 }
             }
             HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
-            CheckoutSummaryRow(
+            CheckoutAnimatedAmountRow(
                 label = stringResource(R.string.checkout_summary_total),
-                value = quote?.let { VndFormatter.format(it.totalAmountVnd) } ?: "—",
+                amountVnd = quote?.totalAmountVnd,
                 bold = true,
-                valueColor = colorResource(R.color.green),
+                valueColor = greenColor,
+                motionConfig = motionConfig,
             )
         }
     }
@@ -1086,6 +1486,7 @@ private fun CheckoutSubmitBar(
     uiState: CheckoutScreenUiState,
     onPlaceOrder: () -> Unit,
     modifier: Modifier = Modifier,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
 ) {
     Column(
         modifier =
@@ -1096,36 +1497,29 @@ private fun CheckoutSubmitBar(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         uiState.activeQuote?.let { quote ->
-            CheckoutSummaryRow(
+            CheckoutAnimatedAmountRow(
                 label = stringResource(R.string.checkout_summary_total),
-                value = VndFormatter.format(quote.totalAmountVnd),
+                amountVnd = quote.totalAmountVnd,
                 bold = true,
                 valueColor = Color.White,
+                motionConfig = motionConfig,
             )
         }
-        FoodAppPrimaryButton(
-            text =
-                stringResource(
-                    if (uiState.isSubmitting) {
-                        R.string.checkout_action_submitting
-                    } else {
-                        R.string.checkout_action_place_order
-                    }
-                ),
-            onClick = onPlaceOrder,
-            enabled = uiState.canPlaceOrder,
-            isLoading = uiState.isSubmitting,
-            modifier = Modifier.testTag("checkout_place_order_button"),
+        CheckoutOrderActionButton(
+            uiState = uiState,
+            onPlaceOrder = onPlaceOrder,
+            motionConfig = motionConfig,
         )
     }
 }
 
 @Composable
-private fun CheckoutSummaryRow(
+private fun CheckoutAnimatedAmountRow(
     label: String,
-    value: String,
+    amountVnd: Long?,
     bold: Boolean = false,
     valueColor: Color = Color.White,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1139,13 +1533,23 @@ private fun CheckoutSummaryRow(
             fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
             modifier = Modifier.weight(1f).padding(end = 8.dp),
         )
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = if (bold) 16.sp else 14.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
+        if (amountVnd == null) {
+            Text(
+                text = "—",
+                color = valueColor,
+                fontSize = if (bold) 16.sp else 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        } else {
+            FoodAppAnimatedVndText(
+                amountVnd = amountVnd,
+                color = valueColor,
+                fontSize = if (bold) 16.sp else 14.sp,
+                fontWeight = FontWeight.Bold,
+                motionConfig = motionConfig,
+            )
+        }
     }
 }
 
@@ -1153,10 +1557,15 @@ private fun CheckoutSummaryRow(
 private fun CheckoutAddressPickerDialog(
     addresses: List<UserAddress>,
     selectedId: String?,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
     onSelect: (String) -> Unit,
     onAddNew: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val greenColor = colorResource(R.color.green)
+    val baseFill = colorResource(R.color.black2)
+    val selectedFill = greenColor.copy(alpha = 0.16f)
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colorResource(R.color.black3),
@@ -1175,22 +1584,41 @@ private fun CheckoutAddressPickerDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (address in addresses) {
+                    val isSelected = address.id == selectedId
+                    val rowInteraction = remember(address.id) { MutableInteractionSource() }
                     Row(
                         modifier =
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colorResource(R.color.black2))
-                                .clickable { onSelect(address.id) }
+                                .foodAppPressScale(
+                                    interactionSource = rowInteraction,
+                                    motionConfig = motionConfig,
+                                )
+                                .foodAppAnimatedSelectionSurface(
+                                    itemKey = "picker_${address.id}",
+                                    isSelected = isSelected,
+                                    selectedFillColor = selectedFill,
+                                    unselectedFillColor = baseFill,
+                                    selectedBorderColor = greenColor,
+                                    unselectedBorderColor = Color.White.copy(alpha = 0.12f),
+                                    cornerRadius = 10.dp,
+                                    borderWidth = 1.25.dp,
+                                    motionConfig = motionConfig,
+                                )
+                                .clickable(
+                                    interactionSource = rowInteraction,
+                                    indication = null,
+                                    onClick = { onSelect(address.id) },
+                                )
                                 .padding(10.dp)
                                 .testTag("checkout_pick_address_${address.id}"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
-                            selected = address.id == selectedId,
+                            selected = isSelected,
                             onClick = { onSelect(address.id) },
                             colors =
                                 RadioButtonDefaults.colors(
-                                    selectedColor = colorResource(R.color.green),
+                                    selectedColor = greenColor,
                                     unselectedColor = Color.White.copy(alpha = 0.6f),
                                 ),
                         )
@@ -1216,7 +1644,7 @@ private fun CheckoutAddressPickerDialog(
             TextButton(onClick = onAddNew) {
                 Text(
                     text = stringResource(R.string.checkout_action_add_address),
-                    color = colorResource(R.color.green),
+                    color = greenColor,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -1229,10 +1657,12 @@ private fun CheckoutAddressPickerDialog(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CheckoutAddressEditorDialog(
     editor: AddressEditorDialogState,
     isSubmitting: Boolean,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
     onRecipientChange: (String) -> Unit,
     onPhoneChange: (String) -> Unit,
     onLineChange: (String) -> Unit,
@@ -1241,6 +1671,47 @@ private fun CheckoutAddressEditorDialog(
     onDismiss: () -> Unit,
     onSave: () -> Unit,
 ) {
+    val recipientBringIntoView = remember { BringIntoViewRequester() }
+    val phoneBringIntoView = remember { BringIntoViewRequester() }
+    val lineBringIntoView = remember { BringIntoViewRequester() }
+    val noteBringIntoView = remember { BringIntoViewRequester() }
+    var saveAttemptCount by remember { mutableIntStateOf(0) }
+    var recipientShake by remember { mutableIntStateOf(0) }
+    var phoneShake by remember { mutableIntStateOf(0) }
+    var lineShake by remember { mutableIntStateOf(0) }
+    var noteShake by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(
+        saveAttemptCount,
+        editor.recipientNameErrorResId,
+        editor.phoneErrorResId,
+        editor.addressLineErrorResId,
+        editor.noteErrorResId,
+    ) {
+        if (saveAttemptCount <= 0) return@LaunchedEffect
+        val firstInvalid: BringIntoViewRequester? =
+            when {
+                editor.recipientNameErrorResId != null -> {
+                    recipientShake++
+                    recipientBringIntoView
+                }
+                editor.phoneErrorResId != null -> {
+                    phoneShake++
+                    phoneBringIntoView
+                }
+                editor.addressLineErrorResId != null -> {
+                    lineShake++
+                    lineBringIntoView
+                }
+                editor.noteErrorResId != null -> {
+                    noteShake++
+                    noteBringIntoView
+                }
+                else -> null
+            }
+        firstInvalid?.bringIntoView()
+    }
+
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         containerColor = colorResource(R.color.black3),
@@ -1266,57 +1737,93 @@ private fun CheckoutAddressEditorDialog(
                     Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                FoodAppInputField(
-                    value = editor.recipientName,
-                    onValueChange = onRecipientChange,
-                    label = stringResource(R.string.address_field_recipient),
-                    errorText = editor.recipientNameErrorResId?.let { stringResource(it) },
-                    enabled = !isSubmitting,
-                    keyboardOptions =
-                        KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                            imeAction = ImeAction.Next,
-                        ),
-                    fieldTestTag = "checkout_addr_recipient_input",
-                )
-                FoodAppInputField(
-                    value = editor.phone,
-                    onValueChange = onPhoneChange,
-                    label = stringResource(R.string.auth_field_phone_required),
-                    errorText = editor.phoneErrorResId?.let { stringResource(it) },
-                    enabled = !isSubmitting,
-                    keyboardOptions =
-                        KeyboardOptions(
-                            keyboardType = KeyboardType.Phone,
-                            imeAction = ImeAction.Next,
-                        ),
-                    fieldTestTag = "checkout_addr_phone_input",
-                )
-                FoodAppInputField(
-                    value = editor.addressLine,
-                    onValueChange = onLineChange,
-                    label = stringResource(R.string.address_field_line),
-                    errorText = editor.addressLineErrorResId?.let { stringResource(it) },
-                    enabled = !isSubmitting,
-                    singleLine = false,
-                    maxLines = 3,
-                    keyboardOptions =
-                        KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Sentences,
-                            imeAction = ImeAction.Next,
-                        ),
-                    fieldTestTag = "checkout_addr_line_input",
-                )
-                FoodAppInputField(
-                    value = editor.note,
-                    onValueChange = onNoteChange,
-                    label = stringResource(R.string.address_field_note),
-                    errorText = editor.noteErrorResId?.let { stringResource(it) },
-                    enabled = !isSubmitting,
-                    singleLine = false,
-                    maxLines = 2,
-                    fieldTestTag = "checkout_addr_note_input",
-                )
+                Box(
+                    modifier =
+                        Modifier.bringIntoViewRequester(recipientBringIntoView)
+                            .foodAppHorizontalShake(
+                                triggerCount = recipientShake,
+                                motionConfig = motionConfig,
+                            )
+                ) {
+                    FoodAppInputField(
+                        value = editor.recipientName,
+                        onValueChange = onRecipientChange,
+                        label = stringResource(R.string.address_field_recipient),
+                        errorText = editor.recipientNameErrorResId?.let { stringResource(it) },
+                        enabled = !isSubmitting,
+                        keyboardOptions =
+                            KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Next,
+                            ),
+                        fieldTestTag = "checkout_addr_recipient_input",
+                    )
+                }
+                Box(
+                    modifier =
+                        Modifier.bringIntoViewRequester(phoneBringIntoView)
+                            .foodAppHorizontalShake(
+                                triggerCount = phoneShake,
+                                motionConfig = motionConfig,
+                            )
+                ) {
+                    FoodAppInputField(
+                        value = editor.phone,
+                        onValueChange = onPhoneChange,
+                        label = stringResource(R.string.auth_field_phone_required),
+                        errorText = editor.phoneErrorResId?.let { stringResource(it) },
+                        enabled = !isSubmitting,
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Phone,
+                                imeAction = ImeAction.Next,
+                            ),
+                        fieldTestTag = "checkout_addr_phone_input",
+                    )
+                }
+                Box(
+                    modifier =
+                        Modifier.bringIntoViewRequester(lineBringIntoView)
+                            .foodAppHorizontalShake(
+                                triggerCount = lineShake,
+                                motionConfig = motionConfig,
+                            )
+                ) {
+                    FoodAppInputField(
+                        value = editor.addressLine,
+                        onValueChange = onLineChange,
+                        label = stringResource(R.string.address_field_line),
+                        errorText = editor.addressLineErrorResId?.let { stringResource(it) },
+                        enabled = !isSubmitting,
+                        singleLine = false,
+                        maxLines = 3,
+                        keyboardOptions =
+                            KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Next,
+                            ),
+                        fieldTestTag = "checkout_addr_line_input",
+                    )
+                }
+                Box(
+                    modifier =
+                        Modifier.bringIntoViewRequester(noteBringIntoView)
+                            .foodAppHorizontalShake(
+                                triggerCount = noteShake,
+                                motionConfig = motionConfig,
+                            )
+                ) {
+                    FoodAppInputField(
+                        value = editor.note,
+                        onValueChange = onNoteChange,
+                        label = stringResource(R.string.address_field_note),
+                        errorText = editor.noteErrorResId?.let { stringResource(it) },
+                        enabled = !isSubmitting,
+                        singleLine = false,
+                        maxLines = 2,
+                        fieldTestTag = "checkout_addr_note_input",
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = editor.isDefault,
@@ -1338,7 +1845,10 @@ private fun CheckoutAddressEditorDialog(
         },
         confirmButton = {
             Button(
-                onClick = onSave,
+                onClick = {
+                    saveAttemptCount++
+                    onSave()
+                },
                 enabled = !isSubmitting,
                 colors =
                     ButtonDefaults.buttonColors(

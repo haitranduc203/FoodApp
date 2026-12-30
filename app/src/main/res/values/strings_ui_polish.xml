@@ -25,4 +25,47 @@
     <string name="cart_undo_session_changed">Phiên giỏ hàng đã thay đổi nên thao tác hoàn tác không còn hiệu lực.</string>
     <string name="cart_free_shipping_progress_cd">Tiến độ miễn phí giao hàng: %1$d%%</string>
     <string name="cart_free_shipping_achieved_cd">Đã đạt ngưỡng miễn phí giao hàng</string>
+
+    <!-- Task 11.3: Checkout, Order Success & Order Tracking Animations (kept separate from strings.xml to preserve ZaloPay Sandbox checksum) -->
+    <string name="checkout_payment_cod_badge">Mặc định</string>
+    <string name="checkout_address_selected_badge">Đang chọn</string>
+    <string name="checkout_validation_jump_address">Đi tới địa chỉ</string>
+    <string name="checkout_validation_jump_note">Đi tới ghi chú</string>
+    <string name="checkout_action_retry_place_order">Thử đặt lại đơn (COD)</string>
+    <string name="checkout_recovery_verifying_indicator">Đang xác minh trạng thái đơn với máy chủ…</string>
+    <string name="checkout_submit_state_idle">Sẵn sàng đặt hàng</string>
+    <string name="checkout_submit_state_processing">Đang xử lý đơn hàng</string>
+    <string name="checkout_submit_state_verifying_pending">Đang xác minh đơn chờ</string>
+    <string name="checkout_submit_state_error">Cần thử lại đặt hàng</string>
+    <string name="checkout_submit_state_blocked">Chưa đủ điều kiện đặt hàng</string>
+
+    <string name="order_success_screen_title">Xác nhận đơn hàng</string>
+    <string name="order_success_brand_badge">Love Food • Đã tiếp nhận đơn</string>
+    <string name="order_success_title">Đặt hàng thành công!</string>
+    <string name="order_success_subtitle">Đơn hàng của bạn đã được máy chủ xác nhận và gửi đến bếp Love Food.</string>
+    <string name="order_success_cod_unpaid_notice">Thanh toán khi nhận hàng (COD) — Đơn hiện chưa thanh toán. Vui lòng chuẩn bị %1$s khi nhận món.</string>
+    <string name="order_success_paid_notice">Đơn hàng đã được xác nhận thanh toán thành công.</string>
+    <string name="order_success_cancelled_unpaid_notice">Đơn hàng đã bị hủy. Không phát sinh thu tiền COD.</string>
+    <string name="order_success_rejected_unpaid_notice">Quán đã từ chối đơn hàng. Không phát sinh thu tiền COD.</string>
+    <string name="order_success_delivery_failed_unpaid_notice">Đơn hàng giao không thành công. Không phát sinh thu tiền COD.</string>
+    <string name="order_success_negative_paid_notice">Đơn hàng đã thanh toán trước và không còn ở trạng thái giao. Vui lòng xem chi tiết đơn hàng để theo dõi hoàn tiền.</string>
+    <string name="order_success_non_active_title">Trạng thái đơn đã cập nhật</string>
+    <string name="order_success_non_active_subtitle">Đơn hàng không còn ở trạng thái đang xử lý. Vui lòng xem chi tiết bên dưới.</string>
+    <string name="order_success_payment_method_cod">Thanh toán khi nhận hàng (COD)</string>
+    <string name="order_success_action_track">Theo dõi đơn hàng</string>
+    <string name="order_success_action_continue">Tiếp tục mua sắm</string>
+    <string name="order_success_checkmark_cd">Biểu tượng xác nhận đặt hàng thành công</string>
+    <string name="order_success_checkmark_state_playing">Đang hiển thị hiệu ứng xác nhận đặt hàng</string>
+    <string name="order_success_checkmark_state_settled">Đã hoàn tất xác nhận đặt hàng</string>
+
+    <string name="order_tracking_stepper_title">Tiến độ đơn hàng</string>
+    <string name="order_tracking_step_pending">Chờ xác nhận</string>
+    <string name="order_tracking_step_confirmed">Đã xác nhận</string>
+    <string name="order_tracking_step_preparing">Chuẩn bị món</string>
+    <string name="order_tracking_step_delivering">Đang giao hàng</string>
+    <string name="order_tracking_step_completed">Hoàn thành</string>
+    <string name="order_tracking_progress_cd">Tiến độ đơn hàng: %1$s (%2$d%%)</string>
+    <string name="order_tracking_progress_state_desc">Trạng thái %1$s, hoàn thành %2$d%%</string>
+    <string name="order_tracking_negative_stopped_at">Đơn dừng sau bước: %1$s</string>
+    <string name="order_tracking_dialog_invalidated_notice">Trạng thái đơn vừa thay đổi nên thao tác trước không còn hợp lệ.</string>
 </resources>

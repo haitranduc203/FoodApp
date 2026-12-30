@@ -75,6 +75,7 @@ import com.example.foodapp.feature.itemlist.ItemListRoute
 import com.example.foodapp.feature.notification.NotificationsRoute
 import com.example.foodapp.feature.order.CustomerOrdersRoute
 import com.example.foodapp.feature.order.OrderDetailRoute
+import com.example.foodapp.feature.order.OrderSuccessRoute
 import com.example.foodapp.feature.profile.ProfileRoute
 import com.example.foodapp.feature.search.SearchRoute
 
@@ -184,6 +185,7 @@ fun AppNavHost(
                         currentRoute == Screen.ChangePassword.route ||
                         currentRoute == Screen.Checkout.route ||
                         currentRoute == Screen.Orders.route ||
+                        currentRoute == Screen.OrderSuccess.route ||
                         currentRoute == Screen.OrderDetail.route ||
                         currentRoute == Screen.Favorites.route ||
                         currentRoute == Screen.Notifications.route
@@ -667,11 +669,45 @@ fun AppNavHost(
                                         },
                                         onOrderCreated = { orderId ->
                                             navController.navigate(
-                                                Screen.OrderDetail.path(orderId)
+                                                Screen.OrderSuccess.path(orderId)
                                             ) {
                                                 popUpTo(Screen.Checkout.route) { inclusive = true }
                                                 launchSingleTop = true
                                             }
+                                        },
+                                    )
+                                } else {
+                                    SessionLoadingScreen(
+                                        messageResId = R.string.session_verifying_role
+                                    )
+                                }
+                            }
+
+                            composable(
+                                route = Screen.OrderSuccess.route,
+                                arguments =
+                                    listOf(
+                                        navArgument(Screen.OrderSuccess.ARG_ORDER_ID) {
+                                            type = NavType.StringType
+                                        }
+                                    ),
+                            ) {
+                                if (sessionState is UserSessionState.Customer) {
+                                    OrderSuccessRoute(
+                                        onTrackOrder = { orderId ->
+                                            navController.navigate(
+                                                Screen.OrderDetail.path(orderId)
+                                            ) {
+                                                popUpTo(Screen.OrderSuccess.route) {
+                                                    inclusive = true
+                                                }
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onContinueShopping = {
+                                            navController.navigateClearingBackStack(
+                                                Screen.Home.route
+                                            )
                                         },
                                     )
                                 } else {
@@ -695,6 +731,7 @@ fun AppNavHost(
                                         onNavigateToCart = {
                                             navController.navigateToCartSingleTop()
                                         },
+                                        sessionKey = currentMotionSession,
                                     )
                                 } else {
                                     SessionLoadingScreen(
@@ -1011,6 +1048,7 @@ fun AppNavHost(
                                             }
                                         },
                                         onSelectAdminTab = navigateToAdminTab,
+                                        sessionKey = currentMotionSession,
                                     )
                                 } else {
                                     SessionLoadingScreen(

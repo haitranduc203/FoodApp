@@ -29,6 +29,7 @@ import com.example.foodapp.R
 import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderStatus
+import com.example.foodapp.domain.model.PaymentMethod
 import com.example.foodapp.domain.model.PaymentStatus
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -59,6 +60,23 @@ fun orderStatusBadgeColors(status: OrderStatus): Pair<Color, Color> =
         OrderStatus.PREPARING,
         OrderStatus.DELIVERING -> Color(0xFF1976D2) to Color.White
         OrderStatus.PENDING -> colorResource(R.color.orange) to Color.Black
+    }
+
+@StringRes
+fun orderPaymentMethodLabelRes(paymentMethod: PaymentMethod): Int =
+    when (paymentMethod) {
+        PaymentMethod.COD -> R.string.order_success_payment_method_cod
+    }
+
+@StringRes
+fun orderPaymentStatusLabelRes(
+    @Suppress("UNUSED_PARAMETER") paymentMethod: PaymentMethod,
+    paymentStatus: PaymentStatus,
+): Int =
+    if (paymentStatus == PaymentStatus.PAID) {
+        R.string.order_payment_paid
+    } else {
+        R.string.order_payment_unpaid
     }
 
 fun formatVietnamTimestamp(millis: Long): String {
@@ -169,11 +187,7 @@ fun OrderSummaryCard(
             }
 
             val paymentLabelRes =
-                if (order.paymentStatus == PaymentStatus.PAID) {
-                    R.string.order_payment_paid
-                } else {
-                    R.string.order_payment_unpaid
-                }
+                orderPaymentStatusLabelRes(order.paymentMethod, order.paymentStatus)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

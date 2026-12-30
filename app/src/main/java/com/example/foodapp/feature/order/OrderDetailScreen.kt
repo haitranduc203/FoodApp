@@ -1,6 +1,12 @@
 package com.example.foodapp.feature.order
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +27,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -31,7 +38,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,8 +45,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,21 +72,29 @@ import com.example.foodapp.R
 import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.core.ui.components.EmptyStateView
 import com.example.foodapp.core.ui.components.ErrorStateView
+import com.example.foodapp.core.ui.components.FoodAppAnimatedSnackbarHost
 import com.example.foodapp.core.ui.components.FoodAppBanner
 import com.example.foodapp.core.ui.components.FoodAppPrimaryButton
 import com.example.foodapp.core.ui.components.FoodAppScreenHeader
 import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.LoadingStateView
+import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
+import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
+import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
+import com.example.foodapp.core.ui.motion.MotionSessionKey
 import com.example.foodapp.domain.model.OrderItem
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderStatusEvent
 import com.example.foodapp.domain.model.OrderTransitionRules
 import com.example.foodapp.domain.model.PaymentStatus
 import com.example.foodapp.domain.model.UserRole
+import com.example.foodapp.feature.checkout.foodAppHorizontalShake
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Composable
 fun OrderDetailRoute(
@@ -156,10 +172,13 @@ fun OrderDetailScreen(
     onConfirmReorder: () -> Unit = {},
     onDismissReorder: () -> Unit = {},
 ) {
+    val motionConfig = LocalFoodAppMotion.current
     Scaffold(
         containerColor = colorResource(R.color.black2),
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            FoodAppAnimatedSnackbarHost(hostState = snackbarHostState, motionConfig = motionConfig)
+        },
         topBar = {
             FoodAppScreenHeader(
                 title = stringResource(R.string.order_detail_title),
@@ -206,6 +225,8 @@ fun OrderDetailScreen(
             is OrderDetailUiState.Content -> {
                 OrderDetailContent(
                     content = uiState,
+                    snackbarHostState = snackbarHostState,
+                    motionConfig = motionConfig,
                     onBackToHome = onBackToHome,
                     onConfirmTransition = onConfirmTransition,
                     onConfirmTransitionWithContext = onConfirmTransitionWithContext,
@@ -234,6 +255,8 @@ fun OrderDetailScreen(
 @Composable
 private fun OrderDetailContent(
     content: OrderDetailUiState.Content,
+    snackbarHostState: SnackbarHostState,
+    motionConfig: FoodAppMotionConfig,
     onBackToHome: () -> Unit,
     onConfirmTransition: (OrderStatus, String) -> Unit,
     onConfirmTransitionWithContext:
@@ -252,11 +275,21 @@ private fun OrderDetailContent(
     onRequestReorder: (() -> Unit)? = null,
 ) {
     val order = content.order
+    val resources = LocalResources.current
+    val coroutineScope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val formattedCreatedAt = remember(order.createdAt) { formatVietnamDateTime(order.createdAt) }
     val formattedPaidAt = remember(order.paidAt) { order.paidAt?.let(::formatVietnamDateTime) }
     val formattedCompletedAt =
         remember(order.completedAt) { order.completedAt?.let(::formatVietnamDateTime) }
     val totalQuantity = remember(order.items) { order.items.sumOf { it.quantity } }
+    val sessionKey =
+        remember(content.viewerUid, content.viewerRole, content.sessionGeneration) {
+            MotionSessionKey(
+                ownerKey = "${content.viewerRole.name}:${content.viewerUid}",
+                sessionGeneration = content.sessionGeneration,
+            )
+        }
 
     var pendingDialogOrderId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDialogFromStatusName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -266,6 +299,8 @@ private fun OrderDetailContent(
     var pendingDialogSessionGen by rememberSaveable { mutableStateOf<Long?>(null) }
     var dialogReason by rememberSaveable { mutableStateOf("") }
     var dialogReasonError by rememberSaveable { mutableStateOf(false) }
+    var dialogReasonShakeCount by remember { mutableIntStateOf(0) }
+    var activeSnackbarJob by remember { mutableStateOf<Job?>(null) }
 
     fun dismissTransitionDialog() {
         pendingDialogOrderId = null
@@ -276,6 +311,15 @@ private fun OrderDetailContent(
         pendingDialogSessionGen = null
         dialogReason = ""
         dialogReasonError = false
+    }
+
+    fun showTransientSnackbar(message: String) {
+        activeSnackbarJob?.cancel()
+        snackbarHostState.currentSnackbarData?.dismiss()
+        activeSnackbarJob =
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
+            }
     }
 
     val pendingDialogTarget =
@@ -305,8 +349,23 @@ private fun OrderDetailContent(
         content.allowedActions,
     ) {
         if (pendingDialogTargetName != null && !isDialogContextValid) {
+            val sameViewerOrder =
+                pendingDialogOrderId == order.orderId &&
+                    pendingDialogViewerUid == content.viewerUid &&
+                    pendingDialogSessionGen == content.sessionGeneration
             dismissTransitionDialog()
+            if (sameViewerOrder) {
+                showTransientSnackbar(
+                    resources.getString(R.string.order_tracking_dialog_invalidated_notice)
+                )
+            }
         }
+    }
+
+    // Surface feedback transitions smoothly in SnackbarHost without losing the accessible banner.
+    LaunchedEffect(content.feedbackMessageResId, content.isFeedbackError) {
+        val msgRes = content.feedbackMessageResId ?: return@LaunchedEffect
+        showTransientSnackbar(resources.getString(msgRes))
     }
 
     val terminalReason =
@@ -319,6 +378,7 @@ private fun OrderDetailContent(
         }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.testTag("order_detail_content"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -380,7 +440,7 @@ private fun OrderDetailContent(
                             color = Color.White.copy(alpha = 0.72f),
                             fontSize = 12.sp,
                         )
-                        OrderStatusPill(status = order.status)
+                        OrderStatusPill(status = order.status, motionConfig = motionConfig)
                     }
                     Text(
                         text = order.orderId,
@@ -525,7 +585,7 @@ private fun OrderDetailContent(
             }
         }
 
-        item(key = "order_timeline") {
+        item(key = "order_timeline", contentType = "order_timeline") {
             Surface(
                 color = colorResource(R.color.black3),
                 shape = RoundedCornerShape(14.dp),
@@ -533,12 +593,18 @@ private fun OrderDetailContent(
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    OrderTrackingStepperCard(
+                        order = order,
+                        sessionKey = sessionKey,
+                        motionConfig = motionConfig,
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
                     Text(
                         text = stringResource(R.string.order_detail_section_timeline),
                         color = Color.White,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     for (event in order.statusHistory) {
@@ -767,7 +833,13 @@ private fun OrderDetailContent(
                                     focusedLabelColor = colorResource(R.color.orange),
                                     unfocusedLabelColor = Color.White.copy(alpha = 0.7f),
                                 ),
-                            modifier = Modifier.fillMaxWidth().testTag("order_reason_input"),
+                            modifier =
+                                Modifier.fillMaxWidth()
+                                    .foodAppHorizontalShake(
+                                        triggerCount = dialogReasonShakeCount,
+                                        motionConfig = motionConfig,
+                                    )
+                                    .testTag("order_reason_input"),
                         )
                     }
                 }
@@ -795,6 +867,7 @@ private fun OrderDetailContent(
                         val trimmed = OrderTransitionRules.normalizeReason(dialogReason)
                         if (requiresReason && trimmed.isEmpty()) {
                             dialogReasonError = true
+                            dialogReasonShakeCount++
                             return@Button
                         }
                         dismissTransitionDialog()
@@ -842,28 +915,50 @@ private fun OrderDetailContent(
 }
 
 @Composable
-private fun OrderStatusPill(status: OrderStatus) {
-    val bgColor =
-        when (status) {
-            OrderStatus.PENDING -> colorResource(R.color.orange)
-            OrderStatus.CONFIRMED,
-            OrderStatus.PREPARING,
-            OrderStatus.DELIVERING,
-            OrderStatus.COMPLETED -> colorResource(R.color.green)
-            OrderStatus.CANCELLED,
-            OrderStatus.REJECTED,
-            OrderStatus.DELIVERY_FAILED -> Color(0xFFE57373)
-        }
-    Text(
-        text = stringResource(orderStatusLabelRes(status)),
-        color = Color.Black,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Bold,
-        modifier =
-            Modifier.background(bgColor, RoundedCornerShape(50.dp))
-                .padding(horizontal = 10.dp, vertical = 4.dp)
-                .testTag("order_detail_status_badge"),
-    )
+private fun OrderStatusPill(
+    status: OrderStatus,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
+) {
+    AnimatedContent(
+        targetState = status,
+        transitionSpec = {
+            if (!motionConfig.isMotionEnabled) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                fadeIn(
+                    motionConfig.tweenSpec(durationMillis = FoodAppMotionDurations.SELECTION_MIN_MS)
+                ) togetherWith
+                    fadeOut(
+                        motionConfig.tweenSpec(
+                            durationMillis = FoodAppMotionDurations.PRESS_FEEDBACK_MS
+                        )
+                    )
+            }
+        },
+        label = "order_detail_status_pill",
+    ) { currentStatus ->
+        val bgColor =
+            when (currentStatus) {
+                OrderStatus.PENDING -> colorResource(R.color.orange)
+                OrderStatus.CONFIRMED,
+                OrderStatus.PREPARING,
+                OrderStatus.DELIVERING,
+                OrderStatus.COMPLETED -> colorResource(R.color.green)
+                OrderStatus.CANCELLED,
+                OrderStatus.REJECTED,
+                OrderStatus.DELIVERY_FAILED -> Color(0xFFE57373)
+            }
+        Text(
+            text = stringResource(orderStatusLabelRes(currentStatus)),
+            color = Color.Black,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier =
+                Modifier.background(bgColor, RoundedCornerShape(50.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .testTag("order_detail_status_badge"),
+        )
+    }
 }
 
 @Composable

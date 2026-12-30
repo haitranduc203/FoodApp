@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -23,11 +24,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -36,6 +39,11 @@ import com.example.foodapp.core.ui.components.EmptyStateView
 import com.example.foodapp.core.ui.components.ErrorStateView
 import com.example.foodapp.core.ui.components.FoodAppScreenHeader
 import com.example.foodapp.core.ui.components.LoadingStateView
+import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
+import com.example.foodapp.core.ui.motion.FoodAppMotionEasings
+import com.example.foodapp.core.ui.motion.FoodAppMotionSprings
+import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
+import com.example.foodapp.core.ui.motion.MotionSessionKey
 import com.example.foodapp.feature.order.OrderSummaryCard
 
 @Composable
@@ -43,12 +51,14 @@ fun AdminOrdersRoute(
     onBackClick: () -> Unit,
     onOpenOrderDetail: (String) -> Unit,
     onSelectAdminTab: ((AdminNavTab) -> Unit)? = null,
+    sessionKey: MotionSessionKey = MotionSessionKey(ownerKey = "admin", sessionGeneration = 0L),
     viewModel: AdminOrdersViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     AdminOrdersScreen(
         uiState = uiState,
+        sessionKey = sessionKey,
         onBackClick = onBackClick,
         onSelectFilter = viewModel::selectFilter,
         onSearchQueryChanged = viewModel::onSearchQueryChanged,
@@ -67,7 +77,10 @@ fun AdminOrdersScreen(
     onRetry: () -> Unit,
     onOpenOrderDetail: (String) -> Unit,
     onSelectAdminTab: ((AdminNavTab) -> Unit)? = null,
+    sessionKey: MotionSessionKey = MotionSessionKey(ownerKey = "admin", sessionGeneration = 0L),
 ) {
+    val motionConfig = LocalFoodAppMotion.current
+    val shouldAnimateWithinSession = motionConfig.isMotionEnabled
     Scaffold(
         containerColor = colorResource(R.color.black2),
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
@@ -181,23 +194,56 @@ fun AdminOrdersScreen(
                             modifier = Modifier.fillMaxSize().testTag("admin_orders_empty"),
                         )
                     } else {
-                        LazyColumn(
-                            contentPadding =
-                                PaddingValues(
-                                    start = 16.dp,
-                                    end = 16.dp,
-                                    top = 8.dp,
-                                    bottom = 24.dp,
-                                ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize().testTag("admin_orders_list"),
-                        ) {
-                            items(items = uiState.filteredOrders, key = { it.orderId }) { order ->
-                                OrderSummaryCard(
-                                    order = order,
-                                    showRecipientInfo = true,
-                                    onClick = { onOpenOrderDetail(order.orderId) },
-                                )
+                        key(sessionKey.ownerKey, sessionKey.sessionGeneration) {
+                            val listState = rememberLazyListState()
+                            LazyColumn(
+                                state = listState,
+                                contentPadding =
+                                    PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 8.dp,
+                                        bottom = 24.dp,
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize().testTag("admin_orders_list"),
+                            ) {
+                                items(
+                                    items = uiState.filteredOrders,
+                                    key = { it.orderId },
+                                    contentType = { "order_summary" },
+                                ) { order ->
+                                    val itemModifier =
+                                        if (shouldAnimateWithinSession) {
+                                            Modifier.animateItem(
+                                                fadeInSpec =
+                                                    motionConfig.tweenSpec(
+                                                        durationMillis =
+                                                            FoodAppMotionDurations
+                                                                .CONTENT_TRANSITION_MIN_MS,
+                                                        easing = FoodAppMotionEasings.Enter,
+                                                    ),
+                                                placementSpec =
+                                                    motionConfig.springSpec<IntOffset>(
+                                                        preset = FoodAppMotionSprings.Spatial
+                                                    ),
+                                                fadeOutSpec =
+                                                    motionConfig.tweenSpec(
+                                                        durationMillis =
+                                                            FoodAppMotionDurations.SELECTION_MIN_MS,
+                                                        easing = FoodAppMotionEasings.Exit,
+                                                    ),
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    OrderSummaryCard(
+                                        order = order,
+                                        showRecipientInfo = true,
+                                        onClick = { onOpenOrderDetail(order.orderId) },
+                                        modifier = itemModifier,
+                                    )
+                                }
                             }
                         }
                     }

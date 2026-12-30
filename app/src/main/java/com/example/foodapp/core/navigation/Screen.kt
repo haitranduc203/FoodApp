@@ -32,6 +32,12 @@ sealed class Screen(val route: String) {
 
     data object Orders : Screen("orders")
 
+    data object OrderSuccess : Screen("orders/{orderId}/success") {
+        const val ARG_ORDER_ID = "orderId"
+
+        fun path(orderId: String): String = "orders/${encodeNavArg(orderId)}/success"
+    }
+
     data object OrderDetail : Screen("orders/{orderId}") {
         const val ARG_ORDER_ID = "orderId"
 
