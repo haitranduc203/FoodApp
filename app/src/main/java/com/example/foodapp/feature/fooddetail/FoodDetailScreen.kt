@@ -81,6 +81,7 @@ import com.example.foodapp.core.ui.components.StoreSettingsLoadingBanner
 import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
 import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
 import com.example.foodapp.core.ui.motion.FoodAppMotionEasings
+import com.example.foodapp.core.ui.motion.FoodSharedImageOrigin
 import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
 import com.example.foodapp.core.ui.motion.LocalNavAnimatedVisibilityScope
 import com.example.foodapp.core.ui.motion.LocalSharedTransitionScope
@@ -101,6 +102,7 @@ fun FoodDetailRoute(
     onOpenCart: () -> Unit = {},
     onFavoriteClick: (() -> Unit)? = null,
     onRequireLoginForFavorite: () -> Unit = {},
+    sharedImageOrigin: String = FoodSharedImageOrigin.DEFAULT,
     viewModel: FoodDetailViewModel = hiltViewModel(),
 ) {
     val foodDetailState by viewModel.foodDetailState.collectAsStateWithLifecycle()
@@ -198,6 +200,7 @@ fun FoodDetailRoute(
         onRetryCartSession = viewModel::retryCartSession,
         snackbarHostState = snackbarHostState,
         addedToCartEvent = latestAddedToCartEvent,
+        sharedImageOrigin = sharedImageOrigin,
     )
 }
 
@@ -232,6 +235,7 @@ fun FoodDetailScreen(
     onRetryCartSession: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     addedToCartEvent: FoodDetailEvent.AddedToCart? = null,
+    sharedImageOrigin: String = FoodSharedImageOrigin.DEFAULT,
 ) {
     when (foodDetailState) {
         is FoodDetailUiState.Loading -> {
@@ -418,6 +422,7 @@ fun FoodDetailScreen(
                             motionConfig = motionConfig,
                             sharedTransitionScope = sharedTransitionScope,
                             animatedVisibilityScope = animatedVisibilityScope,
+                            sharedImageOrigin = sharedImageOrigin,
                             onHeroBoundsPlaced = { rect -> boundsHolder.heroBounds = rect },
                             onCartBoundsPlaced = { rect, visible ->
                                 boundsHolder.cartBounds = rect

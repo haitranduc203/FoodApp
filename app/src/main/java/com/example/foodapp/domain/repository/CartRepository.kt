@@ -139,7 +139,12 @@ interface CartRepository {
         isWriteStillValid: () -> Boolean = { true },
     ): CartOperationResult<CartItem>
 
-    suspend fun removeItem(owner: CartOwner, cartItemId: Long): CartOperationResult<Unit>
+    /**
+     * Atomically reads and deletes the cart item identified by [cartItemId] for [owner] inside a
+     * single Room transaction, returning the exact deleted [CartItem] snapshot so callers (e.g.
+     * Undo) never rely on potentially stale UI state.
+     */
+    suspend fun removeItem(owner: CartOwner, cartItemId: Long): CartOperationResult<CartItem>
 
     suspend fun clearCart(owner: CartOwner): CartOperationResult<Int>
 

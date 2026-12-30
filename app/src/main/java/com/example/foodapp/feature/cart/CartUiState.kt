@@ -99,6 +99,8 @@ data class CartUndoCandidate(
     val expectedUnitPriceVnd: Long,
     val quantity: Int,
     val note: String,
+    val undoEpoch: Long = 0L,
+    val providerSessionGeneration: Long = 0L,
 )
 
 sealed interface CartEvent {

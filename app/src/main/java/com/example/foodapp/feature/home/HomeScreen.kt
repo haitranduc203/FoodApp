@@ -86,7 +86,6 @@ import com.example.foodapp.core.ui.VndFormatter
 import com.example.foodapp.core.ui.components.EmptyStateView
 import com.example.foodapp.core.ui.components.ErrorStateView
 import com.example.foodapp.core.ui.components.FoodAppAnimatedSnackbarHost
-import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.MenuSyncBanner
 import com.example.foodapp.core.ui.components.foodAppPressScale
 import com.example.foodapp.core.ui.components.foodAppShimmer
@@ -94,10 +93,11 @@ import com.example.foodapp.core.ui.components.rememberShimmerProgress
 import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
 import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
 import com.example.foodapp.core.ui.motion.FoodAppMotionSprings
+import com.example.foodapp.core.ui.motion.FoodSharedAsyncImage
+import com.example.foodapp.core.ui.motion.FoodSharedImageOrigin
 import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
 import com.example.foodapp.core.ui.motion.LocalNavAnimatedVisibilityScope
 import com.example.foodapp.core.ui.motion.LocalSharedTransitionScope
-import com.example.foodapp.core.ui.motion.foodAppSharedFoodImage
 import com.example.foodapp.core.ui.theme.FoodAppTheme
 import com.example.foodapp.domain.model.BestSellingFoodItem
 import com.example.foodapp.domain.model.Category
@@ -111,6 +111,7 @@ import kotlinx.coroutines.launch
 fun HomeRoute(
     onOpenItems: (id: String, title: String) -> Unit,
     onOpenDetail: (foodId: String) -> Unit,
+    onOpenDetailFromOrigin: ((foodId: String, origin: String) -> Unit)? = null,
     selectedBottomTab: String = BOTTOM_NAV_HOME,
     onOpenSearch: () -> Unit = {},
     onOpenCart: () -> Unit = {},
@@ -157,6 +158,7 @@ fun HomeRoute(
         selectedBottomTab = selectedBottomTab,
         onOpenItems = onOpenItems,
         onOpenDetail = onOpenDetail,
+        onOpenDetailFromOrigin = onOpenDetailFromOrigin,
         onOpenSearch = onOpenSearch,
         onOpenCart = onOpenCart,
         onOpenFavorites = onOpenFavorites,
@@ -219,6 +221,7 @@ fun HomeScreen(
     onRetryCategories: () -> Unit,
     onRetryFeaturedFoods: () -> Unit,
     onRetryStoreSettings: () -> Unit,
+    onOpenDetailFromOrigin: ((foodId: String, origin: String) -> Unit)? = null,
     selectedBottomTab: String = BOTTOM_NAV_HOME,
     onOpenSearch: () -> Unit = {},
     onOpenCart: () -> Unit = {},
@@ -332,10 +335,13 @@ fun HomeScreen(
                     .padding(paddingValues)
                     .testTag("home_pull_refresh_box"),
         ) {
-            val featuredFoodIds =
-                remember(displayedFeaturedFoods) {
-                    displayedFeaturedFoods.mapTo(HashSet(displayedFeaturedFoods.size)) { it.id }
+            val openDetailForOrigin: (String, String) -> Unit = { foodId, origin ->
+                if (onOpenDetailFromOrigin != null) {
+                    onOpenDetailFromOrigin(foodId, origin)
+                } else {
+                    onOpenDetail(foodId)
                 }
+            }
 
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
@@ -402,14 +408,15 @@ fun HomeScreen(
                     ) {
                         HomeBestSellingSection(
                             items = bestSellingFoods,
-                            excludedSharedElementIds = featuredFoodIds,
                             cardBgColor = cardBgColor,
                             greenColor = greenColor,
                             orangeColor = orangeColor,
                             motionConfig = motionConfig,
                             sharedTransitionScope = sharedTransitionScope,
                             animatedVisibilityScope = animatedVisibilityScope,
-                            onOpenDetail = onOpenDetail,
+                            onOpenDetail = { foodId ->
+                                openDetailForOrigin(foodId, FoodSharedImageOrigin.HOME_BEST_SELLING)
+                            },
                         )
                     }
                 }
@@ -506,7 +513,12 @@ fun HomeScreen(
                             ) { food ->
                                 FoodItemCardGrid(
                                     item = food,
-                                    onClick = { onOpenDetail(food.id) },
+                                    onClick = {
+                                        openDetailForOrigin(
+                                            food.id,
+                                            FoodSharedImageOrigin.HOME_FEATURED,
+                                        )
+                                    },
                                     isFavorite = food.id in favoriteFoodIds,
                                     isFavoriteBusy = food.id in busyFavoriteFoodIds,
                                     motionConfig = motionConfig,
@@ -518,14 +530,16 @@ fun HomeScreen(
                                     favRemoveCd = favRemoveCd,
                                     sharedTransitionScope = sharedTransitionScope,
                                     animatedVisibilityScope = animatedVisibilityScope,
+                                    sharedImageOrigin = FoodSharedImageOrigin.HOME_FEATURED,
                                     onToggleFavorite =
                                         onToggleFavorite?.let { toggle -> { toggle(food.id) } },
                                     modifier =
-                                        Modifier.animateItem(
-                                            fadeInSpec = itemFadeSpec,
-                                            placementSpec = itemPlacementSpec,
-                                            fadeOutSpec = itemFadeSpec,
-                                        ),
+                                        Modifier.testTag("home_featured_card_${food.id}")
+                                            .animateItem(
+                                                fadeInSpec = itemFadeSpec,
+                                                placementSpec = itemPlacementSpec,
+                                                fadeOutSpec = itemFadeSpec,
+                                            ),
                                 )
                             }
                         }
@@ -842,7 +856,6 @@ private fun HomeFoodsGridSkeleton(
 @Composable
 private fun HomeBestSellingSection(
     items: List<BestSellingFoodItem>,
-    excludedSharedElementIds: Set<String> = emptySet(),
     cardBgColor: Color,
     greenColor: Color,
     orangeColor: Color,
@@ -918,29 +931,18 @@ private fun HomeBestSellingSection(
                             .padding(bottom = 8.dp)
                 ) {
                     Box(modifier = Modifier.fillMaxWidth().height(98.dp)) {
-                        val attachShared = food.id !in excludedSharedElementIds
-                        FoodAsyncImage(
+                        FoodSharedAsyncImage(
+                            foodId = food.id,
                             imagePath = food.imagePath,
                             contentDescription = food.name,
                             contentScale = ContentScale.Crop,
-                            modifier =
-                                Modifier.fillMaxWidth()
-                                    .height(98.dp)
-                                    .then(
-                                        if (attachShared) {
-                                            Modifier.foodAppSharedFoodImage(
-                                                foodId = food.id,
-                                                imagePath = food.imagePath,
-                                                sharedTransitionScope = sharedTransitionScope,
-                                                animatedVisibilityScope = animatedVisibilityScope,
-                                                motionConfig = motionConfig,
-                                                deferUntilVisible = true,
-                                            )
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
-                                    .clip(BestSellingImageShape),
+                            origin = FoodSharedImageOrigin.HOME_BEST_SELLING,
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            motionConfig = motionConfig,
+                            deferUntilVisible = true,
+                            modifier = Modifier.fillMaxWidth().height(98.dp),
+                            afterSharedModifier = Modifier.clip(BestSellingImageShape),
                         )
                         Text(
                             text = stringResource(R.string.food_sold_count_badge, entry.soldCount),

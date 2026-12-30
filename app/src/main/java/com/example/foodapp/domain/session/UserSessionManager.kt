@@ -46,8 +46,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+private val DEFAULT_SESSION_GENERATION_FLOW: StateFlow<Long> = MutableStateFlow(0L)
+
 interface SessionStateProvider {
     val sessionState: StateFlow<UserSessionState>
+
+    val sessionGenerationFlow: StateFlow<Long>
+        get() = DEFAULT_SESSION_GENERATION_FLOW
 
     val cartIsolationState: StateFlow<CartIsolationState>
         get() = MutableStateFlow(CartIsolationState.Clear)
@@ -189,7 +194,7 @@ internal constructor(
 
     private val transitionMutex = Mutex()
     private val _sessionGenerationFlow = MutableStateFlow(0L)
-    val sessionGenerationFlow: StateFlow<Long> = _sessionGenerationFlow.asStateFlow()
+    override val sessionGenerationFlow: StateFlow<Long> = _sessionGenerationFlow.asStateFlow()
     private val latestAuthSuccessGen = AtomicLong(0L)
     private val pendingSignOutGen = AtomicLong(0L)
     private val pendingSignOutUid = AtomicReference<String?>(null)

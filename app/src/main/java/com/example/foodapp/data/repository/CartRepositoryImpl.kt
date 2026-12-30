@@ -762,7 +762,10 @@ internal constructor(
         }
     }
 
-    override suspend fun removeItem(owner: CartOwner, cartItemId: Long): CartOperationResult<Unit> {
+    override suspend fun removeItem(
+        owner: CartOwner,
+        cartItemId: Long,
+    ): CartOperationResult<CartItem> {
         if (cartItemId <= 0L) {
             return CartOperationResult.NotFound
         }
@@ -772,12 +775,19 @@ internal constructor(
                 requireActiveIfGuest(owner)?.let {
                     return@run it
                 }
+                val existing =
+                    cartDao.findByIdAndOwner(cartItemId, ownerKey)
+                        ?: return@run CartOperationResult.NotFound
                 val deleted = cartDao.deleteByIdAndOwner(cartItemId, ownerKey)
                 if (deleted == 0) {
-                    CartOperationResult.NotFound
-                } else {
-                    CartOperationResult.Success(Unit)
+                    return@run CartOperationResult.NotFound
                 }
+                if (deleted != 1) {
+                    throw IllegalStateException(
+                        "Expected 1 deleted row for cartItemId=$cartItemId, got $deleted"
+                    )
+                }
+                CartOperationResult.Success(CartEntityMapper.toDomain(existing))
             }
         } catch (e: CancellationException) {
             throw e

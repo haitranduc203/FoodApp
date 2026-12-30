@@ -3,12 +3,15 @@ package com.example.foodapp.feature.cart
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.StoreSettingsUiState
 import com.example.foodapp.data.mapper.SchemaMappingException
+import com.example.foodapp.domain.model.AuthUser
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.FoodVerificationResult
 import com.example.foodapp.domain.model.MenuSyncState
 import com.example.foodapp.domain.model.UnverifiedReason
+import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.repository.CartRepository
+import com.example.foodapp.domain.session.SessionStateProvider
 import com.example.foodapp.domain.usecase.CalculateCartEstimateUseCase
 import com.example.foodapp.domain.usecase.CalculateCartTotalUseCase
 import com.example.foodapp.domain.usecase.CartShippingEstimateStatus
@@ -19,6 +22,7 @@ import com.example.foodapp.testutil.MainDispatcherRule
 import com.example.foodapp.testutil.TestMenuFixtures
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -41,15 +45,26 @@ class CartViewModelTest {
     private fun TestScope.createViewModel(
         cartRepo: CartRepository,
         foodRepo: FakeFoodRepository,
+        session: SessionStateProvider? = null,
     ): CartViewModel {
         val totalUseCase = CalculateCartTotalUseCase()
         val observer =
-            ObserveActiveGuestCartUseCase(
-                cartRepository = cartRepo,
-                calculateCartTotalUseCase = totalUseCase,
-                applicationScope = backgroundScope,
-                stopTimeoutMillis = 0L,
-            )
+            if (session != null) {
+                ObserveActiveGuestCartUseCase(
+                    cartRepository = cartRepo,
+                    calculateCartTotalUseCase = totalUseCase,
+                    applicationScope = backgroundScope,
+                    stopTimeoutMillis = 0L,
+                    sessionStateProvider = session,
+                )
+            } else {
+                ObserveActiveGuestCartUseCase(
+                    cartRepository = cartRepo,
+                    calculateCartTotalUseCase = totalUseCase,
+                    applicationScope = backgroundScope,
+                    stopTimeoutMillis = 0L,
+                )
+            }
         return CartViewModel(
             cartRepository = cartRepo,
             foodRepository = foodRepo,
@@ -1505,6 +1520,267 @@ class CartViewModelTest {
             runCurrent()
             assertEquals(96, cartRepo.getCartSnapshot(guest).single().quantity)
             assertTrue(vm.uiState.value.actionMessage is CartActionMessage.QuantityLimitExceeded)
+
+            uiJob.cancel()
+            eventJob.cancel()
+        }
+
+    @Test
+    fun task1121_p201_undoRestoresActualDeletedSnapshot_afterConcurrentQuantityNoteAndPriceMutation() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val pizza89k = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
+            val pizza95k = pizza89k.copy(priceVnd = 95_000L)
+            val foodRepo = verifiedFoodRepo(pizza89k)
+            val cartRepo = FakeCartRepository()
+            val guest = cartRepo.setActiveGuestDirect("guest_p201")
+            val line = cartRepo.seedItem(guest, pizza89k, quantity = 2, note = "Ít cay")
+            cartRepo.seedItem(guest, pizza89k, quantity = 1, note = "Second")
+
+            val vm = createViewModel(cartRepo, foodRepo)
+            val events = mutableListOf<CartEvent>()
+            val uiJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.uiState.collect {}
+                }
+            val eventJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.events.collect { events.add(it) }
+                }
+            runCurrent()
+
+            // Concurrent storage updates happen BEFORE removeItem executes its transaction
+            // while uiState still reflects stale quantity=2, note="Ít cay", price=89_000.
+            cartRepo.adjustItemQuantity(guest, line.id, -1, null, null) { true }
+            cartRepo.updateItemNote(guest, line.id, "Không hành", rejectIfMergedPriceDiffers = true)
+            cartRepo.updateItemPriceSnapshot(guest, line.id, 89_000L, pizza95k) { true }
+            foodRepo.emitFoods(DataStreamState.Success(listOf(pizza95k)))
+
+            vm.removeItem(line.id)
+            runCurrent()
+
+            val candidate =
+                events.filterIsInstance<CartEvent.ItemRemovedUndoable>().single().candidate
+            assertEquals(1, candidate.quantity)
+            assertEquals("Không hành", candidate.note)
+            assertEquals(95_000L, candidate.expectedUnitPriceVnd)
+            assertEquals(guest, candidate.owner)
+
+            vm.undoRemoveItem(candidate)
+            runCurrent()
+
+            val restored = cartRepo.getCartSnapshot(guest).single { it.note == "Không hành" }
+            assertEquals(1, restored.quantity)
+            assertEquals(95_000L, restored.unitPriceVnd)
+            assertEquals(guest, restored.owner)
+
+            uiJob.cancel()
+            eventJob.cancel()
+        }
+
+    @Test
+    fun task1121_p202_clearAllInvalidatesPendingCandidate_inFlightUndo_andConcurrentRemove() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
+            val foodRepo = verifiedFoodRepo(pizza)
+            val cartRepo = FakeCartRepository()
+            val guest = cartRepo.setActiveGuestDirect("guest_p202")
+            val lineA = cartRepo.seedItem(guest, pizza, quantity = 2, note = "A")
+            cartRepo.seedItem(guest, pizza, quantity = 1, note = "B")
+
+            val vm = createViewModel(cartRepo, foodRepo)
+            val events = mutableListOf<CartEvent>()
+            val uiJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.uiState.collect {}
+                }
+            val eventJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.events.collect { events.add(it) }
+                }
+            runCurrent()
+
+            // Case 1: Undo suspended at Firebase verify -> Clear All succeeds -> late verify
+            // returns
+            vm.removeItem(lineA.id)
+            runCurrent()
+            val c1 = events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+            val verifyGate = CompletableDeferred<FoodVerificationResult>()
+            foodRepo.onVerifyFoodForCart = { verifyGate.await() }
+            vm.undoRemoveItem(c1)
+            runCurrent()
+            assertEquals(1, foodRepo.verifyFoodCallCount)
+
+            vm.requestClearAllConfirmation()
+            vm.confirmClearAll()
+            runCurrent()
+            assertEquals(0, vm.uiState.value.totalBadgeQuantity)
+            assertTrue(events.any { it is CartEvent.DismissUndoSnackbar })
+
+            verifyGate.complete(FoodVerificationResult.Orderable(pizza))
+            runCurrent()
+            assertEquals(0, vm.uiState.value.totalBadgeQuantity)
+            assertTrue(cartRepo.getCartSnapshot(guest).isEmpty())
+
+            // Case 2: Undo already past Firebase verify, paused right inside storage addItem ->
+            // Clear All runs -> addItem isWriteStillValid aborts!
+            foodRepo.onVerifyFoodForCart = null
+            val lineC = cartRepo.seedItem(guest, pizza, quantity = 3, note = "C")
+            cartRepo.seedItem(guest, pizza, quantity = 1, note = "D")
+            runCurrent()
+            vm.removeItem(lineC.id)
+            runCurrent()
+            val c2 = events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+
+            val addGate = CompletableDeferred<Unit>()
+            cartRepo.onAddItemHook = { addGate.await() }
+            vm.undoRemoveItem(c2)
+            runCurrent()
+
+            vm.requestClearAllConfirmation()
+            vm.confirmClearAll()
+            runCurrent()
+            addGate.complete(Unit)
+            runCurrent()
+            cartRepo.onAddItemHook = null
+            assertEquals(0, vm.uiState.value.totalBadgeQuantity)
+            assertTrue(cartRepo.getCartSnapshot(guest).isEmpty())
+
+            // Case 3: Pending candidate (not tapped yet) + Clear All -> late undo callback ignored
+            val lineE = cartRepo.seedItem(guest, pizza, quantity = 2, note = "E")
+            cartRepo.seedItem(guest, pizza, quantity = 1, note = "F")
+            runCurrent()
+            vm.removeItem(lineE.id)
+            runCurrent()
+            val c3 = events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+            vm.requestClearAllConfirmation()
+            vm.confirmClearAll()
+            runCurrent()
+            vm.undoRemoveItem(c3)
+            runCurrent()
+            assertEquals(0, vm.uiState.value.totalBadgeQuantity)
+            assertTrue(cartRepo.getCartSnapshot(guest).isEmpty())
+
+            // Case 4: Concurrent removeItem paused in storage when Clear All executes must NOT
+            // publish a post-clear Undo candidate.
+            val lineG = cartRepo.seedItem(guest, pizza, quantity = 2, note = "G")
+            cartRepo.seedItem(guest, pizza, quantity = 1, note = "H")
+            runCurrent()
+            val undoCountBefore = events.count { it is CartEvent.ItemRemovedUndoable }
+            val removeGate = CompletableDeferred<Unit>()
+            cartRepo.onRemoveItemHook = { removeGate.await() }
+            vm.removeItem(lineG.id)
+            runCurrent()
+            vm.requestClearAllConfirmation()
+            vm.confirmClearAll()
+            runCurrent()
+            removeGate.complete(Unit)
+            runCurrent()
+            cartRepo.onRemoveItemHook = null
+            assertEquals(undoCountBefore, events.count { it is CartEvent.ItemRemovedUndoable })
+            assertTrue(cartRepo.getCartSnapshot(guest).isEmpty())
+
+            uiJob.cancel()
+            eventJob.cancel()
+        }
+
+    @Test
+    fun task1121_p203_undoInvalidatedAcrossUnavailable_sameUidRelogin_guestSwitch_andStoppedCollector() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val pizza = TestMenuFixtures.food(id = "food_001", priceVnd = 89_000L)
+            val foodRepo = verifiedFoodRepo(pizza)
+            val cartRepo = FakeCartRepository()
+            val customerA = UserSessionState.Customer(AuthUser("uid_a", "a@example.test"))
+            val customerB = UserSessionState.Customer(AuthUser("uid_b", "b@example.test"))
+            val sessionFlow = MutableStateFlow<UserSessionState>(customerA)
+            val genFlow = MutableStateFlow(1L)
+            val sessionProvider =
+                object : SessionStateProvider {
+                    override val sessionState = sessionFlow
+                    override val sessionGenerationFlow = genFlow
+                }
+
+            val line1 = cartRepo.seedItem(customerA.cartOwner, pizza, quantity = 2, note = "N1")
+            val line2 = cartRepo.seedItem(customerA.cartOwner, pizza, quantity = 1, note = "Keep")
+
+            val vm = createViewModel(cartRepo, foodRepo, sessionProvider)
+            val events = mutableListOf<CartEvent>()
+            var uiJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.uiState.collect {}
+                }
+            val eventJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.events.collect { events.add(it) }
+                }
+            runCurrent()
+
+            // 1. A -> VerifyingRole -> A blocks BOTH stale candidate and in-flight Undo
+            vm.removeItem(line1.id)
+            runCurrent()
+            val staleAfterUnavailable =
+                events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+            val gate1 = CompletableDeferred<FoodVerificationResult>()
+            foodRepo.onVerifyFoodForCart = { gate1.await() }
+            vm.undoRemoveItem(staleAfterUnavailable)
+            runCurrent()
+
+            sessionFlow.value = UserSessionState.VerifyingRole(customerA.user)
+            runCurrent()
+            assertEquals(0, vm.uiState.value.totalBadgeQuantity)
+            sessionFlow.value = customerA
+            runCurrent()
+            assertEquals(1, vm.uiState.value.totalBadgeQuantity)
+
+            gate1.complete(FoodVerificationResult.Orderable(pizza))
+            vm.undoRemoveItem(staleAfterUnavailable) // double-tap / stale callback
+            runCurrent()
+            assertEquals(1, vm.uiState.value.totalBadgeQuantity)
+            assertEquals(
+                listOf(line2.id),
+                cartRepo.getCartSnapshot(customerA.cartOwner).map { it.id },
+            )
+
+            // 2. Fresh remove + undo on new verified session A works, then same-UID re-login
+            // (sessionGenerationFlow 1 -> 2) while UI collector is STOPPED blocks stale Undo!
+            foodRepo.onVerifyFoodForCart = null
+            val line3 = cartRepo.seedItem(customerA.cartOwner, pizza, quantity = 2, note = "N3")
+            runCurrent()
+            vm.removeItem(line3.id)
+            runCurrent()
+            val cBeforeRelogin =
+                events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+
+            // Stop UI collector (simulates backgrounding) while session re-authenticates same UID
+            uiJob.cancel()
+            runCurrent()
+            genFlow.value = 2L
+            runCurrent()
+
+            uiJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.uiState.collect {}
+                }
+            runCurrent()
+            vm.undoRemoveItem(cBeforeRelogin)
+            runCurrent()
+            assertEquals(1, vm.uiState.value.totalBadgeQuantity)
+
+            // 3. A -> Guest -> B blocks stale candidate from A and leaves B clean
+            val line4 = cartRepo.seedItem(customerA.cartOwner, pizza, quantity = 2, note = "N4")
+            runCurrent()
+            vm.removeItem(line4.id)
+            runCurrent()
+            val cFromA = events.filterIsInstance<CartEvent.ItemRemovedUndoable>().last().candidate
+            sessionFlow.value = UserSessionState.Guest
+            genFlow.value = 3L
+            runCurrent()
+            sessionFlow.value = customerB
+            genFlow.value = 4L
+            runCurrent()
+            vm.undoRemoveItem(cFromA)
+            runCurrent()
+            assertTrue(cartRepo.getCartSnapshot(customerB.cartOwner).isEmpty())
+            assertEquals(1, cartRepo.getCartSnapshot(customerA.cartOwner).size)
 
             uiJob.cancel()
             eventJob.cancel()

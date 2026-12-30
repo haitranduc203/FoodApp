@@ -46,12 +46,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.VndFormatter
-import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.foodAppFavoriteBounce
 import com.example.foodapp.core.ui.components.foodAppPressScale
 import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
+import com.example.foodapp.core.ui.motion.FoodSharedAsyncImage
+import com.example.foodapp.core.ui.motion.FoodSharedImageOrigin
 import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
-import com.example.foodapp.core.ui.motion.foodAppSharedFoodImage
 import com.example.foodapp.core.ui.theme.FoodAppTheme
 import com.example.foodapp.domain.model.Food
 import java.util.Locale
@@ -77,6 +77,7 @@ fun FoodItemCardGrid(
     favRemoveCd: String = stringResource(R.string.cd_favorite_remove),
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedImageOrigin: String = FoodSharedImageOrigin.HOME_FEATURED,
     onToggleFavorite: (() -> Unit)? = null,
 ) {
     val cardInteraction = remember { MutableInteractionSource() }
@@ -104,21 +105,17 @@ fun FoodItemCardGrid(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(modifier = Modifier.fillMaxWidth().height(110.dp)) {
-            FoodAsyncImage(
+            FoodSharedAsyncImage(
+                foodId = item.id,
                 imagePath = item.imagePath,
                 contentDescription = item.name,
-                modifier =
-                    Modifier.fillMaxWidth()
-                        .height(110.dp)
-                        .foodAppSharedFoodImage(
-                            foodId = item.id,
-                            imagePath = item.imagePath,
-                            sharedTransitionScope = sharedTransitionScope,
-                            animatedVisibilityScope = animatedVisibilityScope,
-                            motionConfig = motionConfig,
-                            deferUntilVisible = true,
-                        )
-                        .clip(FoodImageShape),
+                origin = sharedImageOrigin,
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+                motionConfig = motionConfig,
+                deferUntilVisible = true,
+                modifier = Modifier.fillMaxWidth().height(110.dp),
+                afterSharedModifier = Modifier.clip(FoodImageShape),
                 contentScale = ContentScale.Crop,
             )
             if (onToggleFavorite != null) {

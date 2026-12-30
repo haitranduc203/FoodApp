@@ -1,13 +1,18 @@
 package com.example.foodapp.core.ui.components
 
+import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.example.foodapp.BuildConfig
@@ -18,21 +23,43 @@ import java.net.URI
 
 private const val TAG = "FoodAsyncImage"
 
+internal fun foodImageSharedCacheKey(safeUri: String): String = "food_shared_img_$safeUri"
+
+internal fun isFoodImageInMemoryCache(context: Context, cacheKey: String): Boolean =
+    SingletonImageLoader.get(context).memoryCache?.get(MemoryCache.Key(cacheKey)) != null
+
 @Composable
 fun FoodAsyncImage(
     imagePath: String?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    memoryCacheKey: String? = null,
+    placeholderMemoryCacheKey: String? = null,
+    disableCrossfade: Boolean = false,
+    onImageReadyChanged: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val isMotionEnabled = LocalFoodAppMotion.current.isMotionEnabled
     val safeUri = remember(imagePath) { FoodMenuMapper.normalizeSafeImagePath(imagePath) }
+    val enableCrossfade = isMotionEnabled && !disableCrossfade
     val request =
-        remember(context, safeUri, isMotionEnabled) {
-            ImageRequest.Builder(context).data(safeUri).crossfade(isMotionEnabled).build()
+        remember(context, safeUri, enableCrossfade, memoryCacheKey, placeholderMemoryCacheKey) {
+            ImageRequest.Builder(context)
+                .data(safeUri)
+                .crossfade(enableCrossfade)
+                .apply {
+                    if (memoryCacheKey != null) {
+                        memoryCacheKey(memoryCacheKey)
+                    }
+                    if (placeholderMemoryCacheKey != null) {
+                        placeholderMemoryCacheKey(placeholderMemoryCacheKey)
+                    }
+                }
+                .build()
         }
     val placeholderPainter = painterResource(R.drawable.ic_food_placeholder)
+    val latestOnImageReadyChanged by rememberUpdatedState(onImageReadyChanged)
 
     AsyncImage(
         model = request,
@@ -41,7 +68,15 @@ fun FoodAsyncImage(
         error = placeholderPainter,
         fallback = placeholderPainter,
         contentScale = contentScale,
+        onLoading = { state ->
+            val hasCachedPlaceholder =
+                placeholderMemoryCacheKey != null &&
+                    state.painter != null &&
+                    state.painter != placeholderPainter
+            latestOnImageReadyChanged?.invoke(hasCachedPlaceholder)
+        },
         onSuccess = { state ->
+            latestOnImageReadyChanged?.invoke(true)
             if (BuildConfig.DEBUG) {
                 Log.d(
                     TAG,
@@ -55,6 +90,7 @@ fun FoodAsyncImage(
             }
         },
         onError = { state ->
+            latestOnImageReadyChanged?.invoke(false)
             if (BuildConfig.DEBUG) {
                 Log.w(
                     TAG,

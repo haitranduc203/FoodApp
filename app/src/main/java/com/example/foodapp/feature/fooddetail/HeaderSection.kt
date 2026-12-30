@@ -48,14 +48,14 @@ import androidx.compose.ui.unit.dp
 import androidx.constraintlayout.compose.ConstraintLayout
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.components.CartBadgeBox
-import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.foodAppFavoriteBounce
 import com.example.foodapp.core.ui.components.foodAppPressScale
 import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
 import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
 import com.example.foodapp.core.ui.motion.FoodAppMotionSprings
+import com.example.foodapp.core.ui.motion.FoodSharedAsyncImage
+import com.example.foodapp.core.ui.motion.FoodSharedImageOrigin
 import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
-import com.example.foodapp.core.ui.motion.foodAppSharedFoodImage
 import com.example.foodapp.domain.model.Food
 
 private val HeroImageShape = RoundedCornerShape(bottomStart = 30.dp, bottomEnd = 30.dp)
@@ -75,6 +75,7 @@ fun HeaderSection(
     motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedImageOrigin: String = FoodSharedImageOrigin.DEFAULT,
     onHeroBoundsPlaced: ((Rect) -> Unit)? = null,
     onCartBoundsPlaced: ((Rect, Boolean) -> Unit)? = null,
 ) {
@@ -97,26 +98,25 @@ fun HeaderSection(
                         end.linkTo(parent.end)
                     }
         ) {
-            FoodAsyncImage(
+            FoodSharedAsyncImage(
+                foodId = item.id,
                 imagePath = item.imagePath,
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
-                modifier =
-                    Modifier.fillMaxSize()
-                        .foodAppSharedFoodImage(
-                            foodId = item.id,
-                            imagePath = item.imagePath,
-                            sharedTransitionScope = sharedTransitionScope,
-                            animatedVisibilityScope = animatedVisibilityScope,
-                            motionConfig = motionConfig,
-                            deferUntilVisible = false,
-                        )
-                        .graphicsLayer {
-                            if (motionConfig.isMotionEnabled) {
-                                val dy = scrollOffsetProvider().coerceIn(0, 600)
-                                translationY = dy * 0.25f
-                            }
-                        },
+                origin = sharedImageOrigin,
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+                motionConfig = motionConfig,
+                deferUntilVisible = false,
+                isDestination = true,
+                modifier = Modifier.fillMaxSize(),
+                afterSharedModifier =
+                    Modifier.graphicsLayer {
+                        if (motionConfig.isMotionEnabled) {
+                            val dy = scrollOffsetProvider().coerceIn(0, 600)
+                            translationY = dy * 0.25f
+                        }
+                    },
             )
         }
 

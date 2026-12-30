@@ -17,10 +17,13 @@ sealed class Screen(val route: String) {
             "itemsList/${encodeNavArg(id)}/${encodeNavArg(title)}"
     }
 
-    data object Detail : Screen("detail/{foodId}") {
+    data object Detail : Screen("detail/{foodId}?origin={origin}") {
         const val ARG_FOOD_ID = "foodId"
+        const val ARG_ORIGIN = "origin"
+        const val DEFAULT_ORIGIN = "default"
 
-        fun path(foodId: String): String = "detail/${encodeNavArg(foodId)}"
+        fun path(foodId: String, origin: String = DEFAULT_ORIGIN): String =
+            "detail/${encodeNavArg(foodId)}?origin=${encodeNavArg(origin.ifBlank { DEFAULT_ORIGIN })}"
     }
 
     data object Cart : Screen("cart")

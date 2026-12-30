@@ -50,6 +50,8 @@ open class FakeCartRepository : CartRepository {
     var onUpdateQuantityHook: (suspend () -> Unit)? = null
     var onUpdateNoteHook: (suspend () -> Unit)? = null
     var onUpdatePriceHook: (suspend () -> Unit)? = null
+    var onRemoveItemHook: (suspend () -> Unit)? = null
+    var onClearCartHook: (suspend () -> Unit)? = null
     var forcedWriteError: Throwable? = null
 
     fun setActiveGuestDirect(sessionId: String): CartOwner.Guest {
@@ -281,6 +283,7 @@ open class FakeCartRepository : CartRepository {
             val mergedQty =
                 CartRules.addWithinLineLimit(existing.quantity, quantity)
                     ?: return CartOperationResult.QuantityLimitExceeded(existing.quantity, quantity)
+            if (!isWriteStillValid()) return CartOperationResult.WriteAborted
             val updated =
                 existing.copy(
                     foodName = food.name,
@@ -294,6 +297,7 @@ open class FakeCartRepository : CartRepository {
             }
             CartOperationResult.Success(updated)
         } else {
+            if (!isWriteStillValid()) return CartOperationResult.WriteAborted
             val inserted =
                 CartItem(
                     foodId = food.id,
@@ -624,7 +628,11 @@ open class FakeCartRepository : CartRepository {
         return CartOperationResult.Success(updated)
     }
 
-    override suspend fun removeItem(owner: CartOwner, cartItemId: Long): CartOperationResult<Unit> {
+    override suspend fun removeItem(
+        owner: CartOwner,
+        cartItemId: Long,
+    ): CartOperationResult<CartItem> {
+        onRemoveItemHook?.invoke()
         forcedWriteError?.let {
             return CartOperationResult.StorageError(it)
         }
@@ -633,13 +641,15 @@ open class FakeCartRepository : CartRepository {
             return it
         }
         val current = itemsByOwner.value[owner.storageKey].orEmpty()
-        if (current.none { it.id == cartItemId }) return CartOperationResult.NotFound
+        val existing =
+            current.firstOrNull { it.id == cartItemId } ?: return CartOperationResult.NotFound
         updateOwnerItems(owner.storageKey) { list -> list.filterNot { it.id == cartItemId } }
-        return CartOperationResult.Success(Unit)
+        return CartOperationResult.Success(existing)
     }
 
     override suspend fun clearCart(owner: CartOwner): CartOperationResult<Int> {
         clearCartCallCount++
+        onClearCartHook?.invoke()
         forcedWriteError?.let {
             return CartOperationResult.StorageError(it)
         }

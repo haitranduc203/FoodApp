@@ -162,6 +162,12 @@ internal constructor(
     val sessionState: StateFlow<UserSessionState>
         get() = sessionStateProvider.sessionState
 
+    val sessionGenerationFlow: StateFlow<Long>
+        get() = sessionStateProvider.sessionGenerationFlow
+
+    val cartIsolationState: StateFlow<CartIsolationState>
+        get() = sessionStateProvider.cartIsolationState
+
     private val sessionTriggerFlow =
         MutableStateFlow(
             SessionTrigger(

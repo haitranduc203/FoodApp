@@ -21,6 +21,7 @@ import com.example.foodapp.domain.model.StoreSettings
 import com.example.foodapp.domain.model.UserSessionState
 import com.example.foodapp.domain.repository.CartRepository
 import com.example.foodapp.domain.repository.FoodRepository
+import com.example.foodapp.domain.session.CartIsolationState
 import com.example.foodapp.domain.usecase.ActiveGuestCartState
 import com.example.foodapp.domain.usecase.CalculateCartEstimateUseCase
 import com.example.foodapp.domain.usecase.LiveCartOwnerResolution
@@ -29,6 +30,7 @@ import com.example.foodapp.domain.usecase.StoreSettingsEstimateInput
 import com.example.foodapp.domain.usecase.stateInResettingOnStop
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -74,12 +76,53 @@ constructor(
     private val localState = MutableStateFlow(LocalInteractionState())
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val observedOwnerRef = AtomicReference<CartOwner?>(null)
-    private val hasObservedAnyOwner = AtomicReference(false)
+    private val hasObservedAnyOwner = AtomicBoolean(false)
+    private val observedSessionScopeRef = AtomicReference<String?>(null)
     private val cartSessionGeneration = AtomicLong(0L)
+    private val undoInvalidationEpoch = AtomicLong(0L)
+    private val isClearingAllRef = AtomicBoolean(false)
     private val undoEventSeq = AtomicLong(0L)
     private val activeUndoCandidateRef = AtomicReference<CartUndoCandidate?>(null)
     private val _events = Channel<CartEvent>(Channel.BUFFERED)
     val events: Flow<CartEvent> = _events.receiveAsFlow()
+
+    init {
+        val initialScope =
+            resolveSessionScopeKey(
+                session = observeActiveGuestCartUseCase.sessionState.value,
+                isolationState = observeActiveGuestCartUseCase.cartIsolationState.value,
+                providerSessionGen = observeActiveGuestCartUseCase.sessionGenerationFlow.value,
+            )
+        observedSessionScopeRef.set(initialScope)
+
+        viewModelScope.launch {
+            combine(
+                    observeActiveGuestCartUseCase.sessionState,
+                    observeActiveGuestCartUseCase.cartIsolationState,
+                    observeActiveGuestCartUseCase.sessionGenerationFlow,
+                    ::resolveSessionScopeKey,
+                )
+                .collect { incomingScope ->
+                    val previousScope = observedSessionScopeRef.getAndSet(incomingScope)
+                    if (previousScope != incomingScope) {
+                        if (incomingScope == null) {
+                            observedOwnerRef.set(null)
+                        } else {
+                            val currentObserved = observedOwnerRef.get()
+                            if (
+                                currentObserved != null &&
+                                    !isOwnerMatchingScope(currentObserved, incomingScope)
+                            ) {
+                                observedOwnerRef.compareAndSet(currentObserved, null)
+                            }
+                        }
+                        cartSessionGeneration.incrementAndGet()
+                        undoInvalidationEpoch.incrementAndGet()
+                        cancelAllPendingOperationsAndDialogs()
+                    }
+                }
+        }
+    }
 
     private val storeSettingsUiFlow =
         foodRepository.storeSettingsState.toStoreSettingsUiState {
@@ -422,37 +465,55 @@ constructor(
 
     fun removeItem(cartItemId: Long) {
         val content = uiState.value.contentState as? CartContentState.Content ?: return
-        val removedLine = content.items.firstOrNull { it.cartItemId == cartItemId } ?: return
-        if (localState.value.isClearingAll || cartItemId in localState.value.busyItemIds) return
+        if (content.items.none { it.cartItemId == cartItemId }) return
+        if (
+            localState.value.isClearingAll ||
+                isClearingAllRef.get() ||
+                cartItemId in localState.value.busyItemIds
+        ) {
+            return
+        }
 
         val expectedOwner = content.activeOwner
         val expectedSessionGen = cartSessionGeneration.get()
+        val expectedUndoEpoch = undoInvalidationEpoch.get()
+        val expectedProviderGen = observeActiveGuestCartUseCase.sessionGenerationFlow.value
         launchItemMutation(expectedOwner = expectedOwner, cartItemId = cartItemId) {
             if (
-                !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
+                isClearingAllRef.get() ||
+                    !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
                     observedOwnerRef.get() != expectedOwner ||
-                    cartSessionGeneration.get() != expectedSessionGen
+                    cartSessionGeneration.get() != expectedSessionGen ||
+                    observeActiveGuestCartUseCase.sessionGenerationFlow.value != expectedProviderGen
             ) {
                 return@launchItemMutation
             }
             when (val result = cartRepository.removeItem(expectedOwner, cartItemId)) {
                 is CartOperationResult.Success -> {
-                    clearMessageIfOwnerMatches(expectedOwner)
+                    val deletedItem = result.value
+                    clearMessageIfOwnerMatches(expectedOwner, expectedSessionGen)
                     if (
-                        observedOwnerRef.get() == expectedOwner &&
+                        deletedItem.owner == expectedOwner &&
+                            !isClearingAllRef.get() &&
+                            observedOwnerRef.get() == expectedOwner &&
                             cartSessionGeneration.get() == expectedSessionGen &&
+                            undoInvalidationEpoch.get() == expectedUndoEpoch &&
+                            observeActiveGuestCartUseCase.sessionGenerationFlow.value ==
+                                expectedProviderGen &&
                             observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner)
                     ) {
                         val candidate =
                             CartUndoCandidate(
                                 undoId = undoEventSeq.incrementAndGet(),
-                                owner = expectedOwner,
+                                owner = deletedItem.owner,
                                 sessionGeneration = expectedSessionGen,
-                                foodId = removedLine.foodId,
-                                foodName = removedLine.foodName,
-                                expectedUnitPriceVnd = removedLine.storedUnitPriceVnd,
-                                quantity = removedLine.quantity,
-                                note = removedLine.note,
+                                foodId = deletedItem.foodId,
+                                foodName = deletedItem.foodName,
+                                expectedUnitPriceVnd = deletedItem.unitPriceVnd,
+                                quantity = deletedItem.quantity,
+                                note = deletedItem.note,
+                                undoEpoch = expectedUndoEpoch,
+                                providerSessionGeneration = expectedProviderGen,
                             )
                         activeUndoCandidateRef.set(candidate)
                         _events.send(CartEvent.ItemRemovedUndoable(candidate))
@@ -464,9 +525,10 @@ constructor(
     }
 
     /**
-     * Restores a single recently-removed cart line ONLY inside the exact same owner and session
-     * generation after re-verifying live availability, live price equality, quantity cap (<= 99),
-     * and live Room cart ownership before and inside the storage transaction.
+     * Restores a single recently-removed cart line ONLY inside the exact same owner, verified
+     * session generation, and pre-clear mutation epoch after re-verifying live availability, live
+     * price equality, quantity cap (<= 99), and live Room cart ownership before and inside the
+     * storage transaction.
      */
     fun undoRemoveItem(candidate: CartUndoCandidate) {
         if (!activeUndoCandidateRef.compareAndSet(candidate, null)) {
@@ -474,12 +536,7 @@ constructor(
         }
         val expectedOwner = candidate.owner
         val expectedSessionGen = candidate.sessionGeneration
-        if (
-            localState.value.isClearingAll ||
-                observedOwnerRef.get() != expectedOwner ||
-                cartSessionGeneration.get() != expectedSessionGen ||
-                !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner)
-        ) {
+        if (!isUndoContextStillValid(candidate)) {
             return
         }
 
@@ -490,6 +547,7 @@ constructor(
             setMessageIfOwnerMatches(
                 expectedOwner,
                 CartActionMessage.Resource(R.string.cart_undo_blocked_unverified),
+                expectedSessionGen,
             )
             return
         }
@@ -497,6 +555,7 @@ constructor(
         if (
             !ensureLiveFoodStillValidForUndo(
                 expectedOwner = expectedOwner,
+                expectedSessionGen = expectedSessionGen,
                 foodId = candidate.foodId,
                 expectedPriceVnd = candidate.expectedUnitPriceVnd,
                 verifiedSyncGeneration = requestSyncGen,
@@ -511,11 +570,7 @@ constructor(
         val job =
             viewModelScope.launch {
                 try {
-                    if (
-                        observedOwnerRef.get() != expectedOwner ||
-                            cartSessionGeneration.get() != expectedSessionGen ||
-                            !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner)
-                    ) {
+                    if (!isUndoContextStillValid(candidate)) {
                         return@launch
                     }
                     when (
@@ -523,6 +578,9 @@ constructor(
                             foodRepository.verifyOrderableFoodForCart(candidate.foodId)
                     ) {
                         is FoodVerificationResult.Orderable -> {
+                            if (!isUndoContextStillValid(candidate)) {
+                                return@launch
+                            }
                             val verifiedFood = verifyResult.food
                             val verifiedGen = verifyResult.verifiedSyncGeneration
                             val verifiedEpoch = verifyResult.verificationEpoch
@@ -533,6 +591,7 @@ constructor(
                                     CartActionMessage.Resource(
                                         R.string.cart_undo_blocked_unavailable
                                     ),
+                                    expectedSessionGen,
                                 )
                                 return@launch
                             }
@@ -543,6 +602,7 @@ constructor(
                                         foodName = verifiedFood.name,
                                         newPriceVnd = verifiedFood.priceVnd,
                                     ),
+                                    expectedSessionGen,
                                 )
                                 return@launch
                             }
@@ -552,6 +612,7 @@ constructor(
                                         verifiedFoodEpoch != requestFoodEpoch) ||
                                     !ensureLiveFoodStillValidForUndo(
                                         expectedOwner = expectedOwner,
+                                        expectedSessionGen = expectedSessionGen,
                                         foodId = verifiedFood.id,
                                         expectedPriceVnd = candidate.expectedUnitPriceVnd,
                                         verifiedSyncGeneration = verifiedGen,
@@ -569,6 +630,7 @@ constructor(
                                         CartActionMessage.Resource(
                                             R.string.cart_undo_blocked_unverified
                                         ),
+                                        expectedSessionGen,
                                     )
                                 }
                                 return@launch
@@ -580,23 +642,22 @@ constructor(
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {
-                                    setMessageIfOwnerMatches(
-                                        expectedOwner,
-                                        CartActionMessage.Resource(
-                                            R.string.cart_error_action_storage
-                                        ),
-                                    )
+                                    if (isUndoContextStillValid(candidate)) {
+                                        setMessageIfOwnerMatches(
+                                            expectedOwner,
+                                            CartActionMessage.Resource(
+                                                R.string.cart_error_action_storage
+                                            ),
+                                            expectedSessionGen,
+                                        )
+                                    }
                                     return@launch
                                 }
                             val currentOwner = currentOwnerResolution.toCartOwnerOrNull()
                             if (
                                 currentOwnerResolution is LiveCartOwnerResolution.Unavailable ||
                                     currentOwner != expectedOwner ||
-                                    observedOwnerRef.get() != expectedOwner ||
-                                    cartSessionGeneration.get() != expectedSessionGen ||
-                                    !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(
-                                        expectedOwner
-                                    )
+                                    !isUndoContextStillValid(candidate)
                             ) {
                                 return@launch
                             }
@@ -610,10 +671,7 @@ constructor(
                                         note = candidate.note,
                                         rejectIfExistingPriceDiffers = true,
                                         isWriteStillValid = {
-                                            observedOwnerRef.get() == expectedOwner &&
-                                                cartSessionGeneration.get() == expectedSessionGen &&
-                                                observeActiveGuestCartUseCase
-                                                    .isOwnerCurrentlyAllowed(expectedOwner) &&
+                                            isUndoContextStillValid(candidate) &&
                                                 foodRepository.isVerificationContinuityIntact(
                                                     foodId = verifiedFood.id,
                                                     verifiedEpoch = requestEpoch,
@@ -629,61 +687,81 @@ constructor(
                                     )
                             ) {
                                 is CartOperationResult.Success ->
-                                    setMessageIfOwnerMatches(
-                                        expectedOwner,
-                                        CartActionMessage.UndoRestored(verifiedFood.name),
-                                    )
+                                    if (isUndoContextStillValid(candidate)) {
+                                        setMessageIfOwnerMatches(
+                                            expectedOwner,
+                                            CartActionMessage.UndoRestored(verifiedFood.name),
+                                            expectedSessionGen,
+                                        )
+                                    }
 
                                 is CartOperationResult.QuantityLimitExceeded ->
-                                    setMessageIfOwnerMatches(
-                                        expectedOwner,
-                                        CartActionMessage.QuantityLimitExceeded(
-                                            currentQuantity = addResult.currentQuantity,
-                                            requestedQuantity = addResult.requestedQuantity,
-                                            maxQuantity = addResult.maxQuantity,
-                                        ),
-                                    )
+                                    if (isUndoContextStillValid(candidate)) {
+                                        setMessageIfOwnerMatches(
+                                            expectedOwner,
+                                            CartActionMessage.QuantityLimitExceeded(
+                                                currentQuantity = addResult.currentQuantity,
+                                                requestedQuantity = addResult.requestedQuantity,
+                                                maxQuantity = addResult.maxQuantity,
+                                            ),
+                                            expectedSessionGen,
+                                        )
+                                    }
 
                                 is CartOperationResult.PriceChangedConflict ->
-                                    setMessageIfOwnerMatches(
-                                        expectedOwner,
-                                        CartActionMessage.UndoPriceChanged(
-                                            foodName = verifiedFood.name,
-                                            newPriceVnd = addResult.attemptedUnitPriceVnd,
-                                        ),
-                                    )
+                                    if (isUndoContextStillValid(candidate)) {
+                                        setMessageIfOwnerMatches(
+                                            expectedOwner,
+                                            CartActionMessage.UndoPriceChanged(
+                                                foodName = verifiedFood.name,
+                                                newPriceVnd = addResult.attemptedUnitPriceVnd,
+                                            ),
+                                            expectedSessionGen,
+                                        )
+                                    }
 
                                 is CartOperationResult.WriteAborted -> {
-                                    if (
-                                        observedOwnerRef.get() == expectedOwner &&
-                                            cartSessionGeneration.get() == expectedSessionGen
-                                    ) {
+                                    if (isUndoContextStillValid(candidate)) {
                                         setMessageIfOwnerMatches(
                                             expectedOwner,
                                             CartActionMessage.Resource(
                                                 R.string.cart_undo_blocked_unavailable
                                             ),
+                                            expectedSessionGen,
                                         )
                                     }
                                 }
 
-                                else -> handleCommonFailure(expectedOwner, addResult)
+                                else ->
+                                    if (isUndoContextStillValid(candidate)) {
+                                        handleCommonFailure(expectedOwner, addResult)
+                                    }
                             }
                         }
 
                         is FoodVerificationResult.OutOfStock,
                         is FoodVerificationResult.Unavailable -> {
-                            setMessageIfOwnerMatches(
-                                expectedOwner,
-                                CartActionMessage.Resource(R.string.cart_undo_blocked_unavailable),
-                            )
+                            if (isUndoContextStillValid(candidate)) {
+                                setMessageIfOwnerMatches(
+                                    expectedOwner,
+                                    CartActionMessage.Resource(
+                                        R.string.cart_undo_blocked_unavailable
+                                    ),
+                                    expectedSessionGen,
+                                )
+                            }
                         }
 
                         is FoodVerificationResult.Unverified -> {
-                            setMessageIfOwnerMatches(
-                                expectedOwner,
-                                CartActionMessage.Resource(R.string.cart_undo_blocked_unverified),
-                            )
+                            if (isUndoContextStillValid(candidate)) {
+                                setMessageIfOwnerMatches(
+                                    expectedOwner,
+                                    CartActionMessage.Resource(
+                                        R.string.cart_undo_blocked_unverified
+                                    ),
+                                    expectedSessionGen,
+                                )
+                            }
                         }
                     }
                 } finally {
@@ -691,6 +769,9 @@ constructor(
                 }
             }
         activeJobs[jobKey] = job
+        if (!job.isActive) {
+            activeJobs.remove(jobKey, job)
+        }
     }
 
     fun dismissPendingUndo(undoId: Long? = null) {
@@ -1061,11 +1142,16 @@ constructor(
             localState.update { it.copy(dialogState = CartDialogState.None) }
             return
         }
-        if (localState.value.isClearingAll) return
+        if (localState.value.isClearingAll || isClearingAllRef.get()) return
 
         val expectedOwner = content.activeOwner
+        val expectedSessionGen = cartSessionGeneration.get()
+        val expectedProviderGen = observeActiveGuestCartUseCase.sessionGenerationFlow.value
+        undoInvalidationEpoch.incrementAndGet()
         activeUndoCandidateRef.set(null)
         _events.trySend(CartEvent.DismissUndoSnackbar)
+        cancelInFlightUndoJobs()
+        isClearingAllRef.set(true)
         localState.update {
             it.copy(
                 dialogState = CartDialogState.None,
@@ -1080,22 +1166,34 @@ constructor(
                 try {
                     if (
                         !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(expectedOwner) ||
-                            observedOwnerRef.get() != expectedOwner
+                            observedOwnerRef.get() != expectedOwner ||
+                            cartSessionGeneration.get() != expectedSessionGen ||
+                            observeActiveGuestCartUseCase.sessionGenerationFlow.value !=
+                                expectedProviderGen
                     ) {
                         return@launch
                     }
                     // Uses clearCart(owner), preserving the active guest session (never calls
                     // startNewGuestSession).
                     when (val result = cartRepository.clearCart(expectedOwner)) {
-                        is CartOperationResult.Success -> clearMessageIfOwnerMatches(expectedOwner)
+                        is CartOperationResult.Success -> {
+                            undoInvalidationEpoch.incrementAndGet()
+                            activeUndoCandidateRef.set(null)
+                            _events.trySend(CartEvent.DismissUndoSnackbar)
+                            clearMessageIfOwnerMatches(expectedOwner, expectedSessionGen)
+                        }
                         else -> handleCommonFailure(expectedOwner, result)
                     }
                 } finally {
                     activeJobs.remove(jobKey)
+                    isClearingAllRef.set(false)
                     localState.update { it.copy(isClearingAll = false) }
                 }
             }
         activeJobs[jobKey] = job
+        if (!job.isActive) {
+            activeJobs.remove(jobKey, job)
+        }
     }
 
     private fun launchItemMutation(
@@ -1115,20 +1213,78 @@ constructor(
                 }
             }
         activeJobs[jobKey] = job
+        if (!job.isActive) {
+            activeJobs.remove(jobKey, job)
+        }
     }
 
     private fun handleOwnerChangeIfNeeded(cartState: ActiveGuestCartState) {
-        val incomingOwner: CartOwner? =
-            when (cartState) {
-                is ActiveGuestCartState.Ready -> cartState.activeOwner
-                is ActiveGuestCartState.Loading -> cartState.activeOwner ?: return
-                is ActiveGuestCartState.ReadError -> cartState.activeOwner ?: return
+        when (cartState) {
+            is ActiveGuestCartState.Loading -> {
+                val incomingOwner = cartState.activeOwner
+                if (incomingOwner == null) {
+                    val currentOwner = observedOwnerRef.get()
+                    if (
+                        currentOwner != null &&
+                            !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(currentOwner)
+                    ) {
+                        observedOwnerRef.set(null)
+                        cartSessionGeneration.incrementAndGet()
+                        undoInvalidationEpoch.incrementAndGet()
+                        cancelAllPendingOperationsAndDialogs()
+                    }
+                    return
+                }
+                val previousOwner = observedOwnerRef.getAndSet(incomingOwner)
+                val wasInitialized = hasObservedAnyOwner.getAndSet(true)
+                if (wasInitialized && previousOwner != incomingOwner) {
+                    cartSessionGeneration.incrementAndGet()
+                    undoInvalidationEpoch.incrementAndGet()
+                    cancelAllPendingOperationsAndDialogs()
+                }
             }
-        val previousOwner = observedOwnerRef.getAndSet(incomingOwner)
-        val wasInitialized = hasObservedAnyOwner.getAndSet(true)
-        if (wasInitialized && previousOwner != incomingOwner) {
-            cartSessionGeneration.incrementAndGet()
-            cancelAllPendingOperationsAndDialogs()
+            is ActiveGuestCartState.ReadError -> {
+                undoInvalidationEpoch.incrementAndGet()
+                activeUndoCandidateRef.set(null)
+                _events.trySend(CartEvent.DismissUndoSnackbar)
+                cancelInFlightUndoJobs()
+                val incomingOwner = cartState.activeOwner
+                if (incomingOwner == null) {
+                    val currentOwner = observedOwnerRef.get()
+                    if (
+                        currentOwner != null &&
+                            !observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(currentOwner)
+                    ) {
+                        observedOwnerRef.set(null)
+                        cartSessionGeneration.incrementAndGet()
+                        cancelAllPendingOperationsAndDialogs()
+                    }
+                    return
+                }
+                val previousOwner = observedOwnerRef.getAndSet(incomingOwner)
+                val wasInitialized = hasObservedAnyOwner.getAndSet(true)
+                if (wasInitialized && previousOwner != incomingOwner) {
+                    cartSessionGeneration.incrementAndGet()
+                    cancelAllPendingOperationsAndDialogs()
+                }
+            }
+            is ActiveGuestCartState.Ready -> {
+                val incomingOwner = cartState.activeOwner
+                val previousOwner = observedOwnerRef.getAndSet(incomingOwner)
+                val wasInitialized = hasObservedAnyOwner.getAndSet(true)
+                if (wasInitialized && previousOwner != incomingOwner) {
+                    cartSessionGeneration.incrementAndGet()
+                    undoInvalidationEpoch.incrementAndGet()
+                    cancelAllPendingOperationsAndDialogs()
+                }
+            }
+        }
+    }
+
+    private fun cancelInFlightUndoJobs() {
+        val undoKeys = activeJobs.keys.filter { it.startsWith("undo:") }
+        for (key in undoKeys) {
+            activeJobs.remove(key)?.cancel()
         }
     }
 
@@ -1138,11 +1294,53 @@ constructor(
         val snapshotJobs = activeJobs.values.toList()
         activeJobs.clear()
         snapshotJobs.forEach { it.cancel() }
+        isClearingAllRef.set(false)
         localState.value = LocalInteractionState()
     }
 
+    private fun isUndoContextStillValid(candidate: CartUndoCandidate): Boolean =
+        !isClearingAllRef.get() &&
+            !localState.value.isClearingAll &&
+            observedOwnerRef.get() == candidate.owner &&
+            cartSessionGeneration.get() == candidate.sessionGeneration &&
+            undoInvalidationEpoch.get() == candidate.undoEpoch &&
+            observeActiveGuestCartUseCase.sessionGenerationFlow.value ==
+                candidate.providerSessionGeneration &&
+            observeActiveGuestCartUseCase.isOwnerCurrentlyAllowed(candidate.owner)
+
+    private fun resolveSessionScopeKey(
+        session: UserSessionState,
+        isolationState: CartIsolationState,
+        providerSessionGen: Long,
+    ): String? =
+        when (session) {
+            UserSessionState.Guest ->
+                if (isolationState is CartIsolationState.Clear) {
+                    "guest:$providerSessionGen"
+                } else {
+                    null
+                }
+            is UserSessionState.Customer ->
+                if (session.mergeStatus is GuestCartMergeStatus.Merging) {
+                    null
+                } else {
+                    "account:${session.user.uid}:$providerSessionGen"
+                }
+            UserSessionState.Initializing,
+            is UserSessionState.VerifyingRole,
+            is UserSessionState.RoleVerificationFailed,
+            is UserSessionState.Admin -> null
+        }
+
+    private fun isOwnerMatchingScope(owner: CartOwner, scopeKey: String): Boolean =
+        when (owner) {
+            is CartOwner.Guest -> scopeKey.startsWith("guest:")
+            is CartOwner.Account -> scopeKey.startsWith("account:${owner.uid}:")
+        }
+
     private fun ensureLiveFoodStillValidForUndo(
         expectedOwner: CartOwner,
+        expectedSessionGen: Long,
         foodId: String,
         expectedPriceVnd: Long,
         verifiedSyncGeneration: Long?,
@@ -1170,6 +1368,7 @@ constructor(
                     setMessageIfOwnerMatches(
                         expectedOwner,
                         CartActionMessage.Resource(R.string.cart_undo_blocked_unverified),
+                        expectedSessionGen,
                     )
                     false
                 }
@@ -1181,6 +1380,7 @@ constructor(
                         foodName = validity.food.name,
                         newPriceVnd = validity.food.priceVnd,
                     ),
+                    expectedSessionGen,
                 )
                 false
             }
@@ -1189,6 +1389,7 @@ constructor(
                 setMessageIfOwnerMatches(
                     expectedOwner,
                     CartActionMessage.Resource(R.string.cart_undo_blocked_unavailable),
+                    expectedSessionGen,
                 )
                 false
             }
@@ -1196,6 +1397,7 @@ constructor(
                 setMessageIfOwnerMatches(
                     expectedOwner,
                     CartActionMessage.Resource(R.string.cart_undo_blocked_unverified),
+                    expectedSessionGen,
                 )
                 false
             }
@@ -1339,16 +1541,29 @@ constructor(
         setMessageIfOwnerMatches(expectedOwner, message)
     }
 
-    private fun setMessageIfOwnerMatches(expectedOwner: CartOwner, message: CartActionMessage) {
-        if (observedOwnerRef.get() == expectedOwner) {
+    private fun setMessageIfOwnerMatches(
+        expectedOwner: CartOwner,
+        message: CartActionMessage,
+        expectedSessionGen: Long? = null,
+    ) {
+        if (
+            observedOwnerRef.get() == expectedOwner &&
+                (expectedSessionGen == null || cartSessionGeneration.get() == expectedSessionGen)
+        ) {
             localState.update {
                 it.copy(actionMessage = message, actionMessageOwnerKey = expectedOwner.storageKey)
             }
         }
     }
 
-    private fun clearMessageIfOwnerMatches(expectedOwner: CartOwner) {
-        if (observedOwnerRef.get() == expectedOwner) {
+    private fun clearMessageIfOwnerMatches(
+        expectedOwner: CartOwner,
+        expectedSessionGen: Long? = null,
+    ) {
+        if (
+            observedOwnerRef.get() == expectedOwner &&
+                (expectedSessionGen == null || cartSessionGeneration.get() == expectedSessionGen)
+        ) {
             localState.update { it.copy(actionMessage = null, actionMessageOwnerKey = null) }
         }
     }

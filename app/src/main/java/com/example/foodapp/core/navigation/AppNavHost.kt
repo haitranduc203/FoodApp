@@ -39,6 +39,7 @@ import com.example.foodapp.R
 import com.example.foodapp.core.ui.components.FoodAppAnimatedSnackbarHost
 import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
 import com.example.foodapp.core.ui.motion.FoodAppMotionEasings
+import com.example.foodapp.core.ui.motion.FoodSharedImageOrigin
 import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
 import com.example.foodapp.core.ui.motion.LocalNavAnimatedVisibilityScope
 import com.example.foodapp.core.ui.motion.LocalSharedTransitionScope
@@ -382,7 +383,17 @@ fun AppNavHost(
                                             navController.navigate(Screen.Items.path(id, title))
                                         },
                                         onOpenDetail = { foodId ->
-                                            navController.navigate(Screen.Detail.path(foodId))
+                                            navController.navigate(
+                                                Screen.Detail.path(
+                                                    foodId = foodId,
+                                                    origin = FoodSharedImageOrigin.HOME_FEATURED,
+                                                )
+                                            )
+                                        },
+                                        onOpenDetailFromOrigin = { foodId, origin ->
+                                            navController.navigate(
+                                                Screen.Detail.path(foodId = foodId, origin = origin)
+                                            )
                                         },
                                         onOpenSearch = {
                                             navController.navigate(Screen.Search.route) {
@@ -454,7 +465,12 @@ fun AppNavHost(
                                     SearchRoute(
                                         onBackClick = { navController.navigateUp() },
                                         onOpenDetail = { foodId ->
-                                            navController.navigate(Screen.Detail.path(foodId))
+                                            navController.navigate(
+                                                Screen.Detail.path(
+                                                    foodId = foodId,
+                                                    origin = FoodSharedImageOrigin.SEARCH,
+                                                )
+                                            )
                                         },
                                         onRequireLoginForFavorite = {
                                             navController.navigate(
@@ -473,7 +489,12 @@ fun AppNavHost(
                                         FavoritesRoute(
                                             onBackClick = { navController.navigateUp() },
                                             onOpenDetail = { foodId ->
-                                                navController.navigate(Screen.Detail.path(foodId))
+                                                navController.navigate(
+                                                    Screen.Detail.path(
+                                                        foodId = foodId,
+                                                        origin = FoodSharedImageOrigin.FAVORITES,
+                                                    )
+                                                )
                                             },
                                             onExploreMenu = {
                                                 navController.navigate(Screen.Search.route) {
@@ -512,7 +533,12 @@ fun AppNavHost(
                                         fallbackTitle = fallbackTitle,
                                         onBackClick = { navController.navigateUp() },
                                         onOpenDetail = { foodId ->
-                                            navController.navigate(Screen.Detail.path(foodId))
+                                            navController.navigate(
+                                                Screen.Detail.path(
+                                                    foodId = foodId,
+                                                    origin = FoodSharedImageOrigin.ITEM_LIST,
+                                                )
+                                            )
                                         },
                                     )
                                 }
@@ -524,16 +550,32 @@ fun AppNavHost(
                                     listOf(
                                         navArgument(Screen.Detail.ARG_FOOD_ID) {
                                             type = NavType.StringType
-                                        }
+                                        },
+                                        navArgument(Screen.Detail.ARG_ORIGIN) {
+                                            type = NavType.StringType
+                                            defaultValue = FoodSharedImageOrigin.DEFAULT
+                                        },
                                     ),
-                            ) {
+                            ) { backStackEntry ->
+                                val sharedImageOrigin =
+                                    backStackEntry.arguments
+                                        ?.getString(Screen.Detail.ARG_ORIGIN)
+                                        .orEmpty()
+                                        .ifBlank { FoodSharedImageOrigin.DEFAULT }
                                 CompositionLocalProvider(
                                     LocalNavAnimatedVisibilityScope provides this
                                 ) {
                                     FoodDetailRoute(
+                                        sharedImageOrigin = sharedImageOrigin,
                                         onBackClick = { navController.navigateUp() },
                                         onOpenDetail = { nextFoodId ->
-                                            navController.navigate(Screen.Detail.path(nextFoodId))
+                                            navController.navigate(
+                                                Screen.Detail.path(
+                                                    foodId = nextFoodId,
+                                                    origin =
+                                                        FoodSharedImageOrigin.DETAIL_RECOMMENDED,
+                                                )
+                                            )
                                         },
                                         onOpenCart = { navController.navigateToCartSingleTop() },
                                         onRequireLoginForFavorite = {

@@ -73,19 +73,19 @@ import com.example.foodapp.core.ui.components.ErrorStateView
 import com.example.foodapp.core.ui.components.FoodAppAnimatedSnackbarHost
 import com.example.foodapp.core.ui.components.FoodAppBanner
 import com.example.foodapp.core.ui.components.FoodAppScreenHeader
-import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.LoadingStateView
 import com.example.foodapp.core.ui.components.pressScaleLayer
 import com.example.foodapp.core.ui.components.rememberPressScaleState
 import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
 import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
 import com.example.foodapp.core.ui.motion.FoodAppMotionSprings
+import com.example.foodapp.core.ui.motion.FoodSharedAsyncImage
+import com.example.foodapp.core.ui.motion.FoodSharedImageOrigin
 import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
 import com.example.foodapp.core.ui.motion.LocalNavAnimatedVisibilityScope
 import com.example.foodapp.core.ui.motion.LocalSharedTransitionScope
 import com.example.foodapp.core.ui.motion.MotionSessionKey
 import com.example.foodapp.core.ui.motion.MotionTransitionPlan
-import com.example.foodapp.core.ui.motion.foodAppSharedFoodImage
 import com.example.foodapp.core.ui.motion.resolveSessionTransitionPlan
 
 @Composable
@@ -377,21 +377,18 @@ private fun FavoriteActiveFoodCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            FoodAsyncImage(
+            FoodSharedAsyncImage(
+                foodId = food.id,
                 imagePath = food.imagePath,
                 contentDescription = food.name,
                 contentScale = ContentScale.Crop,
-                modifier =
-                    Modifier.size(84.dp)
-                        .foodAppSharedFoodImage(
-                            foodId = food.id,
-                            imagePath = food.imagePath,
-                            sharedTransitionScope = sharedTransitionScope,
-                            animatedVisibilityScope = animatedVisibilityScope,
-                            motionConfig = motionConfig,
-                            deferUntilVisible = true,
-                        )
-                        .clip(RoundedCornerShape(10.dp)),
+                origin = FoodSharedImageOrigin.FAVORITES,
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+                motionConfig = motionConfig,
+                deferUntilVisible = true,
+                modifier = Modifier.size(84.dp),
+                afterSharedModifier = Modifier.clip(RoundedCornerShape(10.dp)),
             )
 
             Column(

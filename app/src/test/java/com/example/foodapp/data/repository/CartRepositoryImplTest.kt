@@ -467,4 +467,54 @@ class CartRepositoryImplTest {
         assertEquals(CartOperationResult.WriteAborted, aborted)
         coVerify(exactly = 1) { dao.update(any()) }
     }
+
+    @Test
+    fun task1121_p201_removeItem_readsAndDeletesAtomicallyInsideSingleTransaction() = runTest {
+        val dao = mockk<CartDao>(relaxed = true)
+        var txCount = 0
+        val countingTx =
+            object : CartTransactionRunner {
+                override suspend fun <T> run(block: suspend () -> T): T {
+                    txCount++
+                    return block()
+                }
+            }
+        val repo = CartRepositoryImpl(dao, countingTx, { 15_000L })
+        val owner = CartOwner.Account("uid_p201")
+        val rowInDb =
+            CartEntity(
+                id = 77L,
+                ownerKey = owner.storageKey,
+                foodId = "food_008",
+                foodName = "Pizza 4 Phô Mai",
+                imagePath = "file:///android_asset/food/food_008_four_cheese_pizza.jpg",
+                unitPriceVnd = 95_000L,
+                quantity = 1,
+                normalizedNote = "Không hành",
+                createdAt = 1_000L,
+                updatedAt = 9_000L,
+            )
+
+        // Atomic read + delete returns exact deleted snapshot inside a single transaction
+        coEvery { dao.findByIdAndOwner(77L, owner.storageKey) } returns rowInDb
+        coEvery { dao.deleteByIdAndOwner(77L, owner.storageKey) } returns 1
+
+        val deletedResult = repo.removeItem(owner, 77L)
+        val deletedItem = (deletedResult as CartOperationResult.Success).value
+        assertEquals(1, txCount)
+        assertEquals(77L, deletedItem.id)
+        assertEquals(owner, deletedItem.owner)
+        assertEquals("food_008", deletedItem.foodId)
+        assertEquals("Pizza 4 Phô Mai", deletedItem.foodName)
+        assertEquals(95_000L, deletedItem.unitPriceVnd)
+        assertEquals(1, deletedItem.quantity)
+        assertEquals("Không hành", deletedItem.note)
+        coVerify(exactly = 1) { dao.findByIdAndOwner(77L, owner.storageKey) }
+        coVerify(exactly = 1) { dao.deleteByIdAndOwner(77L, owner.storageKey) }
+
+        // Missing row returns NotFound without executing delete
+        coEvery { dao.findByIdAndOwner(78L, owner.storageKey) } returns null
+        assertEquals(CartOperationResult.NotFound, repo.removeItem(owner, 78L))
+        coVerify(exactly = 0) { dao.deleteByIdAndOwner(78L, owner.storageKey) }
+    }
 }

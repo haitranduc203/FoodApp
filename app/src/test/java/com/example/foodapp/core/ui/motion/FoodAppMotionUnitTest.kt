@@ -435,9 +435,125 @@ class FoodAppMotionUnitTest {
     }
 
     @Test
-    fun foodSharedImageKey_isDeterministicAndDistinctPerFoodId() {
-        assertEquals("food_image_food_001", foodSharedImageKey("food_001"))
+    fun foodSharedImageKey_isDeterministicAndDistinctPerOriginAndFoodId() {
+        assertEquals("food_image_default_food_001", foodSharedImageKey("food_001"))
+        assertEquals(
+            "food_image_home_best_selling_food_001",
+            foodSharedImageKey("food_001", FoodSharedImageOrigin.HOME_BEST_SELLING),
+        )
+        assertEquals(
+            "food_image_home_featured_food_001",
+            foodSharedImageKey("food_001", FoodSharedImageOrigin.HOME_FEATURED),
+        )
+        // Same foodId displayed in both Home sections never collides on shared-element key.
+        assertNotEquals(
+            foodSharedImageKey("food_001", FoodSharedImageOrigin.HOME_BEST_SELLING),
+            foodSharedImageKey("food_001", FoodSharedImageOrigin.HOME_FEATURED),
+        )
+        assertNotEquals(
+            foodSharedImageKey("food_001", FoodSharedImageOrigin.SEARCH),
+            foodSharedImageKey("food_001", FoodSharedImageOrigin.FAVORITES),
+        )
         assertNotEquals(foodSharedImageKey("food_001"), foodSharedImageKey("food_002"))
+        // Blank origin normalizes cleanly to default.
+        assertEquals(
+            foodSharedImageKey("food_001", FoodSharedImageOrigin.DEFAULT),
+            foodSharedImageKey("food_001", "   "),
+        )
+        // Screen.Detail encodes optional origin cleanly while preserving default calls.
+        assertEquals("detail/food_001?origin=default", Screen.Detail.path("food_001"))
+        assertEquals(
+            "detail/food_001?origin=home_best_selling",
+            Screen.Detail.path("food_001", FoodSharedImageOrigin.HOME_BEST_SELLING),
+        )
+    }
+
+    @Test
+    fun shouldEnableFoodSharedElement_gatesOnCoilReadinessVisibilityMotionPolicyAndValidUri() {
+        val validUri = "file:///android_asset/food/food_008_four_cheese_pizza.jpg"
+        // Ready + visible + FULL + scopes -> enabled
+        assertTrue(
+            shouldEnableFoodSharedElement(
+                motionConfig = FoodAppMotionConfig.Default,
+                hasSharedScopes = true,
+                foodId = "food_008",
+                safeImageUri = validUri,
+                isImageReady = true,
+                deferUntilVisible = true,
+                isVisibleInViewport = true,
+            )
+        )
+        // Loading / Error / placeholder (isImageReady == false) -> strictly disabled
+        assertFalse(
+            shouldEnableFoodSharedElement(
+                motionConfig = FoodAppMotionConfig.Default,
+                hasSharedScopes = true,
+                foodId = "food_008",
+                safeImageUri = validUri,
+                isImageReady = false,
+                deferUntilVisible = false,
+                isVisibleInViewport = true,
+            )
+        )
+        // Null or blank safeImageUri -> disabled
+        assertFalse(
+            shouldEnableFoodSharedElement(
+                motionConfig = FoodAppMotionConfig.Default,
+                hasSharedScopes = true,
+                foodId = "food_008",
+                safeImageUri = null,
+                isImageReady = true,
+                deferUntilVisible = false,
+                isVisibleInViewport = true,
+            )
+        )
+        // Off-viewport card when deferred -> disabled
+        assertFalse(
+            shouldEnableFoodSharedElement(
+                motionConfig = FoodAppMotionConfig.Default,
+                hasSharedScopes = true,
+                foodId = "food_008",
+                safeImageUri = validUri,
+                isImageReady = true,
+                deferUntilVisible = true,
+                isVisibleInViewport = false,
+            )
+        )
+        // REDUCED and OFF motion policies -> strictly disabled
+        assertFalse(
+            shouldEnableFoodSharedElement(
+                motionConfig = FoodAppMotionConfig(reduceMotionPreferred = true),
+                hasSharedScopes = true,
+                foodId = "food_008",
+                safeImageUri = validUri,
+                isImageReady = true,
+                deferUntilVisible = false,
+                isVisibleInViewport = true,
+            )
+        )
+        assertFalse(
+            shouldEnableFoodSharedElement(
+                motionConfig = FoodAppMotionConfig.Disabled,
+                hasSharedScopes = true,
+                foodId = "food_008",
+                safeImageUri = validUri,
+                isImageReady = true,
+                deferUntilVisible = false,
+                isVisibleInViewport = true,
+            )
+        )
+        // Missing shared transition / animated visibility scopes -> disabled
+        assertFalse(
+            shouldEnableFoodSharedElement(
+                motionConfig = FoodAppMotionConfig.Default,
+                hasSharedScopes = false,
+                foodId = "food_008",
+                safeImageUri = validUri,
+                isImageReady = true,
+                deferUntilVisible = false,
+                isVisibleInViewport = true,
+            )
+        )
     }
 
     @Test

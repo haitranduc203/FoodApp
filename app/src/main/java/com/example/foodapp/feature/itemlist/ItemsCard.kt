@@ -37,13 +37,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.VndFormatter
-import com.example.foodapp.core.ui.components.FoodAsyncImage
 import com.example.foodapp.core.ui.components.foodAppPressScale
 import com.example.foodapp.core.ui.motion.FoodAppMotionConfig
+import com.example.foodapp.core.ui.motion.FoodSharedAsyncImage
+import com.example.foodapp.core.ui.motion.FoodSharedImageOrigin
 import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
 import com.example.foodapp.core.ui.motion.LocalNavAnimatedVisibilityScope
 import com.example.foodapp.core.ui.motion.LocalSharedTransitionScope
-import com.example.foodapp.core.ui.motion.foodAppSharedFoodImage
 import com.example.foodapp.domain.model.Food
 import java.util.Locale
 
@@ -208,21 +208,18 @@ fun FoodImage(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
 ) {
-    FoodAsyncImage(
+    FoodSharedAsyncImage(
+        foodId = item.id,
         imagePath = item.imagePath,
         contentDescription = item.name,
-        modifier =
-            Modifier.size(125.dp)
-                .foodAppSharedFoodImage(
-                    foodId = item.id,
-                    imagePath = item.imagePath,
-                    sharedTransitionScope = sharedTransitionScope,
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    motionConfig = motionConfig,
-                    deferUntilVisible = true,
-                )
-                .clip(RoundedCornerShape(10.dp))
-                .alpha(if (item.canBeOrdered) 1f else 0.55f),
+        origin = FoodSharedImageOrigin.ITEM_LIST,
+        sharedTransitionScope = sharedTransitionScope,
+        animatedVisibilityScope = animatedVisibilityScope,
+        motionConfig = motionConfig,
+        deferUntilVisible = true,
+        modifier = Modifier.size(125.dp),
+        afterSharedModifier =
+            Modifier.clip(RoundedCornerShape(10.dp)).alpha(if (item.canBeOrdered) 1f else 0.55f),
         contentScale = ContentScale.Crop,
     )
 }
