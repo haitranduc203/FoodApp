@@ -13,6 +13,8 @@ import com.example.foodapp.domain.model.NotificationReadKey
 import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderCreateTransactionResult
 import com.example.foodapp.domain.model.OrderErrorCode
+import com.example.foodapp.domain.model.OrderRefundInfo
+import com.example.foodapp.domain.model.OrderRefundStatus
 import com.example.foodapp.domain.model.OrderRules
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderTransitionRequest
@@ -482,6 +484,8 @@ internal constructor(
     override suspend fun submitOrderTransaction(
         pendingCheckout: PendingCheckout
     ): OrderCreateTransactionResult {
+        if (pendingCheckout.paymentMethod != com.example.foodapp.domain.model.PaymentMethod.COD)
+            return OrderCreateTransactionResult.Uncertain(OrderErrorCode.INVALID_DATA)
 
         if (
             !OrderRules.isValidOrderId(pendingCheckout.orderId) ||
@@ -992,8 +996,10 @@ internal constructor(
                     "reason" to cleanReason,
                 )
             if (request.targetStatus == OrderStatus.COMPLETED) {
-                updates["paymentStatus"] = PaymentStatus.PAID.name
-                updates["paidAt"] = ServerValue.TIMESTAMP
+                if (existing.paymentMethod == com.example.foodapp.domain.model.PaymentMethod.COD) {
+                    updates["paymentStatus"] = PaymentStatus.PAID.name
+                    updates["paidAt"] = ServerValue.TIMESTAMP
+                }
                 updates["completedAt"] = ServerValue.TIMESTAMP
             }
 
@@ -1212,6 +1218,76 @@ internal constructor(
         }
     }
 
+    override fun observeOrderRefund(orderId: String): Flow<OrderRefundInfo?> {
+        val cleanId = orderId.trim()
+        if (cleanId.isEmpty()) return kotlinx.coroutines.flow.flowOf(null)
+        return callbackFlow {
+                val ref = firebaseDatabase.getReference(NODE_ORDER_REFUNDS).child(cleanId)
+                val listener =
+                    object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            if (!snapshot.exists()) {
+                                trySend(null)
+                                return
+                            }
+                            val status =
+                                OrderRefundStatus.fromWireValue(
+                                    snapshot.child("status").getValue(String::class.java)
+                                )
+                            if (status == null) {
+                                trySend(null)
+                                return
+                            }
+                            val info =
+                                OrderRefundInfo(
+                                    orderId =
+                                        snapshot.child("orderId").getValue(String::class.java)
+                                            ?: cleanId,
+                                    status = status,
+                                    amountVnd =
+                                        (snapshot.child("amountVnd").value as? Number)?.toLong()
+                                            ?: 0L,
+                                    mRefundId =
+                                        snapshot
+                                            .child("mRefundId")
+                                            .getValue(String::class.java)
+                                            .orEmpty(),
+                                    refundId =
+                                        snapshot
+                                            .child("refundId")
+                                            .getValue(String::class.java)
+                                            .orEmpty(),
+                                    returnCode =
+                                        (snapshot.child("returnCode").value as? Number)?.toInt()
+                                            ?: 0,
+                                    subReturnCode =
+                                        (snapshot.child("subReturnCode").value as? Number)?.toInt()
+                                            ?: 0,
+                                    message =
+                                        snapshot
+                                            .child("message")
+                                            .getValue(String::class.java)
+                                            .orEmpty(),
+                                    requestedAt =
+                                        (snapshot.child("requestedAt").value as? Number)?.toLong()
+                                            ?: 0L,
+                                    updatedAt =
+                                        (snapshot.child("updatedAt").value as? Number)?.toLong()
+                                            ?: 0L,
+                                )
+                            trySend(info)
+                        }
+
+                        override fun onCancelled(error: DatabaseError) {
+                            trySend(null)
+                        }
+                    }
+                ref.addValueEventListener(listener)
+                awaitClose { ref.removeEventListener(listener) }
+            }
+            .distinctUntilChanged()
+    }
+
     private suspend fun readSnapshotOnce(ref: DatabaseReference): DataSnapshot =
         withTimeout(rtdbTimeoutMillis) {
             suspendCancellableCoroutine { cont ->
@@ -1259,6 +1335,7 @@ internal constructor(
         const val NODE_ORDERS: String = "Orders"
         const val NODE_ORDER_CANCELLATIONS: String = "OrderCancellations"
         const val NODE_NOTIFICATION_READS: String = "NotificationReads"
+        const val NODE_ORDER_REFUNDS: String = "OrderRefunds"
         const val DEFAULT_RTDB_TIMEOUT_MILLIS: Long = 10_000L
         private val LOGGER: Logger =
             Logger.getLogger(FirebaseOrderRepositoryImpl::class.java.simpleName)

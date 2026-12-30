@@ -23,7 +23,8 @@ enum class OrderStatus {
 }
 
 enum class PaymentMethod {
-    COD;
+    COD,
+    ZALOPAY;
 
     companion object {
         fun fromWireValue(raw: String?): PaymentMethod? =
@@ -40,6 +41,30 @@ enum class PaymentStatus {
             entries.firstOrNull { it.name == raw?.trim() }
     }
 }
+
+enum class OrderRefundStatus {
+    PROCESSING,
+    REFUNDED,
+    FAILED;
+
+    companion object {
+        fun fromWireValue(raw: String?): OrderRefundStatus? =
+            entries.firstOrNull { it.name == raw?.trim() }
+    }
+}
+
+data class OrderRefundInfo(
+    val orderId: String,
+    val status: OrderRefundStatus,
+    val amountVnd: Long,
+    val mRefundId: String = "",
+    val refundId: String = "",
+    val returnCode: Int = 0,
+    val subReturnCode: Int = 0,
+    val message: String = "",
+    val requestedAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
 
 data class DeliveryAddressSnapshot(
     val addressId: String = "",

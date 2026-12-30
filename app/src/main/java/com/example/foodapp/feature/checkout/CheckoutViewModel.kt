@@ -111,7 +111,18 @@ internal constructor(
 
     private data class SubmitIntentToken(val intentKey: String, val requestId: String)
 
+    data class PaymentLinkLaunch(
+        val url: String?,
+        val zpTransToken: String? = null,
+        val forceWebFallback: Boolean = false,
+    )
+
     private data class LocalCheckoutState(
+        val online: Boolean = false,
+        val onlinePaymentState: String? = null,
+        val onlinePaymentUrl: String? = null,
+        val onlinePaymentToken: String? = null,
+        val onlinePaymentExpiresAtMillis: Long? = null,
         val ownerStamp: SessionStamp? = null,
         val orderNote: String = "",
         val selectedAddressId: String? = null,
@@ -159,6 +170,56 @@ internal constructor(
     @Volatile private var activeAddressJob: Job? = null
 
     private val localState = MutableStateFlow(restoreLocalStateForStamp(initialStamp))
+
+    private val _links =
+        MutableSharedFlow<Pair<SessionStamp, PaymentLinkLaunch>>(extraBufferCapacity = 1)
+
+    suspend fun collectPaymentLinks(open: (PaymentLinkLaunch) -> Unit) {
+        _links.collect { (stamp, launch) -> if (isStampStillCurrent(stamp)) open(launch) }
+    }
+
+    fun selectOnline(online: Boolean) {
+        val stamp = currentCustomerStamp() ?: return
+        if (
+            activeActionJob?.isActive == true ||
+                !com.example.foodapp.domain.usecase.SandboxGateway.enabled
+        )
+            return
+        localState.update {
+            if (it.ownerStamp == stamp) it.copy(online = online, submitIntentToken = null) else it
+        }
+    }
+
+    fun verifyOnlinePaymentOnResume() {
+        checkOnlinePaymentStatus(openLinkIfWaiting = false)
+    }
+
+    fun checkOnlinePaymentStatus(openLinkIfWaiting: Boolean = false) {
+        val stamp = currentCustomerStamp() ?: return
+        if (activeActionJob?.isActive == true) return
+        val pending = latestActivePendingRef.get().takeIf { it.stamp == stamp }?.value ?: return
+        if (pending.paymentMethod != com.example.foodapp.domain.model.PaymentMethod.ZALOPAY) return
+        val request =
+            CheckoutRecoveryRequest(
+                session = stamp.toCoordinatorContext(),
+                expectedOrderId = pending.orderId,
+                acceptedNewQuote = null,
+            )
+        activeActionJob =
+            viewModelScope.launch {
+                val outcome = checkoutCoordinator.verifyOnlinePendingStatus(request)
+                if (!isStampStillCurrent(stamp)) return@launch
+                handleSubmitOutcome(stamp, outcome, openLinkIfWaiting = openLinkIfWaiting)
+            }
+    }
+
+    fun openZaloPayWebFallback() {
+        val stamp = currentCustomerStamp() ?: return
+        val currentLocal = localState.value
+        if (currentLocal.ownerStamp != stamp) return
+        val url = currentLocal.onlinePaymentUrl ?: return
+        _links.tryEmit(stamp to PaymentLinkLaunch(url = url, forceWebFallback = true))
+    }
 
     private val _orderCompletedEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val orderCompletedEvents: SharedFlow<String> = _orderCompletedEvents.asSharedFlow()
@@ -510,6 +571,9 @@ internal constructor(
 
         val submitRequest =
             CheckoutSubmitRequest(
+                paymentMethod =
+                    if (currentLocal.online) com.example.foodapp.domain.model.PaymentMethod.ZALOPAY
+                    else com.example.foodapp.domain.model.PaymentMethod.COD,
                 session = stamp.toCoordinatorContext(),
                 requestId = requestId,
                 selectedAddress = selectedAddress,
@@ -602,6 +666,10 @@ internal constructor(
                             current.copy(
                                 pendingRecoveryQuotePrompt = null,
                                 pendingRecoveryBlockedReasons = emptyList(),
+                                onlinePaymentState = null,
+                                onlinePaymentUrl = null,
+                                onlinePaymentToken = null,
+                                onlinePaymentExpiresAtMillis = null,
                                 feedbackMessageResId = R.string.checkout_recovery_cancelled_notice,
                                 feedbackErrorCode = null,
                                 isFeedbackError = false,
@@ -664,8 +732,51 @@ internal constructor(
             }
     }
 
-    private fun handleSubmitOutcome(stamp: SessionStamp, outcome: CheckoutSubmitOutcome) {
+    private fun handleSubmitOutcome(
+        stamp: SessionStamp,
+        outcome: CheckoutSubmitOutcome,
+        openLinkIfWaiting: Boolean = true,
+    ) {
         when (outcome) {
+            is CheckoutSubmitOutcome.Online -> {
+                val message =
+                    when (outcome.state) {
+                        "WAITING" -> R.string.zlp_wait
+                        "EXPIRED" -> R.string.zlp_expired
+                        "CANCELLED",
+                        "FAILED",
+                        "REQUOTE" -> R.string.zlp_failed
+                        else -> R.string.zlp_unknown
+                    }
+                localState.update {
+                    if (it.ownerStamp == stamp)
+                        it.copy(
+                            onlinePaymentState = outcome.state,
+                            onlinePaymentUrl = outcome.url ?: it.onlinePaymentUrl,
+                            onlinePaymentToken = outcome.zpTransToken ?: it.onlinePaymentToken,
+                            onlinePaymentExpiresAtMillis =
+                                outcome.expiresAtMillis ?: it.onlinePaymentExpiresAtMillis,
+                            feedbackMessageResId = message,
+                            feedbackErrorCode = null,
+                            isFeedbackError = outcome.state != "WAITING",
+                        )
+                    else it
+                }
+                if (
+                    openLinkIfWaiting &&
+                        outcome.state == "WAITING" &&
+                        (outcome.url != null || outcome.zpTransToken != null)
+                ) {
+                    _links.tryEmit(
+                        stamp to
+                            PaymentLinkLaunch(
+                                url = outcome.url,
+                                zpTransToken = outcome.zpTransToken,
+                                forceWebFallback = false,
+                            )
+                    )
+                }
+            }
             is CheckoutSubmitOutcome.Success -> {
                 clearDraftAfterOrderSuccess(stamp)
                 _orderCompletedEvents.tryEmit(outcome.orderId)
@@ -864,6 +975,11 @@ internal constructor(
                 addressState = addressState,
                 orderNote = effectiveLocal.orderNote,
                 isSubmitting = isSubmitting,
+                online = effectiveLocal.online,
+                onlinePaymentState = effectiveLocal.onlinePaymentState,
+                onlinePaymentUrl = effectiveLocal.onlinePaymentUrl,
+                onlinePaymentToken = effectiveLocal.onlinePaymentToken,
+                onlinePaymentExpiresAtMillis = effectiveLocal.onlinePaymentExpiresAtMillis,
                 isAddressSaving = effectiveLocal.isAddressSaving,
                 showAddressPicker = effectiveLocal.showAddressPicker,
                 addressEditorDialog = effectiveLocal.addressEditorDialog,
@@ -959,6 +1075,11 @@ internal constructor(
             quoteChangesRequiringConfirmation = quoteChanges,
             blockingReasons = blockingReasons,
             isSubmitting = isSubmitting,
+            online = effectiveLocal.online,
+            onlinePaymentState = effectiveLocal.onlinePaymentState,
+            onlinePaymentUrl = effectiveLocal.onlinePaymentUrl,
+            onlinePaymentToken = effectiveLocal.onlinePaymentToken,
+            onlinePaymentExpiresAtMillis = effectiveLocal.onlinePaymentExpiresAtMillis,
             isAddressSaving = effectiveLocal.isAddressSaving,
             showAddressPicker = effectiveLocal.showAddressPicker,
             addressEditorDialog = effectiveLocal.addressEditorDialog,

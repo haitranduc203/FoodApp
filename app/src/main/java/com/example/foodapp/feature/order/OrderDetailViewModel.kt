@@ -8,9 +8,13 @@ import com.example.foodapp.R
 import com.example.foodapp.core.navigation.Screen
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.Order
+import com.example.foodapp.domain.model.OrderRefundInfo
+import com.example.foodapp.domain.model.OrderRefundStatus
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderTransitionResult
 import com.example.foodapp.domain.model.OrderTransitionRules
+import com.example.foodapp.domain.model.PaymentMethod
+import com.example.foodapp.domain.model.PaymentStatus
 import com.example.foodapp.domain.model.ReorderCommitSummary
 import com.example.foodapp.domain.model.ReorderExecutionResult
 import com.example.foodapp.domain.model.ReorderPreviewResult
@@ -21,6 +25,7 @@ import com.example.foodapp.domain.repository.OrderRepository
 import com.example.foodapp.domain.session.UserSessionManager
 import com.example.foodapp.domain.usecase.BuildReorderPreviewUseCase
 import com.example.foodapp.domain.usecase.ConfirmReorderUseCase
+import com.example.foodapp.domain.usecase.SandboxGateway
 import com.example.foodapp.domain.usecase.UpdateOrderStatusUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -160,11 +165,13 @@ private constructor(
                 } else if (viewer == null) {
                     flowOf(OrderDetailUiState.Error(R.string.order_detail_permission_error))
                 } else {
-                    combine(orderRepository.observeOrder(orderId), storePhoneFlow, actionOverlay) {
-                        stream,
-                        storePhone,
-                        overlay ->
-                        mapStreamState(stream, viewer, storePhone, overlay)
+                    combine(
+                        orderRepository.observeOrder(orderId),
+                        orderRepository.observeOrderRefund(orderId),
+                        storePhoneFlow,
+                        actionOverlay,
+                    ) { stream, refundInfo, storePhone, overlay ->
+                        mapStreamState(stream, refundInfo, viewer, storePhone, overlay)
                     }
                 }
             }
@@ -407,8 +414,61 @@ private constructor(
         }
     }
 
+    fun requestSandboxRefund(queryOnly: Boolean = false) {
+        if (!SandboxGateway.enabled) return
+        val liveGen = userSessionManager.currentSessionGeneration
+        val liveSession = userSessionManager.sessionState.value as? UserSessionState.Admin ?: return
+        val currentContent = uiState.value as? OrderDetailUiState.Content ?: return
+        if (currentContent.isRefundBusy || currentContent.isTransitioning) return
+        if (
+            currentContent.viewerRole != UserRole.ADMIN ||
+                currentContent.viewerUid != liveSession.user.uid ||
+                currentContent.sessionGeneration != liveGen
+        ) {
+            return
+        }
+        val order = currentContent.order
+        if (
+            order.paymentMethod != PaymentMethod.ZALOPAY ||
+                order.paymentStatus != PaymentStatus.PAID ||
+                !isNegativeTerminalOrderStatus(order.status)
+        ) {
+            return
+        }
+        val action = if (queryOnly) "query-refund" else "refund"
+        val reason = order.statusHistory.lastOrNull { it.status == order.status }?.reason.orEmpty()
+        actionOverlay.update {
+            it.copy(isRefundBusy = true, feedbackMessageResId = null, isFeedbackError = false)
+        }
+        viewModelScope.launch {
+            val result =
+                SandboxGateway.requestRefund(
+                    orderId = order.orderId,
+                    action = action,
+                    reason = reason,
+                    expectedAdminUid = liveSession.user.uid,
+                )
+            if (userSessionManager.currentSessionGeneration != liveGen) return@launch
+            val (msgRes, isErr) =
+                when (result.status) {
+                    OrderRefundStatus.REFUNDED -> R.string.zlp_refund_feedback_refunded to false
+                    OrderRefundStatus.PROCESSING -> R.string.zlp_refund_feedback_processing to false
+                    OrderRefundStatus.FAILED,
+                    null -> R.string.zlp_refund_feedback_failed to true
+                }
+            actionOverlay.update {
+                it.copy(
+                    isRefundBusy = false,
+                    feedbackMessageResId = msgRes,
+                    isFeedbackError = isErr,
+                )
+            }
+        }
+    }
+
     private fun mapStreamState(
         stream: DataStreamState<Order?>,
+        refundInfo: OrderRefundInfo?,
         viewer: ViewerIdentity,
         storePhone: String,
         overlay: ActionOverlay,
@@ -445,6 +505,8 @@ private constructor(
                             isFeedbackError = overlay.isFeedbackError,
                             viewerUid = viewer.uid,
                             sessionGeneration = viewer.sessionGeneration,
+                            refundInfo = refundInfo,
+                            isRefundBusy = overlay.isRefundBusy,
                         )
                     }
                 }
@@ -459,7 +521,8 @@ private constructor(
 
     private data class ActionOverlay(
         val isTransitioning: Boolean = false,
-        @StringRes val feedbackMessageResId: Int? = null,
+        val isRefundBusy: Boolean = false,
+        @get:StringRes @param:StringRes val feedbackMessageResId: Int? = null,
         val isFeedbackError: Boolean = false,
     )
 

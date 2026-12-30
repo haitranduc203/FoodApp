@@ -6,6 +6,9 @@ import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.OrderCreateTransactionResult
 import com.example.foodapp.domain.model.OrderErrorCode
+import com.example.foodapp.domain.model.PaymentMethod
+import com.example.foodapp.domain.model.PaymentStatus
+import com.example.foodapp.domain.model.PendingCheckout
 import com.example.foodapp.domain.model.PendingCheckoutState
 import com.example.foodapp.domain.model.ServerOrderLookupResult
 import com.example.foodapp.domain.model.StoreSettings
@@ -85,7 +88,12 @@ class CheckoutCoordinatorTest {
         return cal.timeInMillis
     }
 
-    private fun createEnv(scope: kotlinx.coroutines.CoroutineScope): TestEnv {
+    private fun createEnv(
+        scope: kotlinx.coroutines.CoroutineScope,
+        gateway: suspend (PendingCheckout, String) -> CheckoutSubmitOutcome.Online = { _, _ ->
+            error("Unexpected online payment")
+        },
+    ): TestEnv {
         val authRepo = FakeAuthRepository()
         val userRepo = FakeUserRepository()
         val cartRepo = FakeCartRepository()
@@ -116,6 +124,7 @@ class CheckoutCoordinatorTest {
                 validateCheckoutUseCase = ValidateCheckoutUseCase(),
                 orderIdGenerator = { uuids[idCounter.getAndIncrement()] },
                 clockMillis = ::noonVietnamMillis,
+                payOnline = gateway,
             )
         return TestEnv(
             authRepo,
@@ -142,6 +151,47 @@ class CheckoutCoordinatorTest {
         userRepo.rolesByUid[uid] = UserRole.CUSTOMER
         authRepo.seedAccount(email = email, password = "password123", uid = uid)
         sessionManager.signIn(email, "password123")
+    }
+
+    @Test
+    fun onlineCheckoutWaitsForVerifiedOrderAndNeverSubmitsCod() = runTest {
+        lateinit var sent: PendingCheckout
+        val env =
+            createEnv(backgroundScope) { pending, _ ->
+                sent = pending
+                CheckoutSubmitOutcome.Online("WAITING")
+            }
+        env.loginCustomer("uid-a", "a@example.com")
+        advanceUntilIdle()
+        val owner = CartOwner.Account("uid-a")
+        env.cartRepo.addItem(owner, food1, 2, "")
+        val request =
+            CheckoutSubmitRequest(
+                CheckoutSessionContext("uid-a", env.sessionManager.currentSessionGeneration),
+                "online-1",
+                address,
+                "",
+                null,
+                PaymentMethod.ZALOPAY,
+            )
+        assertTrue(env.coordinator.placeOrder(request) is CheckoutSubmitOutcome.Online)
+        assertEquals(PaymentMethod.ZALOPAY, sent.paymentMethod)
+        assertEquals(1, env.cartRepo.getCartSnapshot(owner).size)
+        assertTrue(
+            env.coordinator.cancelUncreatedPendingCheckout()
+                is CheckoutCancelOutcome.CannotVerifyServer
+        )
+        val id = sent.orderId
+        assertTrue(env.coordinator.recoverPendingCheckout() is CheckoutSubmitOutcome.Online)
+        assertEquals(id, sent.orderId)
+        env.orderRepo.seedServerOrder(
+            env.orderRepo
+                .createOrderFromPending(sent)
+                .copy(paymentStatus = PaymentStatus.PAID, paidAt = noonVietnamMillis())
+        )
+        assertEquals(CheckoutSubmitOutcome.Success(id), env.coordinator.recoverPendingCheckout())
+        assertTrue(env.cartRepo.getCartSnapshot(owner).isEmpty())
+        assertEquals(0, env.orderRepo.submitCallCount.get())
     }
 
     @Test

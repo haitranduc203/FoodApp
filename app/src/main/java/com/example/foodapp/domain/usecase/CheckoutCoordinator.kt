@@ -5,6 +5,7 @@ import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.DeliveryAddressSnapshot
 import com.example.foodapp.domain.model.OrderCreateTransactionResult
 import com.example.foodapp.domain.model.OrderErrorCode
+import com.example.foodapp.domain.model.PaymentMethod
 import com.example.foodapp.domain.model.PendingCheckout
 import com.example.foodapp.domain.model.PendingCheckoutFinalizeResult
 import com.example.foodapp.domain.model.PendingCheckoutPrepareResult
@@ -44,6 +45,7 @@ data class CheckoutSubmitRequest(
     val selectedAddress: UserAddress?,
     val orderNote: String,
     val acknowledgedQuote: CheckoutQuote?,
+    val paymentMethod: PaymentMethod = PaymentMethod.COD,
 )
 
 /** Immutable pending checkout recovery request bound to the initiating session and orderId. */
@@ -60,6 +62,14 @@ data class CheckoutCancelRequest(
 )
 
 sealed interface CheckoutSubmitOutcome {
+    data class Online(
+        val state: String,
+        val url: String? = null,
+        val zpTransToken: String? = null,
+        val expiresAtMillis: Long? = null,
+        val detailMessage: String? = null,
+    ) : CheckoutSubmitOutcome
+
     /** Server confirmed order creation and Room cart deduction committed atomically. */
     data class Success(val orderId: String) : CheckoutSubmitOutcome
 
@@ -163,6 +173,8 @@ internal constructor(
     private val validateCheckoutUseCase: ValidateCheckoutUseCase,
     private val orderIdGenerator: () -> String,
     private val clockMillis: () -> Long,
+    private val payOnline: suspend (PendingCheckout, String) -> CheckoutSubmitOutcome.Online =
+        SandboxGateway::request,
 ) {
 
     @Inject
@@ -234,7 +246,7 @@ internal constructor(
                 selectedAddress = request.selectedAddress,
                 orderNote = request.orderNote,
                 acknowledgedQuote = request.acknowledgedQuote,
-            )
+            ) + request.paymentMethod.name
 
         val sessionKey = CheckoutSessionContext(uid = uid, sessionGeneration = requestGen)
 
@@ -454,6 +466,7 @@ internal constructor(
             val orderId = orderIdGenerator()
             val newPending =
                 readyQuote.toPendingCheckout(
+                    paymentMethod = request.paymentMethod,
                     orderId = orderId,
                     uid = uid,
                     address = addressSnapshot,
@@ -499,6 +512,8 @@ internal constructor(
                 return CheckoutSubmitOutcome.SessionChanged
             }
 
+            if (preparedPending.paymentMethod == PaymentMethod.ZALOPAY)
+                return online(preparedPending, requestGen)
             return submitAndFinalizeLocked(
                 pending = preparedPending,
                 uid = uid,
@@ -674,6 +689,19 @@ internal constructor(
                     ServerOrderLookupResult.ConfirmedNotFound -> {
                         if (!isCustomerSessionStillCurrent(uid, requestGen)) {
                             return@withLock CheckoutCancelOutcome.SessionChanged
+                        }
+                        if (activePending.paymentMethod == PaymentMethod.ZALOPAY) {
+                            val result = payOnline(activePending, "cancel")
+                            if (!isCustomerSessionStillCurrent(uid, requestGen))
+                                return@withLock CheckoutCancelOutcome.SessionChanged
+                            // A missing local gateway must not trap an unsent cart. The server's
+                            // tombstone rule independently rejects cancellation of a reserved
+                            // payment.
+                            if (result.state !in setOf("CANCELLED", "UNKNOWN"))
+                                return@withLock CheckoutCancelOutcome.CannotVerifyServer(
+                                    activePending.orderId,
+                                    OrderErrorCode.NETWORK_OR_OFFLINE,
+                                )
                         }
                         // P2-01 / P2-03: NEVER bypass the atomic server-side cancellation
                         // tombstone (even for PREPARED rows). A point-in-time REST null alone does
@@ -904,6 +932,8 @@ internal constructor(
                 if (!isCustomerSessionStillCurrent(uid, requestGen)) {
                     return CheckoutSubmitOutcome.SessionChanged
                 }
+                if (pending.paymentMethod == PaymentMethod.ZALOPAY)
+                    return online(pending, requestGen)
                 val oldQuote = ValidateCheckoutUseCase.fromPendingCheckout(pending)
                 val pendingCartItems =
                     pending.items.map { item ->
@@ -1011,6 +1041,70 @@ internal constructor(
                 }
             }
         }
+    }
+
+    suspend fun verifyOnlinePendingStatus(request: CheckoutRecoveryRequest): CheckoutSubmitOutcome {
+        val uid = request.session.uid
+        val requestGen = request.session.sessionGeneration
+        if (!isCustomerSessionStillCurrent(uid, requestGen)) {
+            return CheckoutSubmitOutcome.SessionChanged
+        }
+        return checkoutMutex.withLock {
+            if (!isCustomerSessionStillCurrent(uid, requestGen)) {
+                return@withLock CheckoutSubmitOutcome.SessionChanged
+            }
+            val activePending =
+                when (val read = orderRepository.getActivePendingCheckout(uid)) {
+                    is PendingCheckoutStorageResult.StorageError ->
+                        return@withLock CheckoutSubmitOutcome.RoomStorageError
+                    is PendingCheckoutStorageResult.Success -> read.value
+                } ?: return@withLock CheckoutSubmitOutcome.NoActivePendingCheckout
+            if (
+                request.expectedOrderId != null && activePending.orderId != request.expectedOrderId
+            ) {
+                return@withLock CheckoutSubmitOutcome.NoActivePendingCheckout
+            }
+            if (activePending.paymentMethod != PaymentMethod.ZALOPAY) {
+                return@withLock CheckoutSubmitOutcome.NoActivePendingCheckout
+            }
+            if (activePending.state == PendingCheckoutState.CONFIRMED_PENDING_LOCAL_CLEANUP) {
+                return@withLock finalizeLocalCartAndCompleteLocked(uid, activePending.orderId)
+            }
+            // First check if Orders/{orderId} already exists on RTDB (e.g. settled via callback
+            // or background reconcile).
+            when (orderRepository.verifyOrderOnServer(activePending)) {
+                is ServerOrderLookupResult.ConfirmedMatch -> {
+                    if (!isCustomerSessionStillCurrent(uid, requestGen)) {
+                        return@withLock CheckoutSubmitOutcome.SessionChanged
+                    }
+                    return@withLock finalizeLocalCartAndCompleteLocked(uid, activePending.orderId)
+                }
+                else -> Unit
+            }
+            // Query backend with read-only "check" action (never creates a new payment).
+            online(activePending, requestGen, action = "check")
+        }
+    }
+
+    private suspend fun online(
+        pending: PendingCheckout,
+        gen: Long,
+        action: String = "pay",
+    ): CheckoutSubmitOutcome {
+        if (!isCustomerSessionStillCurrent(pending.uid, gen))
+            return CheckoutSubmitOutcome.SessionChanged
+        val result = payOnline(pending, action)
+        if (!isCustomerSessionStillCurrent(pending.uid, gen))
+            return CheckoutSubmitOutcome.SessionChanged
+        if (
+            result.state == "PAID" &&
+                orderRepository.verifyOrderOnServer(pending) is
+                    ServerOrderLookupResult.ConfirmedMatch &&
+                isCustomerSessionStillCurrent(pending.uid, gen)
+        ) {
+            return finalizeLocalCartAndCompleteLocked(pending.uid, pending.orderId)
+        }
+        return result
     }
 
     private suspend fun submitAndFinalizeLocked(

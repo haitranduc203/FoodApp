@@ -4,6 +4,7 @@ import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.NotificationReadKey
 import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderCreateTransactionResult
+import com.example.foodapp.domain.model.OrderRefundInfo
 import com.example.foodapp.domain.model.OrderTransitionRequest
 import com.example.foodapp.domain.model.OrderTransitionResult
 import com.example.foodapp.domain.model.PendingCheckout
@@ -14,6 +15,7 @@ import com.example.foodapp.domain.model.PendingCheckoutStorageResult
 import com.example.foodapp.domain.model.ServerCancellationTombstoneResult
 import com.example.foodapp.domain.model.ServerOrderLookupResult
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 interface OrderRepository {
     /** Observes the single active (non-terminal) [PendingCheckout] for [uid], or `null` if none. */
@@ -122,6 +124,12 @@ interface OrderRepository {
 
     /** Observes `Orders/{orderId}` in real time for [OrderDetailScreen]. */
     fun observeOrder(orderId: String): Flow<DataStreamState<Order?>>
+
+    /**
+     * Observes server-verified refund status at `OrderRefunds/{orderId}` (read-only for owner &
+     * Admin; strictly written by trusted backend after ZaloPay refund/query_refund API calls).
+     */
+    fun observeOrderRefund(orderId: String): Flow<OrderRefundInfo?> = flowOf(null)
 
     /**
      * Observes all orders owned by [uid] via `Orders.orderByChild("userId").equalTo(uid)`, sorted

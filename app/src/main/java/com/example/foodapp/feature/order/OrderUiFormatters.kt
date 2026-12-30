@@ -66,15 +66,17 @@ fun orderStatusBadgeColors(status: OrderStatus): Pair<Color, Color> =
 fun orderPaymentMethodLabelRes(paymentMethod: PaymentMethod): Int =
     when (paymentMethod) {
         PaymentMethod.COD -> R.string.order_success_payment_method_cod
+        PaymentMethod.ZALOPAY -> R.string.zlp_name
     }
 
 @StringRes
-fun orderPaymentStatusLabelRes(
-    @Suppress("UNUSED_PARAMETER") paymentMethod: PaymentMethod,
-    paymentStatus: PaymentStatus,
-): Int =
+fun orderPaymentStatusLabelRes(paymentMethod: PaymentMethod, paymentStatus: PaymentStatus): Int =
     if (paymentStatus == PaymentStatus.PAID) {
-        R.string.order_payment_paid
+        if (paymentMethod == PaymentMethod.ZALOPAY) {
+            R.string.zlp_paid
+        } else {
+            R.string.order_payment_paid
+        }
     } else {
         R.string.order_payment_unpaid
     }

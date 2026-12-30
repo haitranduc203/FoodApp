@@ -1,5 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <application android:networkSecurityConfig="@xml/network_security_config" />
+    <!-- Debug-only visibility for ZaloPay Sandbox app (never included in Release APK) -->
+    <queries>
+        <package android:name="vn.com.vng.zalopay.sb1" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="zalopay-sandbox" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="zalopay.api.v2" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
+    <application android:networkSecurityConfig="@xml/network_security_config">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            tools:node="merge">
+            <!-- Debug-only return deep link from ZaloPay Sandbox (NEVER trusted to mark PAID; triggers server verification only) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="zalopay"
+                    android:pathPrefix="/return"
+                    android:scheme="foodapp" />
+            </intent-filter>
+        </activity>
+    </application>
+
 </manifest>

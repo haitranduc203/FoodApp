@@ -117,6 +117,11 @@ object OrderSnapshotMapper {
             } else {
                 null
             }
+        if (
+            paymentMethod == PaymentMethod.ZALOPAY &&
+                (paymentStatus != PaymentStatus.PAID || paidAt == null)
+        )
+            return null
         val completedAt =
             if (map.containsKey("completedAt") && map["completedAt"] != null) {
                 StrictSnapshotValueParser.parseExactLong(map["completedAt"])?.takeIf { it > 0L }

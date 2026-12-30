@@ -7,6 +7,7 @@ import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderCreateTransactionResult
 import com.example.foodapp.domain.model.OrderErrorCode
 import com.example.foodapp.domain.model.OrderItem
+import com.example.foodapp.domain.model.OrderRefundInfo
 import com.example.foodapp.domain.model.OrderRules
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderStatusEvent
@@ -46,6 +47,7 @@ class FakeOrderRepository(
         ConcurrentHashMap<String, MutableStateFlow<Set<NotificationReadKey>>>()
     private val orderStreams =
         ConcurrentHashMap<String, MutableStateFlow<DataStreamState<Order?>>>()
+    private val orderRefundStreams = ConcurrentHashMap<String, MutableStateFlow<OrderRefundInfo?>>()
     var customTransitionHandler: (suspend (OrderTransitionRequest) -> OrderTransitionResult)? = null
 
     val submitCallCount = AtomicInteger(0)
@@ -392,6 +394,13 @@ class FakeOrderRepository(
         orderStreams.computeIfAbsent(orderId) {
             MutableStateFlow(DataStreamState.Success(serverOrders[orderId]))
         }
+
+    override fun observeOrderRefund(orderId: String): Flow<OrderRefundInfo?> =
+        orderRefundStreams.computeIfAbsent(orderId) { MutableStateFlow(null) }
+
+    fun seedOrderRefund(orderId: String, refundInfo: OrderRefundInfo?) {
+        orderRefundStreams.computeIfAbsent(orderId) { MutableStateFlow(null) }.value = refundInfo
+    }
 
     override fun observeCustomerOrders(uid: String): Flow<DataStreamState<List<Order>>> =
         serverOrdersFlow.map { map ->

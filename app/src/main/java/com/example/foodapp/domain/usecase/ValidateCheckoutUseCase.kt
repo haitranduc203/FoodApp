@@ -97,6 +97,7 @@ data class CheckoutQuote(
         nowMillis: Long,
         state: PendingCheckoutState = PendingCheckoutState.PREPARED,
         requestId: String = "",
+        paymentMethod: PaymentMethod = PaymentMethod.COD,
     ): PendingCheckout {
         val cleanNote = OrderRules.normalizeOrderNote(orderNote)
         val pendingItems =
@@ -118,7 +119,7 @@ data class CheckoutQuote(
                 uid = uid,
                 deliveryAddress = address,
                 orderNote = cleanNote,
-                paymentMethod = PaymentMethod.COD,
+                paymentMethod = paymentMethod,
                 subtotalVnd = subtotalVnd,
                 shippingFeeVnd = shippingFeeVnd,
                 totalAmountVnd = totalAmountVnd,
@@ -142,7 +143,7 @@ data class CheckoutQuote(
             state = state,
             deliveryAddress = address,
             orderNote = cleanNote,
-            paymentMethod = PaymentMethod.COD,
+            paymentMethod = paymentMethod,
             subtotalVnd = subtotalVnd,
             shippingFeeVnd = shippingFeeVnd,
             totalAmountVnd = totalAmountVnd,

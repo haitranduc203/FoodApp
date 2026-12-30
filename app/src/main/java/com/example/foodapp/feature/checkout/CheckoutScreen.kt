@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.foodapp.R
 import com.example.foodapp.core.ui.VndFormatter
@@ -129,7 +130,45 @@ fun CheckoutRoute(
         viewModel.orderCompletedEvents.collect { orderId -> onOrderCreated(orderId) }
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(viewModel, context) {
+        viewModel.collectPaymentLinks { launch ->
+            val result =
+                if (launch.forceWebFallback) {
+                    com.example.foodapp.domain.usecase.SandboxGateway.openWebFallback(
+                        context = context,
+                        url = launch.url,
+                    )
+                } else {
+                    com.example.foodapp.domain.usecase.SandboxGateway.openPayment(
+                        context = context,
+                        url = launch.url,
+                        zpTransToken = launch.zpTransToken,
+                    )
+                }
+            if (result == com.example.foodapp.domain.usecase.SandboxLaunchResult.NO_HANDLER_FOUND) {
+                android.widget.Toast.makeText(
+                        context,
+                        R.string.zlp_browser,
+                        android.widget.Toast.LENGTH_LONG,
+                    )
+                    .show()
+            }
+        }
+    }
+    LifecycleResumeEffect(viewModel, uiState.activePendingCheckout?.orderId) {
+        if (
+            uiState.activePendingCheckout?.paymentMethod ==
+                com.example.foodapp.domain.model.PaymentMethod.ZALOPAY
+        ) {
+            viewModel.verifyOnlinePaymentOnResume()
+        }
+        onPauseOrDispose {}
+    }
     CheckoutScreen(
+        onPaymentChange = viewModel::selectOnline,
+        onVerifyOnlinePayment = { viewModel.checkOnlinePaymentStatus(openLinkIfWaiting = false) },
+        onOpenOnlineWebFallback = viewModel::openZaloPayWebFallback,
         uiState = uiState,
         onBackClick = onBackClick,
         onBackToCart = onBackToCart,
@@ -186,6 +225,9 @@ fun CheckoutScreen(
     onConfirmRecoveryNewQuote: () -> Unit,
     onCancelUncreatedPending: () -> Unit,
     onOpenConfirmedOrder: (String) -> Unit,
+    onPaymentChange: (Boolean) -> Unit = {},
+    onVerifyOnlinePayment: () -> Unit = {},
+    onOpenOnlineWebFallback: () -> Unit = {},
 ) {
     val fontScale = LocalDensity.current.fontScale
     val motionConfig = LocalFoodAppMotion.current
@@ -398,7 +440,12 @@ fun CheckoutScreen(
                                     quotePrompt = uiState.pendingRecoveryQuotePrompt,
                                     blockedReasons = uiState.pendingRecoveryBlockedReasons,
                                     isBusy = uiState.isSubmitting,
+                                    onlinePaymentState = uiState.onlinePaymentState,
+                                    hasOnlineWebFallbackUrl =
+                                        !uiState.onlinePaymentUrl.isNullOrBlank(),
                                     onVerifyOrContinue = onRecoverPendingCheckout,
+                                    onVerifyOnlineOnly = onVerifyOnlinePayment,
+                                    onOpenOnlineWebFallback = onOpenOnlineWebFallback,
                                     onConfirmNewQuote = onConfirmRecoveryNewQuote,
                                     onCancelUncreated = onCancelUncreatedPending,
                                     onOpenConfirmedOrder = onOpenConfirmedOrder,
@@ -537,7 +584,11 @@ fun CheckoutScreen(
                             }
 
                             item(key = "payment_method", contentType = "payment_method") {
-                                CheckoutPaymentMethodCard(motionConfig = motionConfig)
+                                CheckoutPaymentMethodCard(
+                                    uiState.online,
+                                    onPaymentChange,
+                                    motionConfig = motionConfig,
+                                )
                             }
 
                             item(key = "cost_breakdown", contentType = "cost_breakdown") {
@@ -606,18 +657,45 @@ private fun PendingCheckoutRecoveryCard(
     quotePrompt: PendingRecoveryQuotePrompt?,
     blockedReasons: List<CheckoutBlockReason>,
     isBusy: Boolean,
+    onlinePaymentState: String? = null,
+    hasOnlineWebFallbackUrl: Boolean = false,
     onVerifyOrContinue: () -> Unit,
+    onVerifyOnlineOnly: () -> Unit = {},
+    onOpenOnlineWebFallback: () -> Unit = {},
     onConfirmNewQuote: () -> Unit,
     onCancelUncreated: () -> Unit,
     onOpenConfirmedOrder: (String) -> Unit,
 ) {
     val isLocalCleanup = pending.state == PendingCheckoutState.CONFIRMED_PENDING_LOCAL_CLEANUP
+    val isOnline =
+        pending.paymentMethod == com.example.foodapp.domain.model.PaymentMethod.ZALOPAY &&
+            !isLocalCleanup
     val bodyRes =
-        when (pending.state) {
-            PendingCheckoutState.CONFIRMED_PENDING_LOCAL_CLEANUP ->
-                R.string.checkout_recovery_state_local_cleanup
-            PendingCheckoutState.SUBMITTING -> R.string.checkout_recovery_state_submitting
-            else -> R.string.checkout_recovery_state_verifying
+        if (isOnline) {
+            when (onlinePaymentState) {
+                "EXPIRED" -> R.string.zlp_expired
+                "FAILED",
+                "CANCELLED",
+                "REQUOTE" -> R.string.zlp_failed
+                "UNKNOWN" -> R.string.zlp_unknown
+                else -> R.string.zlp_wait
+            }
+        } else {
+            when (pending.state) {
+                PendingCheckoutState.CONFIRMED_PENDING_LOCAL_CLEANUP ->
+                    R.string.checkout_recovery_state_local_cleanup
+                PendingCheckoutState.SUBMITTING -> R.string.checkout_recovery_state_submitting
+                else -> R.string.checkout_recovery_state_verifying
+            }
+        }
+    val onlineBadgeRes =
+        when (onlinePaymentState) {
+            "EXPIRED" -> R.string.zlp_status_expired
+            "FAILED",
+            "REQUOTE" -> R.string.zlp_status_failed
+            "CANCELLED" -> R.string.zlp_status_cancelled
+            "UNKNOWN" -> R.string.zlp_status_unknown
+            else -> R.string.zlp_status_waiting
         }
 
     Surface(
@@ -630,12 +708,34 @@ private fun PendingCheckoutRecoveryCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(R.string.checkout_recovery_title),
-                color = colorResource(R.color.orange),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.checkout_recovery_title),
+                    color = colorResource(R.color.orange),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isOnline) {
+                    Text(
+                        text = stringResource(onlineBadgeRes),
+                        color = Color.Black,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier =
+                            Modifier.background(
+                                    color = colorResource(R.color.orange),
+                                    shape = RoundedCornerShape(50.dp),
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("zlp_recovery_status_badge"),
+                    )
+                }
+            }
             AnimatedVisibility(
                 visible = isBusy,
                 enter = fadeIn() + expandVertically(),
@@ -699,7 +799,8 @@ private fun PendingCheckoutRecoveryCard(
                 FoodAppPrimaryButton(
                     text =
                         stringResource(
-                            if (isLocalCleanup) {
+                            if (isOnline) R.string.zlp_continue
+                            else if (isLocalCleanup) {
                                 R.string.checkout_recovery_action_finish_cleanup
                             } else {
                                 R.string.checkout_recovery_action_verify
@@ -726,6 +827,36 @@ private fun PendingCheckoutRecoveryCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (isOnline) {
+                    OutlinedButton(
+                        onClick = onVerifyOnlineOnly,
+                        enabled = !isBusy,
+                        border = BorderStroke(1.dp, colorResource(R.color.green)),
+                        modifier = Modifier.testTag("zlp_verify_status_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.zlp_verify_now),
+                            color = colorResource(R.color.green),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (hasOnlineWebFallbackUrl) {
+                        OutlinedButton(
+                            onClick = onOpenOnlineWebFallback,
+                            enabled = !isBusy,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("zlp_web_fallback_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.zlp_open_web_fallback),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
                 if (isLocalCleanup) {
                     OutlinedButton(
                         onClick = { onOpenConfirmedOrder(pending.orderId) },
@@ -1293,15 +1424,19 @@ private fun CheckoutItemRow(line: CheckoutLineDisplayItem) {
 
 @Composable
 private fun CheckoutPaymentMethodCard(
-    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current
+    online: Boolean,
+    onChange: (Boolean) -> Unit,
+    motionConfig: FoodAppMotionConfig = LocalFoodAppMotion.current,
 ) {
     val greenColor = colorResource(R.color.green)
+    val baseBg = colorResource(R.color.black2)
     val selectedBg = greenColor.copy(alpha = 0.14f)
-    val baseBg = colorResource(R.color.black2).copy(alpha = 0.45f)
+    val codInteraction = remember { MutableInteractionSource() }
+
     Surface(
         color = colorResource(R.color.black3),
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().testTag("checkout_payment_card"),
+        modifier = Modifier.fillMaxWidth().testTag("checkout_payment_method_card"),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -1316,9 +1451,13 @@ private fun CheckoutPaymentMethodCard(
             Row(
                 modifier =
                     Modifier.fillMaxWidth()
+                        .foodAppPressScale(
+                            interactionSource = codInteraction,
+                            motionConfig = motionConfig,
+                        )
                         .foodAppAnimatedSelectionSurface(
                             itemKey = "checkout_payment_cod",
-                            isSelected = true,
+                            isSelected = !online,
                             selectedFillColor = selectedBg,
                             unselectedFillColor = baseBg,
                             selectedBorderColor = greenColor,
@@ -1327,30 +1466,114 @@ private fun CheckoutPaymentMethodCard(
                             borderWidth = 1.25.dp,
                             motionConfig = motionConfig,
                         )
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .clickable(
+                            interactionSource = codInteraction,
+                            indication = null,
+                            onClick = { onChange(false) },
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("checkout_payment_cod_option"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(greenColor))
+                Box(
+                    modifier =
+                        Modifier.size(12.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (!online) greenColor else Color.White.copy(alpha = 0.35f)
+                            )
+                )
                 Text(
                     text = stringResource(R.string.checkout_payment_cod_title),
-                    color = greenColor,
+                    color = if (!online) greenColor else Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
+                if (!online) {
+                    Text(
+                        text = stringResource(R.string.checkout_payment_cod_badge),
+                        color = greenColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            if (com.example.foodapp.domain.usecase.SandboxGateway.enabled) {
+                Row(
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .foodAppAnimatedSelectionSurface(
+                                itemKey = "checkout_payment_online",
+                                isSelected = online,
+                                selectedFillColor = selectedBg,
+                                unselectedFillColor = baseBg,
+                                selectedBorderColor = greenColor,
+                                unselectedBorderColor = Color.White.copy(alpha = 0.14f),
+                                cornerRadius = 12.dp,
+                                borderWidth = 1.25.dp,
+                                motionConfig = motionConfig,
+                            )
+                            .testTag("zlp_select")
+                            .clickable { onChange(true) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier.size(12.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (online) greenColor else Color.White.copy(alpha = 0.35f)
+                                )
+                    )
+                    Text(
+                        text = stringResource(R.string.zlp_name),
+                        color = if (online) greenColor else Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = stringResource(R.string.zlp_badge),
+                        color = if (online) greenColor else colorResource(R.color.orange),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            AnimatedContent(
+                targetState = online,
+                transitionSpec = {
+                    if (!motionConfig.isMotionEnabled) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        fadeIn(
+                            motionConfig.tweenSpec(
+                                durationMillis = FoodAppMotionDurations.SELECTION_MIN_MS
+                            )
+                        ) togetherWith
+                            fadeOut(
+                                motionConfig.tweenSpec(
+                                    durationMillis = FoodAppMotionDurations.PRESS_FEEDBACK_MS
+                                )
+                            )
+                    }
+                },
+                label = "checkout_payment_subtitle",
+            ) { isOnlineMode ->
                 Text(
-                    text = stringResource(R.string.checkout_payment_cod_badge),
-                    color = greenColor,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    text =
+                        stringResource(
+                            if (isOnlineMode) R.string.zlp_hint
+                            else R.string.checkout_payment_cod_subtitle
+                        ),
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 12.sp,
                 )
             }
-            Text(
-                text = stringResource(R.string.checkout_payment_cod_subtitle),
-                color = Color.White.copy(alpha = 0.75f),
-                fontSize = 12.sp,
-            )
         }
     }
 }
@@ -1509,6 +1732,7 @@ private fun CheckoutSubmitBar(
             uiState = uiState,
             onPlaceOrder = onPlaceOrder,
             motionConfig = motionConfig,
+            idleActionLabel = if (uiState.online) stringResource(R.string.zlp_pay) else null,
         )
     }
 }
