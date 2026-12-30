@@ -55,6 +55,10 @@ export const AUTHORIZED_ORDER_ITEM_READ_EXPRESSIONS = new Set([
   "auth != null && (root.child('Roles').child(auth.uid).val() === 'ADMIN' || !data.exists() || data.child('userId').val() === auth.uid)",
 ]);
 
+export const AUTHORIZED_ORDER_REFUND_READ_EXPRESSIONS = new Set([
+  "auth != null && (root.child('Roles').child(auth.uid).val() === 'ADMIN' || (root.child('Orders').child($orderId).exists() && root.child('Orders').child($orderId).child('userId').val() === auth.uid))",
+]);
+
 export const AUTHORIZED_ORDER_ITEM_WRITE_EXPRESSIONS = new Set([
   "auth != null && !data.exists() && newData.exists() && newData.child('userId').val() === auth.uid && root.child('Roles').child(auth.uid).val() !== 'ADMIN' && !root.child('OrderCancellations').child(auth.uid).child($orderId).exists() && !newData.parent().parent().child('OrderCancellations').child(auth.uid).child($orderId).exists()",
 ]);
@@ -486,6 +490,17 @@ export function validateRulesPolicy(parsed, sourceLabel = DEFAULT_RULES_PATH) {
           ) {
             fail(
               `Node "Orders/$orderId" has unsafe ".read" rule (${JSON.stringify(readVal)}). Only owner/ADMIN/non-existent lookup rule is permitted.`,
+            );
+          }
+        } else if (nodePath === "OrderRefunds/$orderId") {
+          if (
+            !isAuthorizedOrderRule(
+              readVal,
+              AUTHORIZED_ORDER_REFUND_READ_EXPRESSIONS,
+            )
+          ) {
+            fail(
+              `Node "OrderRefunds/$orderId" has unsafe ".read" rule (${JSON.stringify(readVal)}). Only order owner or ADMIN read is permitted.`,
             );
           }
         } else if (readVal !== false) {

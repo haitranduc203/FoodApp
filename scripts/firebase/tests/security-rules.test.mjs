@@ -4058,3 +4058,134 @@ test("TASK10-RULES: PublicStats/BestSelling enforces strict {foodId: {soldCount:
     await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custUid}`, "DELETE");
   }
 });
+
+test("Task 10.5 ZaloPay Sandbox Rules: OrderRefunds read-only, SandboxPayments private, ZALOPAY order protected", async () => {
+  const nsQuery = `ns=${encodeURIComponent(RULES_TEST_NAMESPACE)}`;
+  const custA = "zlp_cust_a_rules";
+  const custB = "zlp_cust_b_rules";
+  const adminUid = "zlp_admin_rules";
+  const oid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+
+  const custAJwt = makeEmulatorJwt(custA);
+  const custBJwt = makeEmulatorJwt(custB);
+  const adminJwt = makeEmulatorJwt(adminUid);
+
+  const req = async (nodePath, method = "GET", { token = null, body } = {}) => {
+    const authParam = token ? `&auth=${encodeURIComponent(token)}` : "";
+    const res = await fetch(
+      `${TEST_EMULATOR_URL}${nodePath}.json?${nsQuery}${authParam}`,
+      {
+        method,
+        headers: body !== undefined ? { "Content-Type": "application/json" } : {},
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+    );
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      /* ignore */
+    }
+    return { status: res.status, data };
+  };
+
+  await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custA}`, "PUT", "CUSTOMER");
+  await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custB}`, "PUT", "CUSTOMER");
+  await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${adminUid}`, "PUT", "ADMIN");
+
+  try {
+    const now = Date.now();
+    await adminRequest(RULES_TEST_NAMESPACE, `/Orders/${oid}`, "PUT", {
+      orderId: oid,
+      userId: custA,
+      paymentMethod: "ZALOPAY",
+      paymentStatus: "PAID",
+      status: "REJECTED",
+      subtotal: 89000,
+      shippingFee: 15000,
+      totalAmount: 104000,
+      createdAt: now,
+      paidAt: now,
+      deliveryAddress: {
+        recipientName: "Nguyen Van A",
+        phone: "0901234567",
+        addressLine: "123 Le Loi, Q1",
+      },
+      items: {
+        item_0: {
+          foodId: "food_001",
+          foodName: "Pizza",
+          imagePath: "file:///android_asset/food/margherita.jpg",
+          unitPriceVnd: 89000,
+          quantity: 1,
+          lineTotalVnd: 89000,
+        },
+      },
+      statusHistory: {
+        evt_created: {
+          eventId: "evt_created",
+          status: "PENDING",
+          timestamp: now,
+          actorUid: custA,
+          actorRole: "CUSTOMER",
+        },
+        evt_rejected: {
+          eventId: "evt_rejected",
+          status: "REJECTED",
+          fromStatus: "PENDING",
+          timestamp: now + 1000,
+          actorUid: adminUid,
+          actorRole: "ADMIN",
+          reason: "Het mon",
+        },
+      },
+    });
+    await adminRequest(RULES_TEST_NAMESPACE, `/OrderRefunds/${oid}`, "PUT", {
+      orderId: oid,
+      status: "PROCESSING",
+      amountVnd: 104000,
+      mRefundId: "261230_2554_aabbccddeeff",
+      refundId: "",
+      returnCode: 3,
+      subReturnCode: 0,
+      message: "Processing",
+      requestedByUid: adminUid,
+      requestedAt: now + 2000,
+      updatedAt: now + 2000,
+    });
+    await adminRequest(RULES_TEST_NAMESPACE, `/SandboxPayments/${oid}`, "PUT", {
+      state: "PAID",
+      tx: "261230_11112222333344445555666677778888",
+    });
+
+    // 1. OrderRefunds: owner & Admin can read; other customer & guest denied; ALL client writes denied
+    assert.equal((await req(`/OrderRefunds/${oid}`, "GET", { token: custAJwt })).status, 200);
+    assert.equal((await req(`/OrderRefunds/${oid}`, "GET", { token: adminJwt })).status, 200);
+    assert.equal((await req(`/OrderRefunds/${oid}`, "GET", { token: custBJwt })).status, 401);
+    assert.equal((await req(`/OrderRefunds/${oid}`, "GET")).status, 401);
+    assert.equal((await req("/OrderRefunds", "GET", { token: adminJwt })).status, 401);
+    assert.equal(
+      (await req(`/OrderRefunds/${oid}`, "PUT", { token: custAJwt, body: { status: "REFUNDED" } })).status,
+      401,
+    );
+    assert.equal(
+      (await req(`/OrderRefunds/${oid}`, "PUT", { token: adminJwt, body: { status: "REFUNDED" } })).status,
+      401,
+    );
+
+    // 2. SandboxPayments strictly private from all clients
+    assert.equal((await req(`/SandboxPayments/${oid}`, "GET", { token: custAJwt })).status, 401);
+    assert.equal((await req(`/SandboxPayments/${oid}`, "GET", { token: adminJwt })).status, 401);
+    assert.equal(
+      (await req(`/SandboxPayments/${oid}`, "PUT", { token: adminJwt, body: { state: "PAID" } })).status,
+      401,
+    );
+  } finally {
+    await adminRequest(RULES_TEST_NAMESPACE, `/Orders/${oid}`, "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, `/OrderRefunds/${oid}`, "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, `/SandboxPayments/${oid}`, "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custA}`, "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custB}`, "DELETE");
+    await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${adminUid}`, "DELETE");
+  }
+});

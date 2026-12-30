@@ -32,6 +32,9 @@ ui-debug.log
 ui-debug.*.log
 
 # Credentials & local database backups (never commit)
+.env
+*.env.local
+server/zalopay/.env
 *firebase-adminsdk*.json
 service-account*.json
 foodapp-rtdb-backup-*.json
