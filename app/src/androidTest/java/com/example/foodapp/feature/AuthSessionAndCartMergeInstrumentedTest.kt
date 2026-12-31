@@ -626,32 +626,29 @@ class AuthSessionAndCartMergeInstrumentedTest {
         Unit = runBlocking {
         val appContext =
             InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val entryPoint =
-            EntryPointAccessors.fromApplication(
-                appContext,
-                CartFoundationDebugEntryPoint::class.java,
-            )
-        val db = entryPoint.appDatabase()
-        val sessionManager = entryPoint.userSessionManager()
-
         val suffix = UUID.randomUUID().toString().take(8)
+        val env = IsolatedFirebaseTestEnv(appContext, "t51role_$suffix")
+        val db = Room.inMemoryDatabaseBuilder(appContext, AppDatabase::class.java).build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val sessionManager =
+            UserSessionManager(
+                env.authRepo,
+                env.userRepo,
+                CartRepositoryImpl(db, db.cartDao()),
+                scope,
+            )
         val adminEmail = "t51_admin_$suffix@lovefood.test"
         var adminUid: String? = null
-
-        val events = mutableListOf<SessionEvent>()
+        val revoked = CompletableDeferred<Unit>()
         val eventJob =
-            launch(Dispatchers.Default) { sessionManager.sessionEvents.collect { events.add(it) } }
-
+            launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                sessionManager.sessionEvents.first { it == SessionEvent.AdminRoleRevoked }
+                revoked.complete(Unit)
+            }
         try {
-            sessionManager.signOut()
-            withContext(Dispatchers.IO) { db.clearAllTables() }
-
+            ensureRtdbOnlineAndGuestReady(env.database, sessionManager)
             val regResult = sessionManager.register("Quản Trị T51", adminEmail, "", "AdminPass51")
-            assertEquals(
-                "register($adminEmail) failed unexpectedly: $regResult",
-                AuthResult.Success(UserRole.CUSTOMER),
-                regResult,
-            )
+            assertAuthCustomerSuccess("task51_p205", regResult, sessionManager, env.database)
             adminUid = (sessionManager.sessionState.value as UserSessionState.Customer).user.uid
             sessionManager.signOut()
 
@@ -667,11 +664,7 @@ class AuthSessionAndCartMergeInstrumentedTest {
             withTimeout(10_000L) {
                 sessionManager.sessionState.first { it is UserSessionState.Customer }
             }
-            withTimeout(5_000L) {
-                while (!events.contains(SessionEvent.AdminRoleRevoked)) {
-                    kotlinx.coroutines.delay(50L)
-                }
-            }
+            withTimeout(5_000L) { revoked.await() }
 
             // Corrupt role to invalid schema -> fails closed to RoleVerificationFailed
             rtdbAdminPut("/Roles/$adminUid", "\"SUPER_ROOT\"")
@@ -682,7 +675,9 @@ class AuthSessionAndCartMergeInstrumentedTest {
         } finally {
             eventJob.cancel()
             runCatching { sessionManager.signOut() }
-            runCatching { withContext(Dispatchers.IO) { db.clearAllTables() } }
+            scope.cancel()
+            env.close()
+            db.close()
             adminUid?.let {
                 runCatching { rtdbAdminDelete("/Users/$it") }
                 runCatching { rtdbAdminDelete("/Roles/$it") }
