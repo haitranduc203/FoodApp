@@ -6,6 +6,7 @@ import com.example.foodapp.data.local.dao.CartDao
 import com.example.foodapp.data.local.dao.PendingCheckoutDao
 import com.example.foodapp.data.mapper.OrderSnapshotMapper
 import com.example.foodapp.data.mapper.SchemaMappingException
+import com.example.foodapp.data.mapper.StrictSnapshotValueParser
 import com.example.foodapp.di.ApplicationScope
 import com.example.foodapp.domain.model.CartOwner
 import com.example.foodapp.domain.model.DataStreamState
@@ -13,7 +14,9 @@ import com.example.foodapp.domain.model.NotificationReadKey
 import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderCreateTransactionResult
 import com.example.foodapp.domain.model.OrderErrorCode
+import com.example.foodapp.domain.model.OrderRefundErrorKind
 import com.example.foodapp.domain.model.OrderRefundInfo
+import com.example.foodapp.domain.model.OrderRefundState
 import com.example.foodapp.domain.model.OrderRefundStatus
 import com.example.foodapp.domain.model.OrderRules
 import com.example.foodapp.domain.model.OrderStatus
@@ -1218,68 +1221,35 @@ internal constructor(
         }
     }
 
-    override fun observeOrderRefund(orderId: String): Flow<OrderRefundInfo?> {
+    override fun observeOrderRefund(orderId: String): Flow<OrderRefundState> {
         val cleanId = orderId.trim()
-        if (cleanId.isEmpty()) return kotlinx.coroutines.flow.flowOf(null)
+        if (cleanId.isEmpty()) {
+            return kotlinx.coroutines.flow.flowOf(
+                OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            )
+        }
         return callbackFlow {
+                trySend(OrderRefundState.Loading)
                 val ref = firebaseDatabase.getReference(NODE_ORDER_REFUNDS).child(cleanId)
                 val listener =
                     object : ValueEventListener {
                         override fun onDataChange(snapshot: DataSnapshot) {
-                            if (!snapshot.exists()) {
-                                trySend(null)
-                                return
-                            }
-                            val status =
-                                OrderRefundStatus.fromWireValue(
-                                    snapshot.child("status").getValue(String::class.java)
+                            trySend(
+                                parseOrderRefundSnapshot(
+                                    expectedOrderId = cleanId,
+                                    snapshotExists = snapshot.exists(),
+                                    rawValue = snapshot.value,
                                 )
-                            if (status == null) {
-                                trySend(null)
-                                return
-                            }
-                            val info =
-                                OrderRefundInfo(
-                                    orderId =
-                                        snapshot.child("orderId").getValue(String::class.java)
-                                            ?: cleanId,
-                                    status = status,
-                                    amountVnd =
-                                        (snapshot.child("amountVnd").value as? Number)?.toLong()
-                                            ?: 0L,
-                                    mRefundId =
-                                        snapshot
-                                            .child("mRefundId")
-                                            .getValue(String::class.java)
-                                            .orEmpty(),
-                                    refundId =
-                                        snapshot
-                                            .child("refundId")
-                                            .getValue(String::class.java)
-                                            .orEmpty(),
-                                    returnCode =
-                                        (snapshot.child("returnCode").value as? Number)?.toInt()
-                                            ?: 0,
-                                    subReturnCode =
-                                        (snapshot.child("subReturnCode").value as? Number)?.toInt()
-                                            ?: 0,
-                                    message =
-                                        snapshot
-                                            .child("message")
-                                            .getValue(String::class.java)
-                                            .orEmpty(),
-                                    requestedAt =
-                                        (snapshot.child("requestedAt").value as? Number)?.toLong()
-                                            ?: 0L,
-                                    updatedAt =
-                                        (snapshot.child("updatedAt").value as? Number)?.toLong()
-                                            ?: 0L,
-                                )
-                            trySend(info)
+                            )
                         }
 
                         override fun onCancelled(error: DatabaseError) {
-                            trySend(null)
+                            trySend(
+                                OrderRefundState.Error(
+                                    kind = mapRefundErrorKind(error.code),
+                                    cause = error.toException(),
+                                )
+                            )
                         }
                     }
                 ref.addValueEventListener(listener)
@@ -1339,6 +1309,111 @@ internal constructor(
         const val DEFAULT_RTDB_TIMEOUT_MILLIS: Long = 10_000L
         private val LOGGER: Logger =
             Logger.getLogger(FirebaseOrderRepositoryImpl::class.java.simpleName)
+
+        internal fun mapRefundErrorKind(code: Int): OrderRefundErrorKind =
+            when (code) {
+                DatabaseError.PERMISSION_DENIED -> OrderRefundErrorKind.PERMISSION_DENIED
+                DatabaseError.DISCONNECTED,
+                DatabaseError.NETWORK_ERROR,
+                DatabaseError.UNAVAILABLE -> OrderRefundErrorKind.NETWORK_OR_OFFLINE
+                else -> OrderRefundErrorKind.UNKNOWN
+            }
+
+        internal fun parseOrderRefundSnapshot(
+            expectedOrderId: String,
+            snapshotExists: Boolean,
+            rawValue: Any?,
+        ): OrderRefundState {
+            if (!snapshotExists || rawValue == null) {
+                return OrderRefundState.NotRequested
+            }
+            val map =
+                rawValue as? Map<*, *>
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            val rawStatus =
+                StrictSnapshotValueParser.parseRequiredString(map["status"])
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            val status =
+                OrderRefundStatus.fromWireValue(rawStatus)
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+
+            val rawOrderId = map["orderId"]
+            val parsedOrderId =
+                if (rawOrderId == null) {
+                    expectedOrderId
+                } else {
+                    val value =
+                        StrictSnapshotValueParser.parseRequiredString(rawOrderId)
+                            ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+                    if (value.trim() != expectedOrderId) {
+                        return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+                    }
+                    value.trim()
+                }
+
+            val amountVnd =
+                StrictSnapshotValueParser.parseExactLong(map["amountVnd"])?.takeIf { it > 0L }
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+
+            val mRefundId =
+                parseOptionalRefundString(map["mRefundId"])
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            val refundId =
+                parseOptionalRefundString(map["refundId"])
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            val message =
+                parseOptionalRefundString(map["message"])
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+
+            val returnCode =
+                parseOptionalRefundInt(map["returnCode"], defaultValue = 0)
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            val subReturnCode =
+                parseOptionalRefundInt(map["subReturnCode"], defaultValue = 0)
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            val requestedAt =
+                parseOptionalRefundLong(map["requestedAt"], defaultValue = 0L)?.takeIf { it >= 0L }
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            val updatedAt =
+                parseOptionalRefundLong(map["updatedAt"], defaultValue = 0L)?.takeIf { it >= 0L }
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            val attempt =
+                parseOptionalRefundInt(map["attempt"], defaultValue = 1)?.takeIf { it >= 1 }
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+            val version =
+                parseOptionalRefundInt(map["version"], defaultValue = 1)?.takeIf { it >= 1 }
+                    ?: return OrderRefundState.Error(OrderRefundErrorKind.MALFORMED_DATA)
+
+            return OrderRefundState.Loaded(
+                OrderRefundInfo(
+                    orderId = parsedOrderId,
+                    status = status,
+                    amountVnd = amountVnd,
+                    mRefundId = mRefundId,
+                    refundId = refundId,
+                    returnCode = returnCode,
+                    subReturnCode = subReturnCode,
+                    message = message,
+                    requestedAt = requestedAt,
+                    updatedAt = updatedAt,
+                    attempt = attempt,
+                    version = version,
+                )
+            )
+        }
+
+        private fun parseOptionalRefundString(raw: Any?): String? =
+            when (raw) {
+                null -> ""
+                is String -> raw
+                else -> null
+            }
+
+        private fun parseOptionalRefundInt(raw: Any?, defaultValue: Int): Int? =
+            if (raw == null) defaultValue else StrictSnapshotValueParser.parseExactInt(raw)
+
+        private fun parseOptionalRefundLong(raw: Any?, defaultValue: Long): Long? =
+            if (raw == null) defaultValue else StrictSnapshotValueParser.parseExactLong(raw)
 
         internal fun mapDatabaseErrorCode(code: Int): OrderErrorCode =
             when (code) {

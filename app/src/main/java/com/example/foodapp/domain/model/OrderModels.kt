@@ -43,6 +43,8 @@ enum class PaymentStatus {
 }
 
 enum class OrderRefundStatus {
+    REQUESTING,
+    VERIFICATION_REQUIRED,
     PROCESSING,
     REFUNDED,
     FAILED;
@@ -51,6 +53,24 @@ enum class OrderRefundStatus {
         fun fromWireValue(raw: String?): OrderRefundStatus? =
             entries.firstOrNull { it.name == raw?.trim() }
     }
+}
+
+enum class OrderRefundErrorKind {
+    PERMISSION_DENIED,
+    NETWORK_OR_OFFLINE,
+    MALFORMED_DATA,
+    UNKNOWN,
+}
+
+sealed interface OrderRefundState {
+    data object Loading : OrderRefundState
+
+    data object NotRequested : OrderRefundState
+
+    data class Loaded(val info: OrderRefundInfo) : OrderRefundState
+
+    data class Error(val kind: OrderRefundErrorKind, val cause: Throwable? = null) :
+        OrderRefundState
 }
 
 data class OrderRefundInfo(
@@ -64,6 +84,8 @@ data class OrderRefundInfo(
     val message: String = "",
     val requestedAt: Long = 0L,
     val updatedAt: Long = 0L,
+    val attempt: Int = 1,
+    val version: Int = 1,
 )
 
 data class DeliveryAddressSnapshot(

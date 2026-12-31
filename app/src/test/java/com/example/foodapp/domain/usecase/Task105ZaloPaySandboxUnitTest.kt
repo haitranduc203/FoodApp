@@ -2,6 +2,7 @@ package com.example.foodapp.domain.usecase
 
 import androidx.lifecycle.SavedStateHandle
 import com.example.foodapp.core.navigation.Screen
+import com.example.foodapp.data.repository.FirebaseOrderRepositoryImpl
 import com.example.foodapp.domain.model.AdminAnalyticsEngine
 import com.example.foodapp.domain.model.AnalyticsTimeRange
 import com.example.foodapp.domain.model.CartOwner
@@ -11,7 +12,9 @@ import com.example.foodapp.domain.model.DeliveryAddressSnapshot
 import com.example.foodapp.domain.model.Food
 import com.example.foodapp.domain.model.Order
 import com.example.foodapp.domain.model.OrderItem
+import com.example.foodapp.domain.model.OrderRefundErrorKind
 import com.example.foodapp.domain.model.OrderRefundInfo
+import com.example.foodapp.domain.model.OrderRefundState
 import com.example.foodapp.domain.model.OrderRefundStatus
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderStatusEvent
@@ -22,6 +25,7 @@ import com.example.foodapp.domain.model.StoreSettings
 import com.example.foodapp.domain.model.UserAddress
 import com.example.foodapp.domain.model.UserRole
 import com.example.foodapp.domain.session.UserSessionManager
+import com.example.foodapp.feature.checkout.CheckoutViewModel
 import com.example.foodapp.feature.order.OrderDetailUiState
 import com.example.foodapp.feature.order.OrderDetailViewModel
 import com.example.foodapp.testutil.FakeAuthRepository
@@ -30,6 +34,7 @@ import com.example.foodapp.testutil.FakeFoodRepository
 import com.example.foodapp.testutil.FakeOrderRepository
 import com.example.foodapp.testutil.FakeUserRepository
 import com.example.foodapp.testutil.MainDispatcherRule
+import com.google.firebase.database.DatabaseError
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicInteger
@@ -662,5 +667,371 @@ class Task105ZaloPaySandboxUnitTest {
         assertEquals(1, analytics.rangeBestSellingFoods.size)
         assertEquals("food_001", analytics.rangeBestSellingFoods.single().foodId)
         assertEquals(2L, analytics.rangeBestSellingFoods.single().soldCount)
+    }
+
+    @Test
+    fun parseOrderRefundSnapshotDistinguishesMissingValidAndMalformedSchemas() {
+        val orderId = "dddddddd-dddd-4ddd-8ddd-ddddddddddd4"
+
+        // Missing or null snapshot -> NotRequested
+        assertEquals(
+            OrderRefundState.NotRequested,
+            FirebaseOrderRepositoryImpl.parseOrderRefundSnapshot(orderId, false, null),
+        )
+        assertEquals(
+            OrderRefundState.NotRequested,
+            FirebaseOrderRepositoryImpl.parseOrderRefundSnapshot(orderId, true, null),
+        )
+
+        // Valid snapshot for all 5 statuses -> Loaded
+        for (status in OrderRefundStatus.entries) {
+            val parsed =
+                FirebaseOrderRepositoryImpl.parseOrderRefundSnapshot(
+                    expectedOrderId = orderId,
+                    snapshotExists = true,
+                    rawValue =
+                        mapOf(
+                            "orderId" to orderId,
+                            "status" to status.name,
+                            "amountVnd" to 178_000L,
+                            "mRefundId" to "261230_2554_abcdef123456",
+                            "refundId" to "9900112233",
+                            "returnCode" to 3,
+                            "subReturnCode" to 0,
+                            "message" to "OK",
+                            "requestedAt" to 1_797_210_000_000L,
+                            "updatedAt" to 1_797_210_010_000L,
+                            "attempt" to 2,
+                            "version" to 4,
+                        ),
+                )
+            assertTrue(parsed is OrderRefundState.Loaded)
+            val info = (parsed as OrderRefundState.Loaded).info
+            assertEquals(status, info.status)
+            assertEquals(178_000L, info.amountVnd)
+            assertEquals(2, info.attempt)
+            assertEquals(4, info.version)
+        }
+
+        // Malformed snapshots NEVER fall back to NotRequested
+        val malformedPayloads: List<Any> =
+            listOf(
+                "scalar_string",
+                mapOf("orderId" to orderId, "status" to "INVALID_STATUS", "amountVnd" to 100_000L),
+                mapOf(
+                    "orderId" to "other-order",
+                    "status" to "PROCESSING",
+                    "amountVnd" to 100_000L,
+                ),
+                mapOf("orderId" to orderId, "status" to "PROCESSING", "amountVnd" to 0L),
+                mapOf("orderId" to orderId, "status" to "PROCESSING", "amountVnd" to 12.5),
+                mapOf(
+                    "orderId" to orderId,
+                    "status" to "PROCESSING",
+                    "amountVnd" to 100_000L,
+                    "mRefundId" to 12345,
+                ),
+                mapOf(
+                    "orderId" to orderId,
+                    "status" to "PROCESSING",
+                    "amountVnd" to 100_000L,
+                    "requestedAt" to -1L,
+                ),
+            )
+        for (payload in malformedPayloads) {
+            val state = FirebaseOrderRepositoryImpl.parseOrderRefundSnapshot(orderId, true, payload)
+            assertTrue("Expected Error for $payload, got $state", state is OrderRefundState.Error)
+            assertEquals(
+                OrderRefundErrorKind.MALFORMED_DATA,
+                (state as OrderRefundState.Error).kind,
+            )
+        }
+
+        // DatabaseError codes map cleanly
+        assertEquals(
+            OrderRefundErrorKind.PERMISSION_DENIED,
+            FirebaseOrderRepositoryImpl.mapRefundErrorKind(DatabaseError.PERMISSION_DENIED),
+        )
+        assertEquals(
+            OrderRefundErrorKind.NETWORK_OR_OFFLINE,
+            FirebaseOrderRepositoryImpl.mapRefundErrorKind(DatabaseError.DISCONNECTED),
+        )
+        assertEquals(
+            OrderRefundErrorKind.NETWORK_OR_OFFLINE,
+            FirebaseOrderRepositoryImpl.mapRefundErrorKind(DatabaseError.NETWORK_ERROR),
+        )
+        assertEquals(
+            OrderRefundErrorKind.UNKNOWN,
+            FirebaseOrderRepositoryImpl.mapRefundErrorKind(DatabaseError.OPERATION_FAILED),
+        )
+    }
+
+    @Test
+    fun orderDetailViewModelFailsClosedOnRefundErrorLoadingAndRecoversViaIndependentRetry() =
+        runTest {
+            val authRepo = FakeAuthRepository()
+            val userRepo = FakeUserRepository()
+            val cartRepo = FakeCartRepository()
+            val orderRepo =
+                FakeOrderRepository(cartRepository = cartRepo, clockMillis = ::noonVietnamMillis)
+            val sessionManager = UserSessionManager(authRepo, userRepo, cartRepo, backgroundScope)
+
+            val orderId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee9"
+            val now = noonVietnamMillis()
+            val paidCancelledOrder =
+                Order(
+                    orderId = orderId,
+                    userId = "uid-customer",
+                    items =
+                        listOf(
+                            OrderItem(
+                                lineKey = "item_0",
+                                foodId = "food_001",
+                                foodName = "Pizza Margherita",
+                                imagePath = "",
+                                unitPriceVnd = 89_000L,
+                                quantity = 2,
+                                note = "",
+                                lineTotalVnd = 178_000L,
+                            )
+                        ),
+                    deliveryAddress =
+                        DeliveryAddressSnapshot(
+                            addressId = "addr_1",
+                            recipientName = "Khách A",
+                            phone = "0901234567",
+                            addressLine = "125 NTMK",
+                        ),
+                    note = "",
+                    paymentMethod = PaymentMethod.ZALOPAY,
+                    subtotalVnd = 178_000L,
+                    shippingFeeVnd = 0L,
+                    totalAmountVnd = 178_000L,
+                    status = OrderStatus.CANCELLED,
+                    paymentStatus = PaymentStatus.PAID,
+                    createdAt = now - 60_000L,
+                    paidAt = now - 30_000L,
+                    completedAt = null,
+                    statusHistory =
+                        listOf(
+                            OrderStatusEvent(
+                                "evt_created",
+                                OrderStatus.PENDING,
+                                now - 60_000L,
+                                "uid-customer",
+                                UserRole.CUSTOMER,
+                            ),
+                            OrderStatusEvent(
+                                "evt_cancelled",
+                                OrderStatus.CANCELLED,
+                                now,
+                                "uid-admin",
+                                UserRole.ADMIN,
+                                reason = "Hết món",
+                            ),
+                        ),
+                )
+            orderRepo.seedServerOrder(paidCancelledOrder)
+            orderRepo.seedOrderRefundState(orderId, OrderRefundState.Loading)
+
+            userRepo.rolesByUid["uid-admin"] = UserRole.ADMIN
+            authRepo.seedAccount(
+                email = "admin@example.com",
+                password = "password123",
+                uid = "uid-admin",
+            )
+            sessionManager.signIn("admin@example.com", "password123")
+            advanceUntilIdle()
+
+            val gatewayActions = mutableListOf<String>()
+            val vm =
+                OrderDetailViewModel(
+                    savedStateHandle =
+                        SavedStateHandle(mapOf(Screen.OrderDetail.ARG_ORDER_ID to orderId)),
+                    userSessionManager = sessionManager,
+                    orderRepository = orderRepo,
+                    isSandboxGatewayEnabled = true,
+                    sandboxRefundExecutor = { _, action, _, _ ->
+                        gatewayActions.add(action)
+                        SandboxRefundOutcome(status = OrderRefundStatus.PROCESSING)
+                    },
+                )
+            val collectJob = launch { vm.uiState.collect {} }
+            advanceUntilIdle()
+
+            // Loading: Order detail remains visible, refund calls are strictly blocked
+            val loadingContent = vm.uiState.value as OrderDetailUiState.Content
+            assertEquals(orderId, loadingContent.order.orderId)
+            assertEquals(OrderRefundState.Loading, loadingContent.refundState)
+            vm.requestSandboxRefund(queryOnly = false)
+            vm.requestSandboxRefund(queryOnly = true)
+            advanceUntilIdle()
+            assertTrue(gatewayActions.isEmpty())
+
+            // Error (PERMISSION_DENIED / NETWORK / MALFORMED): Order detail stays intact, actions
+            // fail-closed
+            for (kind in OrderRefundErrorKind.entries) {
+                orderRepo.seedOrderRefundState(orderId, OrderRefundState.Error(kind))
+                advanceUntilIdle()
+                val errContent = vm.uiState.value as OrderDetailUiState.Content
+                assertEquals(orderId, errContent.order.orderId)
+                assertTrue(errContent.refundState is OrderRefundState.Error)
+                vm.requestSandboxRefund(queryOnly = false)
+                vm.requestSandboxRefund(queryOnly = true)
+                advanceUntilIdle()
+                assertTrue("Action must fail closed for $kind", gatewayActions.isEmpty())
+            }
+
+            // Independent retry re-subscribes ONLY refund stream and recovers cleanly
+            val observeBeforeRetry = orderRepo.orderRefundObserveCount.get()
+            val verificationRequired =
+                OrderRefundInfo(
+                    orderId = orderId,
+                    status = OrderRefundStatus.VERIFICATION_REQUIRED,
+                    amountVnd = 178_000L,
+                    mRefundId = "261230_2554_aabbccddeeff",
+                    message = "Cần đối soát",
+                )
+            orderRepo.onObserveOrderRefund = { _, _ ->
+                OrderRefundState.Loaded(verificationRequired)
+            }
+            vm.retryOrderRefund()
+            advanceUntilIdle()
+            assertEquals(observeBeforeRetry + 1, orderRepo.orderRefundObserveCount.get())
+            val recoveredContent = vm.uiState.value as OrderDetailUiState.Content
+            assertEquals(
+                OrderRefundState.Loaded(verificationRequired),
+                recoveredContent.refundState,
+            )
+
+            // During VERIFICATION_REQUIRED: duplicate /refund is blocked, /query-refund is allowed
+            vm.requestSandboxRefund(queryOnly = false)
+            advanceUntilIdle()
+            assertTrue(gatewayActions.isEmpty())
+            vm.requestSandboxRefund(queryOnly = true)
+            advanceUntilIdle()
+            assertEquals(listOf("query-refund"), gatewayActions)
+
+            // During REQUESTING: BOTH duplicate /refund AND /query-refund are blocked so an
+            // in-flight claim cannot be disrupted by a premature -101 response.
+            orderRepo.seedOrderRefund(
+                orderId,
+                verificationRequired.copy(status = OrderRefundStatus.REQUESTING),
+            )
+            advanceUntilIdle()
+            vm.requestSandboxRefund(queryOnly = false)
+            vm.requestSandboxRefund(queryOnly = true)
+            advanceUntilIdle()
+            assertEquals(listOf("query-refund"), gatewayActions)
+
+            orderRepo.seedOrderRefund(
+                orderId,
+                verificationRequired.copy(status = OrderRefundStatus.REFUNDED),
+            )
+            advanceUntilIdle()
+            vm.requestSandboxRefund(queryOnly = false)
+            vm.requestSandboxRefund(queryOnly = true)
+            advanceUntilIdle()
+            assertEquals(listOf("query-refund"), gatewayActions)
+
+            // Revoking Admin role to Customer blocks refund execution immediately
+            orderRepo.seedOrderRefundState(orderId, OrderRefundState.NotRequested)
+            userRepo.rolesByUid["uid-admin"] = UserRole.CUSTOMER
+            sessionManager.onAppForegrounded()
+            advanceUntilIdle()
+            vm.requestSandboxRefund(queryOnly = false)
+            advanceUntilIdle()
+            assertEquals(listOf("query-refund"), gatewayActions)
+
+            collectJob.cancel()
+        }
+
+    @Test
+    fun checkoutViewModelClearsExpiredLinksAndStopsResumeAutoPolling() = runTest {
+        var checkCalls = 0
+        var expired = false
+        val env =
+            createEnv(backgroundScope) { _, action ->
+                when (action) {
+                    "pay" ->
+                        CheckoutSubmitOutcome.Online(
+                            state = "WAITING",
+                            url = "https://sbgateway.zalopay.vn/openinapp?order=exp_1",
+                            zpTransToken = "TOK_EXP_1",
+                            expiresAtMillis = noonVietnamMillis() + 900_000L,
+                        )
+                    "check" -> {
+                        checkCalls++
+                        if (expired) {
+                            CheckoutSubmitOutcome.Online(state = "EXPIRED")
+                        } else {
+                            CheckoutSubmitOutcome.Online(
+                                state = "WAITING",
+                                url = "https://sbgateway.zalopay.vn/openinapp?order=exp_1",
+                                zpTransToken = "TOK_EXP_1",
+                            )
+                        }
+                    }
+                    "cancel" -> CheckoutSubmitOutcome.Online(state = "CANCELLED")
+                    else -> CheckoutSubmitOutcome.Online(state = "UNKNOWN")
+                }
+            }
+        env.login("uid-a", "a@example.com", UserRole.CUSTOMER)
+        env.userRepo.saveAddress("uid-a", address)
+        env.cartRepo.addItem(CartOwner.Account("uid-a"), food1, 1, "")
+        advanceUntilIdle()
+
+        val vm =
+            CheckoutViewModel(
+                savedStateHandle = SavedStateHandle(),
+                userSessionManager = env.sessionManager,
+                cartRepository = env.cartRepo,
+                userRepository = env.userRepo,
+                foodRepository = env.foodRepo,
+                orderRepository = env.orderRepo,
+                validateCheckoutUseCase = ValidateCheckoutUseCase(),
+                checkoutCoordinator = env.coordinator,
+                clockMillis = ::noonVietnamMillis,
+            )
+        val emittedLinks = mutableListOf<CheckoutViewModel.PaymentLinkLaunch>()
+        val collectUi = launch { vm.uiState.collect {} }
+        val collectLinks = launch { vm.collectPaymentLinks { emittedLinks.add(it) } }
+        advanceUntilIdle()
+
+        vm.selectOnline(true)
+        advanceUntilIdle()
+        vm.placeOrder()
+        advanceUntilIdle()
+
+        assertEquals("WAITING", vm.uiState.value.onlinePaymentState)
+        assertNotNull(vm.uiState.value.onlinePaymentUrl)
+        assertNotNull(vm.uiState.value.onlinePaymentToken)
+        assertEquals(1, emittedLinks.size)
+
+        // Transition to EXPIRED clears URL/token/expiry and blocks web fallback & resume auto-poll
+        expired = true
+        vm.verifyOnlinePaymentOnResume()
+        advanceUntilIdle()
+        assertEquals(1, checkCalls)
+        assertEquals("EXPIRED", vm.uiState.value.onlinePaymentState)
+        assertNull(vm.uiState.value.onlinePaymentUrl)
+        assertNull(vm.uiState.value.onlinePaymentToken)
+        assertNull(vm.uiState.value.onlinePaymentExpiresAtMillis)
+
+        // Subsequent resume does NOT keep polling EXPIRED attempt, and web fallback emits nothing
+        vm.verifyOnlinePaymentOnResume()
+        vm.openZaloPayWebFallback()
+        advanceUntilIdle()
+        assertEquals(1, checkCalls)
+        assertEquals(1, emittedLinks.size)
+
+        // Cancelling expired pending succeeds cleanly
+        vm.cancelUncreatedPendingCheckout()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.activePendingCheckout)
+        assertNull(vm.uiState.value.onlinePaymentState)
+
+        collectUi.cancel()
+        collectLinks.cancel()
     }
 }

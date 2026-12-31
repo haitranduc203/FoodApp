@@ -8,6 +8,7 @@ import com.example.foodapp.domain.model.OrderCreateTransactionResult
 import com.example.foodapp.domain.model.OrderErrorCode
 import com.example.foodapp.domain.model.OrderItem
 import com.example.foodapp.domain.model.OrderRefundInfo
+import com.example.foodapp.domain.model.OrderRefundState
 import com.example.foodapp.domain.model.OrderRules
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderStatusEvent
@@ -47,7 +48,9 @@ class FakeOrderRepository(
         ConcurrentHashMap<String, MutableStateFlow<Set<NotificationReadKey>>>()
     private val orderStreams =
         ConcurrentHashMap<String, MutableStateFlow<DataStreamState<Order?>>>()
-    private val orderRefundStreams = ConcurrentHashMap<String, MutableStateFlow<OrderRefundInfo?>>()
+    private val orderRefundStreams = ConcurrentHashMap<String, MutableStateFlow<OrderRefundState>>()
+    val orderRefundObserveCount = AtomicInteger(0)
+    var onObserveOrderRefund: ((String, Int) -> OrderRefundState?)? = null
     var customTransitionHandler: (suspend (OrderTransitionRequest) -> OrderTransitionResult)? = null
 
     val submitCallCount = AtomicInteger(0)
@@ -395,11 +398,28 @@ class FakeOrderRepository(
             MutableStateFlow(DataStreamState.Success(serverOrders[orderId]))
         }
 
-    override fun observeOrderRefund(orderId: String): Flow<OrderRefundInfo?> =
-        orderRefundStreams.computeIfAbsent(orderId) { MutableStateFlow(null) }
+    override fun observeOrderRefund(orderId: String): Flow<OrderRefundState> {
+        val count = orderRefundObserveCount.incrementAndGet()
+        val stream =
+            orderRefundStreams.computeIfAbsent(orderId) {
+                MutableStateFlow(OrderRefundState.NotRequested)
+            }
+        onObserveOrderRefund?.invoke(orderId, count)?.let { stream.value = it }
+        return stream
+    }
 
     fun seedOrderRefund(orderId: String, refundInfo: OrderRefundInfo?) {
-        orderRefundStreams.computeIfAbsent(orderId) { MutableStateFlow(null) }.value = refundInfo
+        seedOrderRefundState(
+            orderId,
+            if (refundInfo == null) OrderRefundState.NotRequested
+            else OrderRefundState.Loaded(refundInfo),
+        )
+    }
+
+    fun seedOrderRefundState(orderId: String, state: OrderRefundState) {
+        orderRefundStreams
+            .computeIfAbsent(orderId) { MutableStateFlow(OrderRefundState.NotRequested) }
+            .value = state
     }
 
     override fun observeCustomerOrders(uid: String): Flow<DataStreamState<List<Order>>> =

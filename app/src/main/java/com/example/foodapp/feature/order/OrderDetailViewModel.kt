@@ -8,7 +8,7 @@ import com.example.foodapp.R
 import com.example.foodapp.core.navigation.Screen
 import com.example.foodapp.domain.model.DataStreamState
 import com.example.foodapp.domain.model.Order
-import com.example.foodapp.domain.model.OrderRefundInfo
+import com.example.foodapp.domain.model.OrderRefundState
 import com.example.foodapp.domain.model.OrderRefundStatus
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderTransitionResult
@@ -26,6 +26,7 @@ import com.example.foodapp.domain.session.UserSessionManager
 import com.example.foodapp.domain.usecase.BuildReorderPreviewUseCase
 import com.example.foodapp.domain.usecase.ConfirmReorderUseCase
 import com.example.foodapp.domain.usecase.SandboxGateway
+import com.example.foodapp.domain.usecase.SandboxRefundOutcome
 import com.example.foodapp.domain.usecase.UpdateOrderStatusUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -64,6 +65,11 @@ private constructor(
     private val updateOrderStatusUseCase: UpdateOrderStatusUseCase,
     private val buildReorderPreviewUseCase: BuildReorderPreviewUseCase?,
     private val confirmReorderUseCase: ConfirmReorderUseCase?,
+    private val isSandboxGatewayEnabled: Boolean,
+    private val sandboxRefundExecutor:
+        suspend (
+            orderId: String, action: String, reason: String, expectedAdminUid: String,
+        ) -> SandboxRefundOutcome,
     @Suppress("UNUSED_PARAMETER") unused: Unit,
 ) : ViewModel() {
 
@@ -84,6 +90,8 @@ private constructor(
         updateOrderStatusUseCase = updateOrderStatusUseCase,
         buildReorderPreviewUseCase = buildReorderPreviewUseCase,
         confirmReorderUseCase = confirmReorderUseCase,
+        isSandboxGatewayEnabled = SandboxGateway.enabled,
+        sandboxRefundExecutor = SandboxGateway::requestRefund,
         unused = Unit,
     )
 
@@ -91,6 +99,12 @@ private constructor(
         savedStateHandle: SavedStateHandle,
         userSessionManager: UserSessionManager,
         orderRepository: OrderRepository,
+        isSandboxGatewayEnabled: Boolean = SandboxGateway.enabled,
+        sandboxRefundExecutor:
+            suspend (
+                orderId: String, action: String, reason: String, expectedAdminUid: String,
+            ) -> SandboxRefundOutcome =
+            SandboxGateway::requestRefund,
     ) : this(
         savedStateHandle = savedStateHandle,
         userSessionManager = userSessionManager,
@@ -99,6 +113,8 @@ private constructor(
         updateOrderStatusUseCase = UpdateOrderStatusUseCase(orderRepository, userSessionManager),
         buildReorderPreviewUseCase = null,
         confirmReorderUseCase = null,
+        isSandboxGatewayEnabled = isSandboxGatewayEnabled,
+        sandboxRefundExecutor = sandboxRefundExecutor,
         unused = Unit,
     )
 
@@ -116,12 +132,15 @@ private constructor(
         updateOrderStatusUseCase = updateOrderStatusUseCase,
         buildReorderPreviewUseCase = null,
         confirmReorderUseCase = null,
+        isSandboxGatewayEnabled = SandboxGateway.enabled,
+        sandboxRefundExecutor = SandboxGateway::requestRefund,
         unused = Unit,
     )
 
     val orderId: String =
         savedStateHandle.get<String>(Screen.OrderDetail.ARG_ORDER_ID).orEmpty().trim()
     private val retryTrigger = MutableStateFlow(0L)
+    private val refundRetryTrigger = MutableStateFlow(0L)
     private val actionOverlay = MutableStateFlow(ActionOverlay())
     private val _reorderUiState = MutableStateFlow<ReorderUiState>(ReorderUiState.Idle)
     val reorderUiState: StateFlow<ReorderUiState> = _reorderUiState.asStateFlow()
@@ -165,13 +184,17 @@ private constructor(
                 } else if (viewer == null) {
                     flowOf(OrderDetailUiState.Error(R.string.order_detail_permission_error))
                 } else {
+                    val refundFlow =
+                        refundRetryTrigger.flatMapLatest {
+                            orderRepository.observeOrderRefund(orderId)
+                        }
                     combine(
                         orderRepository.observeOrder(orderId),
-                        orderRepository.observeOrderRefund(orderId),
+                        refundFlow,
                         storePhoneFlow,
                         actionOverlay,
-                    ) { stream, refundInfo, storePhone, overlay ->
-                        mapStreamState(stream, refundInfo, viewer, storePhone, overlay)
+                    ) { stream, refundState, storePhone, overlay ->
+                        mapStreamState(stream, refundState, viewer, storePhone, overlay)
                     }
                 }
             }
@@ -183,6 +206,10 @@ private constructor(
 
     fun retry() {
         retryTrigger.update { it + 1L }
+    }
+
+    fun retryOrderRefund() {
+        refundRetryTrigger.update { it + 1L }
     }
 
     fun clearFeedback() {
@@ -415,7 +442,7 @@ private constructor(
     }
 
     fun requestSandboxRefund(queryOnly: Boolean = false) {
-        if (!SandboxGateway.enabled) return
+        if (!isSandboxGatewayEnabled) return
         val liveGen = userSessionManager.currentSessionGeneration
         val liveSession = userSessionManager.sessionState.value as? UserSessionState.Admin ?: return
         val currentContent = uiState.value as? OrderDetailUiState.Content ?: return
@@ -435,24 +462,41 @@ private constructor(
         ) {
             return
         }
+        // Fail-closed: never allow Admin refund initiation/retry while refund status is Loading,
+        // Error, in-flight (REQUESTING/VERIFICATION_REQUIRED/PROCESSING), or REFUNDED; and never
+        // allow query-refund while REQUESTING so an active claim cannot be disrupted in-flight.
+        val refundState = currentContent.refundState
+        val isAllowedForState =
+            if (queryOnly) {
+                refundState is OrderRefundState.Loaded &&
+                    refundState.info.status in
+                        setOf(
+                            OrderRefundStatus.VERIFICATION_REQUIRED,
+                            OrderRefundStatus.PROCESSING,
+                            OrderRefundStatus.FAILED,
+                        )
+            } else {
+                refundState is OrderRefundState.NotRequested ||
+                    (refundState is OrderRefundState.Loaded &&
+                        refundState.info.status == OrderRefundStatus.FAILED)
+            }
+        if (!isAllowedForState) return
+
         val action = if (queryOnly) "query-refund" else "refund"
         val reason = order.statusHistory.lastOrNull { it.status == order.status }?.reason.orEmpty()
         actionOverlay.update {
             it.copy(isRefundBusy = true, feedbackMessageResId = null, isFeedbackError = false)
         }
         viewModelScope.launch {
-            val result =
-                SandboxGateway.requestRefund(
-                    orderId = order.orderId,
-                    action = action,
-                    reason = reason,
-                    expectedAdminUid = liveSession.user.uid,
-                )
+            val result = sandboxRefundExecutor(order.orderId, action, reason, liveSession.user.uid)
             if (userSessionManager.currentSessionGeneration != liveGen) return@launch
             val (msgRes, isErr) =
                 when (result.status) {
                     OrderRefundStatus.REFUNDED -> R.string.zlp_refund_feedback_refunded to false
                     OrderRefundStatus.PROCESSING -> R.string.zlp_refund_feedback_processing to false
+                    OrderRefundStatus.REQUESTING -> R.string.zlp_refund_feedback_requesting to false
+                    OrderRefundStatus.VERIFICATION_REQUIRED ->
+                        R.string.zlp_refund_feedback_verification_required to true
                     OrderRefundStatus.FAILED,
                     null -> R.string.zlp_refund_feedback_failed to true
                 }
@@ -468,7 +512,7 @@ private constructor(
 
     private fun mapStreamState(
         stream: DataStreamState<Order?>,
-        refundInfo: OrderRefundInfo?,
+        refundState: OrderRefundState,
         viewer: ViewerIdentity,
         storePhone: String,
         overlay: ActionOverlay,
@@ -505,7 +549,7 @@ private constructor(
                             isFeedbackError = overlay.isFeedbackError,
                             viewerUid = viewer.uid,
                             sessionGeneration = viewer.sessionGeneration,
-                            refundInfo = refundInfo,
+                            refundState = refundState,
                             isRefundBusy = overlay.isRefundBusy,
                         )
                     }

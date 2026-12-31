@@ -191,6 +191,14 @@ internal constructor(
     }
 
     fun verifyOnlinePaymentOnResume() {
+        val stamp = currentCustomerStamp() ?: return
+        val currentLocal = localState.value
+        if (
+            currentLocal.ownerStamp == stamp &&
+                currentLocal.onlinePaymentState in TERMINAL_NON_PAID_ONLINE_STATES
+        ) {
+            return
+        }
         checkOnlinePaymentStatus(openLinkIfWaiting = false)
     }
 
@@ -217,6 +225,7 @@ internal constructor(
         val stamp = currentCustomerStamp() ?: return
         val currentLocal = localState.value
         if (currentLocal.ownerStamp != stamp) return
+        if (currentLocal.onlinePaymentState in TERMINAL_NON_PAID_ONLINE_STATES) return
         val url = currentLocal.onlinePaymentUrl ?: return
         _links.tryEmit(stamp to PaymentLinkLaunch(url = url, forceWebFallback = true))
     }
@@ -748,14 +757,19 @@ internal constructor(
                         "REQUOTE" -> R.string.zlp_failed
                         else -> R.string.zlp_unknown
                     }
+                val isTerminalStopped = outcome.state in TERMINAL_NON_PAID_ONLINE_STATES
                 localState.update {
                     if (it.ownerStamp == stamp)
                         it.copy(
                             onlinePaymentState = outcome.state,
-                            onlinePaymentUrl = outcome.url ?: it.onlinePaymentUrl,
-                            onlinePaymentToken = outcome.zpTransToken ?: it.onlinePaymentToken,
+                            onlinePaymentUrl =
+                                if (isTerminalStopped) null else outcome.url ?: it.onlinePaymentUrl,
+                            onlinePaymentToken =
+                                if (isTerminalStopped) null
+                                else outcome.zpTransToken ?: it.onlinePaymentToken,
                             onlinePaymentExpiresAtMillis =
-                                outcome.expiresAtMillis ?: it.onlinePaymentExpiresAtMillis,
+                                if (isTerminalStopped) null
+                                else outcome.expiresAtMillis ?: it.onlinePaymentExpiresAtMillis,
                             feedbackMessageResId = message,
                             feedbackErrorCode = null,
                             isFeedbackError = outcome.state != "WAITING",
@@ -763,7 +777,8 @@ internal constructor(
                     else it
                 }
                 if (
-                    openLinkIfWaiting &&
+                    !isTerminalStopped &&
+                        openLinkIfWaiting &&
                         outcome.state == "WAITING" &&
                         (outcome.url != null || outcome.zpTransToken != null)
                 ) {
@@ -1231,6 +1246,7 @@ internal constructor(
         private const val KEY_DRAFT_UID = "checkout_draft_uid"
         private const val KEY_ORDER_NOTE = "checkout_order_note"
         private const val KEY_SELECTED_ADDRESS_ID = "checkout_selected_address_id"
+        private val TERMINAL_NON_PAID_ONLINE_STATES = setOf("EXPIRED", "FAILED", "CANCELLED")
 
         @StringRes
         fun mapErrorCodeToMessageRes(code: OrderErrorCode): Int =

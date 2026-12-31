@@ -83,7 +83,8 @@ import com.example.foodapp.core.ui.motion.FoodAppMotionDurations
 import com.example.foodapp.core.ui.motion.LocalFoodAppMotion
 import com.example.foodapp.core.ui.motion.MotionSessionKey
 import com.example.foodapp.domain.model.OrderItem
-import com.example.foodapp.domain.model.OrderRefundInfo
+import com.example.foodapp.domain.model.OrderRefundErrorKind
+import com.example.foodapp.domain.model.OrderRefundState
 import com.example.foodapp.domain.model.OrderRefundStatus
 import com.example.foodapp.domain.model.OrderStatus
 import com.example.foodapp.domain.model.OrderStatusEvent
@@ -150,6 +151,7 @@ fun OrderDetailRoute(
         onDismissReorder = viewModel::dismissReorderDialog,
         onRequestRefund = { viewModel.requestSandboxRefund(queryOnly = false) },
         onQueryRefund = { viewModel.requestSandboxRefund(queryOnly = true) },
+        onRetryRefund = viewModel::retryOrderRefund,
     )
 }
 
@@ -179,6 +181,7 @@ fun OrderDetailScreen(
     onDismissReorder: () -> Unit = {},
     onRequestRefund: (() -> Unit)? = null,
     onQueryRefund: (() -> Unit)? = null,
+    onRetryRefund: (() -> Unit)? = null,
 ) {
     val motionConfig = LocalFoodAppMotion.current
     Scaffold(
@@ -243,6 +246,7 @@ fun OrderDetailScreen(
                     onRequestReorder = onRequestReorder,
                     onRequestRefund = onRequestRefund,
                     onQueryRefund = onQueryRefund,
+                    onRetryRefund = onRetryRefund,
                     modifier =
                         Modifier.fillMaxSize()
                             .padding(innerPadding)
@@ -285,6 +289,7 @@ private fun OrderDetailContent(
     onRequestReorder: (() -> Unit)? = null,
     onRequestRefund: (() -> Unit)? = null,
     onQueryRefund: (() -> Unit)? = null,
+    onRetryRefund: (() -> Unit)? = null,
 ) {
     val order = content.order
     val resources = LocalResources.current
@@ -501,20 +506,26 @@ private fun OrderDetailContent(
         val showRefundCard =
             order.paymentMethod == PaymentMethod.ZALOPAY &&
                 order.paymentStatus == PaymentStatus.PAID &&
-                (isNegativeTerminalOrderStatus(order.status) || content.refundInfo != null)
+                (isNegativeTerminalOrderStatus(order.status) ||
+                    content.refundState is OrderRefundState.Loaded ||
+                    content.refundState is OrderRefundState.Error)
         if (showRefundCard) {
             item(key = "order_refund") {
+                val canAdminActOnRefund =
+                    content.viewerRole == UserRole.ADMIN &&
+                        SandboxGateway.enabled &&
+                        isNegativeTerminalOrderStatus(order.status) &&
+                        (content.refundState is OrderRefundState.NotRequested ||
+                            (content.refundState is OrderRefundState.Loaded &&
+                                content.refundState.info.status != OrderRefundStatus.REFUNDED))
                 OrderRefundCard(
-                    refundInfo = content.refundInfo,
+                    refundState = content.refundState,
                     amountVnd = order.totalAmountVnd,
-                    canAdminTriggerRefund =
-                        content.viewerRole == UserRole.ADMIN &&
-                            SandboxGateway.enabled &&
-                            isNegativeTerminalOrderStatus(order.status) &&
-                            content.refundInfo?.status != OrderRefundStatus.REFUNDED,
+                    canAdminTriggerRefund = canAdminActOnRefund,
                     isBusy = content.isRefundBusy || content.isTransitioning,
                     onRequestRefund = onRequestRefund,
                     onQueryRefund = onQueryRefund,
+                    onRetryRefund = onRetryRefund,
                 )
             }
         }
@@ -1133,28 +1144,15 @@ private fun DetailMetaRow(
 
 @Composable
 private fun OrderRefundCard(
-    refundInfo: OrderRefundInfo?,
+    refundState: OrderRefundState,
     amountVnd: Long,
     canAdminTriggerRefund: Boolean,
     isBusy: Boolean,
     onRequestRefund: (() -> Unit)?,
     onQueryRefund: (() -> Unit)?,
+    onRetryRefund: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val statusTextRes =
-        when (refundInfo?.status) {
-            OrderRefundStatus.REFUNDED -> R.string.zlp_refund_status_refunded
-            OrderRefundStatus.PROCESSING -> R.string.zlp_refund_status_processing
-            OrderRefundStatus.FAILED -> R.string.zlp_refund_status_failed
-            null -> R.string.zlp_refund_status_required
-        }
-    val statusColor =
-        when (refundInfo?.status) {
-            OrderRefundStatus.REFUNDED -> colorResource(R.color.green)
-            OrderRefundStatus.PROCESSING -> colorResource(R.color.orange)
-            OrderRefundStatus.FAILED -> Color(0xFFE57373)
-            null -> colorResource(R.color.orange)
-        }
     Surface(
         color = colorResource(R.color.black3),
         shape = RoundedCornerShape(14.dp),
@@ -1170,84 +1168,197 @@ private fun OrderRefundCard(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Text(
-                text = stringResource(statusTextRes),
-                color = statusColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.testTag("order_detail_refund_status"),
-            )
-            DetailMetaRow(
-                label = stringResource(R.string.checkout_summary_total),
-                value = VndFormatter.format(refundInfo?.amountVnd?.takeIf { it > 0L } ?: amountVnd),
-                valueColor = statusColor,
-            )
-            val code =
-                refundInfo?.refundId?.takeIf { it.isNotBlank() }
-                    ?: refundInfo?.mRefundId?.takeIf { it.isNotBlank() }
-            if (code != null) {
-                DetailMetaRow(label = stringResource(R.string.zlp_refund_code_label), value = code)
-            }
-            if (!refundInfo?.message.isNullOrBlank()) {
-                Text(
-                    text = refundInfo.message,
-                    color = Color.White.copy(alpha = 0.78f),
-                    fontSize = 12.sp,
-                )
-            }
-            if (canAdminTriggerRefund) {
-                when (refundInfo?.status) {
-                    null -> {
-                        if (onRequestRefund != null) {
-                            FoodAppPrimaryButton(
-                                text = stringResource(R.string.zlp_refund_action_request),
-                                onClick = onRequestRefund,
-                                isLoading = isBusy,
-                                enabled = !isBusy,
-                                containerColor = colorResource(R.color.orange),
-                                contentColor = Color.Black,
-                                modifier = Modifier.testTag("order_refund_request_button"),
-                            )
+            when (refundState) {
+                OrderRefundState.Loading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("order_detail_refund_loading"),
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            color = colorResource(R.color.orange),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.zlp_refund_loading),
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+
+                is OrderRefundState.Error -> {
+                    val errorRes =
+                        when (refundState.kind) {
+                            OrderRefundErrorKind.PERMISSION_DENIED ->
+                                R.string.zlp_refund_error_permission
+                            OrderRefundErrorKind.NETWORK_OR_OFFLINE ->
+                                R.string.zlp_refund_error_network
+                            OrderRefundErrorKind.MALFORMED_DATA ->
+                                R.string.zlp_refund_error_malformed
+                            OrderRefundErrorKind.UNKNOWN -> R.string.zlp_refund_error_generic
+                        }
+                    Text(
+                        text = stringResource(errorRes),
+                        color = Color(0xFFE57373),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("order_detail_refund_error"),
+                    )
+                    if (onRetryRefund != null) {
+                        FoodAppPrimaryButton(
+                            text = stringResource(R.string.zlp_refund_retry_load),
+                            onClick = onRetryRefund,
+                            enabled = !isBusy,
+                            containerColor = colorResource(R.color.black2),
+                            contentColor = colorResource(R.color.orange),
+                            modifier = Modifier.testTag("order_refund_retry_button"),
+                        )
+                    }
+                }
+
+                OrderRefundState.NotRequested -> {
+                    Text(
+                        text = stringResource(R.string.zlp_refund_status_required),
+                        color = colorResource(R.color.orange),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("order_detail_refund_status"),
+                    )
+                    DetailMetaRow(
+                        label = stringResource(R.string.checkout_summary_total),
+                        value = VndFormatter.format(amountVnd),
+                        valueColor = colorResource(R.color.orange),
+                    )
+                    if (canAdminTriggerRefund && onRequestRefund != null) {
+                        FoodAppPrimaryButton(
+                            text = stringResource(R.string.zlp_refund_action_request),
+                            onClick = onRequestRefund,
+                            isLoading = isBusy,
+                            enabled = !isBusy,
+                            containerColor = colorResource(R.color.orange),
+                            contentColor = Color.Black,
+                            modifier = Modifier.testTag("order_refund_request_button"),
+                        )
+                    }
+                }
+
+                is OrderRefundState.Loaded -> {
+                    val refundInfo = refundState.info
+                    val statusTextRes =
+                        when (refundInfo.status) {
+                            OrderRefundStatus.REQUESTING -> R.string.zlp_refund_status_requesting
+                            OrderRefundStatus.VERIFICATION_REQUIRED ->
+                                R.string.zlp_refund_status_verification_required
+                            OrderRefundStatus.REFUNDED -> R.string.zlp_refund_status_refunded
+                            OrderRefundStatus.PROCESSING -> R.string.zlp_refund_status_processing
+                            OrderRefundStatus.FAILED -> R.string.zlp_refund_status_failed
+                        }
+                    val statusColor =
+                        when (refundInfo.status) {
+                            OrderRefundStatus.REFUNDED -> colorResource(R.color.green)
+                            OrderRefundStatus.REQUESTING,
+                            OrderRefundStatus.PROCESSING -> colorResource(R.color.orange)
+                            OrderRefundStatus.VERIFICATION_REQUIRED,
+                            OrderRefundStatus.FAILED -> Color(0xFFE57373)
+                        }
+                    Text(
+                        text = stringResource(statusTextRes),
+                        color = statusColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("order_detail_refund_status"),
+                    )
+                    DetailMetaRow(
+                        label = stringResource(R.string.checkout_summary_total),
+                        value =
+                            VndFormatter.format(
+                                refundInfo.amountVnd.takeIf { it > 0L } ?: amountVnd
+                            ),
+                        valueColor = statusColor,
+                    )
+                    val code =
+                        refundInfo.refundId.takeIf { it.isNotBlank() }
+                            ?: refundInfo.mRefundId.takeIf { it.isNotBlank() }
+                    if (code != null) {
+                        DetailMetaRow(
+                            label = stringResource(R.string.zlp_refund_code_label),
+                            value = code,
+                        )
+                    }
+                    if (refundInfo.message.isNotBlank()) {
+                        Text(
+                            text = refundInfo.message,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 12.sp,
+                        )
+                    }
+                    if (canAdminTriggerRefund) {
+                        when (refundInfo.status) {
+                            OrderRefundStatus.REQUESTING -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier =
+                                        Modifier.testTag("order_detail_refund_requesting_progress"),
+                                ) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        color = colorResource(R.color.orange),
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text =
+                                            stringResource(
+                                                R.string.zlp_refund_requesting_wait_hint
+                                            ),
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            OrderRefundStatus.VERIFICATION_REQUIRED,
+                            OrderRefundStatus.PROCESSING -> {
+                                if (onQueryRefund != null) {
+                                    FoodAppPrimaryButton(
+                                        text = stringResource(R.string.zlp_refund_action_query),
+                                        onClick = onQueryRefund,
+                                        isLoading = isBusy,
+                                        enabled = !isBusy,
+                                        containerColor = colorResource(R.color.green),
+                                        contentColor = Color.White,
+                                        modifier = Modifier.testTag("order_refund_query_button"),
+                                    )
+                                }
+                            }
+                            OrderRefundStatus.FAILED -> {
+                                if (onRequestRefund != null) {
+                                    FoodAppPrimaryButton(
+                                        text = stringResource(R.string.zlp_refund_action_retry),
+                                        onClick = onRequestRefund,
+                                        isLoading = isBusy,
+                                        enabled = !isBusy,
+                                        containerColor = colorResource(R.color.orange),
+                                        contentColor = Color.Black,
+                                        modifier = Modifier.testTag("order_refund_request_button"),
+                                    )
+                                }
+                                if (onQueryRefund != null) {
+                                    FoodAppPrimaryButton(
+                                        text = stringResource(R.string.zlp_refund_action_query),
+                                        onClick = onQueryRefund,
+                                        isLoading = isBusy,
+                                        enabled = !isBusy,
+                                        containerColor = colorResource(R.color.black2),
+                                        contentColor = Color.White,
+                                        modifier = Modifier.testTag("order_refund_query_button"),
+                                    )
+                                }
+                            }
+                            OrderRefundStatus.REFUNDED -> Unit
                         }
                     }
-                    OrderRefundStatus.PROCESSING -> {
-                        if (onQueryRefund != null) {
-                            FoodAppPrimaryButton(
-                                text = stringResource(R.string.zlp_refund_action_query),
-                                onClick = onQueryRefund,
-                                isLoading = isBusy,
-                                enabled = !isBusy,
-                                containerColor = colorResource(R.color.green),
-                                contentColor = Color.White,
-                                modifier = Modifier.testTag("order_refund_query_button"),
-                            )
-                        }
-                    }
-                    OrderRefundStatus.FAILED -> {
-                        if (onRequestRefund != null) {
-                            FoodAppPrimaryButton(
-                                text = stringResource(R.string.zlp_refund_action_retry),
-                                onClick = onRequestRefund,
-                                isLoading = isBusy,
-                                enabled = !isBusy,
-                                containerColor = colorResource(R.color.orange),
-                                contentColor = Color.Black,
-                                modifier = Modifier.testTag("order_refund_request_button"),
-                            )
-                        }
-                        if (onQueryRefund != null) {
-                            FoodAppPrimaryButton(
-                                text = stringResource(R.string.zlp_refund_action_query),
-                                onClick = onQueryRefund,
-                                isLoading = isBusy,
-                                enabled = !isBusy,
-                                containerColor = colorResource(R.color.black2),
-                                contentColor = Color.White,
-                                modifier = Modifier.testTag("order_refund_query_button"),
-                            )
-                        }
-                    }
-                    OrderRefundStatus.REFUNDED -> Unit
                 }
             }
         }
