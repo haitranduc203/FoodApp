@@ -1,4 +1,9 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 
 export function check(ok, code = "INVALID") {
   if (!ok) throw new Error(code);
@@ -44,6 +49,138 @@ function validateZaloPayHttpsUrl(rawUrl, required = true) {
   return url.href;
 }
 
+// Official ZaloPay API v2 sub_return_code classification for /v2/refund and /v2/query_refund.
+// -1 (REFUND_PENDING) and -16 (INSERT_REFUND_LOG_AR_FAIL) indicate pending/in-progress refunds.
+// On /v2/query_refund, -401/-402 indicate a malformed/mis-signed query request rather than
+// proof that the underlying refund failed, so they stay VERIFICATION_REQUIRED.
+const IN_PROGRESS_REFUND_SUB_CODES = new Set([-1, -16]);
+const TERMINAL_REFUND_CREATE_SUB_CODES = new Set([
+  -2, -4, -13, -14, -32, -101, -401, -402,
+]);
+const TERMINAL_QUERY_REFUND_SUB_CODES = new Set([-2, -4, -13, -14, -32]);
+
+export function classifyRefundResponse(r, mode = "refund") {
+  const isPlainObject =
+    r !== null && typeof r === "object" && !Array.isArray(r);
+  if (!isPlainObject || !Number.isInteger(r.return_code)) {
+    return {
+      status: "VERIFICATION_REQUIRED",
+      uncertain: true,
+      refundId: "",
+      returnCode: 0,
+      subReturnCode: 0,
+      notFound: false,
+      message: "Phản hồi hoàn tiền không hợp lệ từ ZaloPay — cần đối soát lại",
+    };
+  }
+  const rc = r.return_code;
+  const rawSub = r.sub_return_code;
+  const hasIntSub = Number.isInteger(rawSub);
+  const subReturnCode = hasIntSub ? rawSub : 0;
+  const rawRefundId =
+    r.refund_id === undefined || r.refund_id === null
+      ? ""
+      : String(r.refund_id).trim();
+  const refundId = rawRefundId && rawRefundId !== "0" ? rawRefundId : "";
+  const message = String(r.sub_return_message || r.return_message || "");
+
+  if (rc === 1) {
+    return {
+      // /refund acknowledges receipt only. Finality belongs to /query_refund.
+      status: mode === "query_refund" ? "REFUNDED" : "PROCESSING",
+      uncertain: false,
+      refundId,
+      returnCode: 1,
+      subReturnCode: hasIntSub ? rawSub : 1,
+      notFound: false,
+      message,
+    };
+  }
+  if (rc === 3) {
+    return {
+      status: "PROCESSING",
+      uncertain: false,
+      refundId,
+      returnCode: 3,
+      subReturnCode,
+      notFound: false,
+      message,
+    };
+  }
+  if (rc === 2) {
+    if (!hasIntSub) {
+      return {
+        status: "VERIFICATION_REQUIRED",
+        uncertain: true,
+        refundId,
+        returnCode: 2,
+        subReturnCode: 0,
+        notFound: false,
+        message:
+          message || "Thiếu mã chi tiết sub_return_code — cần đối soát lại",
+      };
+    }
+    if (IN_PROGRESS_REFUND_SUB_CODES.has(rawSub)) {
+      return {
+        status: "PROCESSING",
+        uncertain: false,
+        refundId,
+        returnCode: 2,
+        subReturnCode: rawSub,
+        notFound: false,
+        message,
+      };
+    }
+    const terminalSet =
+      mode === "query_refund"
+        ? TERMINAL_QUERY_REFUND_SUB_CODES
+        : TERMINAL_REFUND_CREATE_SUB_CODES;
+    if (mode === "query_refund" && rawSub === -101) {
+      return {
+        status: "VERIFICATION_REQUIRED",
+        uncertain: true,
+        notFound: true,
+        refundId,
+        returnCode: rc,
+        subReturnCode,
+        message,
+      };
+    }
+    if (terminalSet.has(rawSub)) {
+      return {
+        status: "FAILED",
+        uncertain: false,
+        refundId,
+        returnCode: 2,
+        subReturnCode: rawSub,
+        notFound: rawSub === -101,
+        message,
+      };
+    }
+    return {
+      status: "VERIFICATION_REQUIRED",
+      uncertain: true,
+      refundId,
+      returnCode: 2,
+      subReturnCode: rawSub,
+      notFound: false,
+      message:
+        message ||
+        "Phản hồi hoàn tiền chưa xác định từ ZaloPay — cần đối soát lại",
+    };
+  }
+  return {
+    status: "VERIFICATION_REQUIRED",
+    uncertain: true,
+    refundId,
+    returnCode: rc,
+    subReturnCode,
+    notFound: false,
+    message:
+      message || "Mã return_code hoàn tiền không xác định — cần đối soát lại",
+  };
+}
+
 export function gateway(env, send = fetch) {
   const {
     ZLP_APP_ID: id,
@@ -75,7 +212,19 @@ export function gateway(env, send = fetch) {
       signal: AbortSignal.timeout(10000),
       redirect: "error",
     });
-    check(res.ok, "GATEWAY");
+    if (!res.ok) {
+      const err = new Error("GATEWAY");
+      err.httpStatus = res.status;
+      // 4xx (such as Sandbox App ID 2554 HTTP 403 ACL) deterministically rejects
+      // before executing a refund, EXCEPT 408 (Request Timeout) and 429 (Rate Limit),
+      // which remain uncertain alongside 5xx and network faults.
+      err.deterministic =
+        res.status >= 400 &&
+        res.status < 500 &&
+        res.status !== 408 &&
+        res.status !== 429;
+      throw err;
+    }
     return JSON.parse(await res.text(), (k, v, ctx) =>
       (k === "zp_trans_id" || k === "refund_id") && typeof v === "number"
         ? ctx.source
@@ -195,20 +344,37 @@ export function gateway(env, send = fetch) {
       );
       check(
         String(event.app_id) === id &&
-          /^\d{6}_[a-f0-9]{32}$/.test(event.app_trans_id),
+          /^\d{6}_[a-f0-9]{32}$/.test(event.app_trans_id) &&
+          typeof event.zp_trans_id === "string" &&
+          /^[1-9]\d*$/.test(event.zp_trans_id),
       );
       return event;
     },
-    async refund(a, reason = "", timestamp = Date.now()) {
+    async refund(
+      a,
+      reason = "",
+      timestamp = Date.now(),
+      presetMRefundId = null,
+    ) {
       check(
         a?.reference && /^[1-9]\d*$/.test(String(a.reference)),
         "INVALID_REF",
       );
       const amount = a.order.totalAmount;
       check(Number.isSafeInteger(amount) && amount > 0, "INVALID_AMOUNT");
-      const mRefundId = refundTransactionId(id, timestamp);
-      const description =
-        ("FoodApp Refund " + (reason || a.order.orderId)).slice(0, 256);
+      const mRefundId = presetMRefundId
+        ? String(presetMRefundId)
+        : refundTransactionId(id, timestamp);
+      check(
+        /^\d{6}_\d+_[a-zA-Z0-9_-]{4,40}$/.test(mRefundId),
+        "INVALID_REFUND_ID",
+      );
+      // Limit the signed value including the prefix. Never split a surrogate pair.
+      const description = Array.from(
+        "FoodApp Refund " + (reason || a.order.orderId),
+      )
+        .slice(0, 100)
+        .join("");
       const r = await post("refund", {
         app_id: id,
         m_refund_id: mRefundId,
@@ -221,19 +387,10 @@ export function gateway(env, send = fetch) {
           [id, String(a.reference), amount, description, timestamp].join("|"),
         ),
       });
-      const status =
-        r.return_code === 1
-          ? "REFUNDED"
-          : r.return_code === 3
-            ? "PROCESSING"
-            : "FAILED";
+      const classified = classifyRefundResponse(r, "refund");
       return {
-        status,
+        ...classified,
         mRefundId,
-        refundId: r.refund_id ? String(r.refund_id) : "",
-        returnCode: Number(r.return_code ?? 2),
-        subReturnCode: Number(r.sub_return_code ?? 0),
-        message: String(r.sub_return_message || r.return_message || ""),
       };
     },
     async queryRefund(mRefundId, timestamp = Date.now()) {
@@ -248,19 +405,10 @@ export function gateway(env, send = fetch) {
         timestamp,
         mac: mac(key, [id, mRefundId, timestamp].join("|")),
       });
-      const status =
-        r.return_code === 1
-          ? "REFUNDED"
-          : r.return_code === 3
-            ? "PROCESSING"
-            : "FAILED";
+      const classified = classifyRefundResponse(r, "query_refund");
       return {
-        status,
+        ...classified,
         mRefundId,
-        refundId: r.refund_id ? String(r.refund_id) : "",
-        returnCode: Number(r.return_code ?? 2),
-        subReturnCode: Number(r.sub_return_code ?? 0),
-        message: String(r.sub_return_message || r.return_message || ""),
       };
     },
   };
