@@ -131,8 +131,12 @@ fun CheckoutRoute(
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(viewModel, context) {
+    val activity = androidx.activity.compose.LocalActivity.current
+    // Never put payment links in saved state or automatically open the browser.
+    var requestedQr by remember(viewModel) { mutableStateOf<String?>(null) }
+    LaunchedEffect(viewModel, context, activity) {
         viewModel.collectPaymentLinks { launch ->
+            requestedQr = null
             val result =
                 if (launch.forceWebFallback) {
                     com.example.foodapp.domain.usecase.SandboxGateway.openWebFallback(
@@ -141,12 +145,15 @@ fun CheckoutRoute(
                     )
                 } else {
                     com.example.foodapp.domain.usecase.SandboxGateway.openPayment(
-                        context = context,
-                        url = launch.url,
+                        activity = activity,
                         zpTransToken = launch.zpTransToken,
                     )
                 }
             if (result == com.example.foodapp.domain.usecase.SandboxLaunchResult.NO_HANDLER_FOUND) {
+                if (!launch.forceWebFallback && !launch.url.isNullOrBlank()) {
+                    requestedQr = launch.url
+                    return@collectPaymentLinks
+                }
                 android.widget.Toast.makeText(
                         context,
                         R.string.zlp_browser,
@@ -156,10 +163,23 @@ fun CheckoutRoute(
             }
         }
     }
-    LifecycleResumeEffect(viewModel, uiState.activePendingCheckout?.orderId) {
+    if (requestedQr != null && requestedQr == uiState.onlinePaymentUrl) {
+        SandboxQrDialog(
+            uiState,
+            onDismiss = { requestedQr = null },
+            onVerify = { viewModel.checkOnlinePaymentStatus() },
+            onWeb = viewModel::openZaloPayWebFallback,
+        )
+    }
+    LifecycleResumeEffect(
+        viewModel,
+        uiState.activePendingCheckout?.orderId,
+        uiState.onlinePaymentState,
+    ) {
         if (
             uiState.activePendingCheckout?.paymentMethod ==
-                com.example.foodapp.domain.model.PaymentMethod.ZALOPAY
+                com.example.foodapp.domain.model.PaymentMethod.ZALOPAY &&
+                uiState.onlinePaymentState !in setOf("EXPIRED", "FAILED", "CANCELLED")
         ) {
             viewModel.verifyOnlinePaymentOnResume()
         }
@@ -168,7 +188,7 @@ fun CheckoutRoute(
     CheckoutScreen(
         onPaymentChange = viewModel::selectOnline,
         onVerifyOnlinePayment = { viewModel.checkOnlinePaymentStatus(openLinkIfWaiting = false) },
-        onOpenOnlineWebFallback = viewModel::openZaloPayWebFallback,
+        onOpenOnlineWebFallback = { requestedQr = uiState.onlinePaymentUrl },
         uiState = uiState,
         onBackClick = onBackClick,
         onBackToCart = onBackToCart,
@@ -670,6 +690,8 @@ private fun PendingCheckoutRecoveryCard(
     val isOnline =
         pending.paymentMethod == com.example.foodapp.domain.model.PaymentMethod.ZALOPAY &&
             !isLocalCleanup
+    val isOnlineTerminalStopped =
+        isOnline && onlinePaymentState in setOf("EXPIRED", "FAILED", "CANCELLED")
     val bodyRes =
         if (isOnline) {
             when (onlinePaymentState) {
@@ -795,6 +817,16 @@ private fun PendingCheckoutRecoveryCard(
                     isLoading = isBusy,
                     modifier = Modifier.testTag("checkout_recovery_confirm_resend_button"),
                 )
+            } else if (isOnlineTerminalStopped) {
+                FoodAppPrimaryButton(
+                    text = stringResource(R.string.checkout_recovery_action_cancel_uncreated),
+                    onClick = onCancelUncreated,
+                    enabled = !isBusy,
+                    isLoading = isBusy,
+                    containerColor = colorResource(R.color.orange),
+                    contentColor = Color.Black,
+                    modifier = Modifier.testTag("checkout_recovery_cancel_button"),
+                )
             } else {
                 FoodAppPrimaryButton(
                     text =
@@ -841,7 +873,7 @@ private fun PendingCheckoutRecoveryCard(
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    if (hasOnlineWebFallbackUrl) {
+                    if (!isOnlineTerminalStopped && hasOnlineWebFallbackUrl) {
                         OutlinedButton(
                             onClick = onOpenOnlineWebFallback,
                             enabled = !isBusy,
@@ -849,7 +881,7 @@ private fun PendingCheckoutRecoveryCard(
                             modifier = Modifier.testTag("zlp_web_fallback_button"),
                         ) {
                             Text(
-                                text = stringResource(R.string.zlp_open_web_fallback),
+                                text = stringResource(R.string.zlp_show_qr),
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -870,7 +902,7 @@ private fun PendingCheckoutRecoveryCard(
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                } else {
+                } else if (!isOnlineTerminalStopped) {
                     OutlinedButton(
                         onClick = onCancelUncreated,
                         enabled = !isBusy,

@@ -35,8 +35,10 @@ internal object SandboxGateway {
 
     @Suppress("UNUSED_PARAMETER") fun isZaloPaySandboxInstalled(context: Context): Boolean = false
 
+    @Suppress("UNUSED_PARAMETER") fun onWalletReturn(intent: android.content.Intent) = Unit
+
     @Suppress("UNUSED_PARAMETER")
-    fun openPayment(context: Context, url: String?, zpTransToken: String?): SandboxLaunchResult =
+    fun openPayment(activity: android.app.Activity?, zpTransToken: String?): SandboxLaunchResult =
         SandboxLaunchResult.NO_HANDLER_FOUND
 
     @Suppress("UNUSED_PARAMETER")

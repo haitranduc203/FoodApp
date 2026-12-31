@@ -1,0 +1,7 @@
+<resources>
+    <string name="sandbox_qr_title">ZaloPay Sandbox · %1$s</string>
+    <string name="sandbox_qr_hint">Dùng ví Sandbox quét mã này. Nếu dùng cùng điện thoại, bạn có thể chụp màn hình rồi chọn ảnh trong mục Quét mã. Không chia sẻ ảnh với người khác.</string>
+    <string name="sandbox_qr_error">Không tạo được mã QR. Hãy kiểm tra trạng thái đơn trước khi thử lại.</string>
+    <string name="sandbox_qr_description">Mã thanh toán ZaloPay Sandbox</string>
+    <string name="sandbox_qr_close">Đóng</string>
+</resources>

@@ -53,6 +53,8 @@ android {
 
     buildTypes {
         debug {
+            val sandboxAppId = providers.gradleProperty("zaloPaySandboxAppId").orElse("2554").get().toInt()
+            buildConfigField("int", "ZLP_SANDBOX_APP_ID", sandboxAppId.toString())
             buildConfigField("String", "FIREBASE_DATABASE_URL", "\"$firebaseEmulatorDbUrl\"")
             buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"$firebaseEmulatorHost\"")
             buildConfigField("int", "FIREBASE_EMULATOR_PORT", "$firebaseEmulatorPort")
@@ -128,4 +130,6 @@ dependencies {
     androidTestImplementation(libs.kotlinx.coroutines.test)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(files("libs/zpdk-release-v3.1.aar"))
+    debugImplementation(libs.zxing.core)
 }

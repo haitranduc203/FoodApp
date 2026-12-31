@@ -1,9 +1,9 @@
 package com.example.foodapp.domain.usecase
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.core.net.toUri
 import com.example.foodapp.BuildConfig
 import com.example.foodapp.data.mapper.OrderSnapshotMapper
@@ -20,6 +20,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import vn.zalopay.sdk.Environment
+import vn.zalopay.sdk.ZaloPayError
+import vn.zalopay.sdk.ZaloPaySDK
+import vn.zalopay.sdk.listeners.PayOrderListener
 
 data class SandboxRefundOutcome(
     val status: OrderRefundStatus?,
@@ -195,42 +199,59 @@ internal object SandboxGateway {
             }
             .getOrDefault(false)
 
-    /**
-     * Opens the ZaloPay Sandbox payment flow:
-     * 1. Prefers the official validated `https://<host>.zalopay.vn/openinapp?order=...` `order_url`
-     *    returned by ZaloPay `/v2/create`, which opens ZaloPay Gateway with exact order amount, "Mở
-     *    ứng dụng Zalopay" handoff into `vn.com.vng.zalopay.sb1`, QR, and Sandbox cards.
-     * 2. Falls back to targeting `vn.com.vng.zalopay.sb1` directly via `zalopay.api.v2://pay` if no
-     *    HTTPS handler is available.
-     */
-    fun openPayment(context: Context, url: String?, zpTransToken: String?): SandboxLaunchResult {
-        val webResult = openWebFallback(context, url)
-        if (webResult != SandboxLaunchResult.NO_HANDLER_FOUND) {
-            return webResult
+    private val sdk = lazy {
+        ZaloPaySDK.init(BuildConfig.ZLP_SANDBOX_APP_ID, Environment.SANDBOX)
+        ZaloPaySDK.getInstance()
+    }
+
+    fun onWalletReturn(intent: Intent) {
+        val uri = intent.data ?: return
+        if (
+            intent.action != Intent.ACTION_VIEW ||
+                !sdk.isInitialized() ||
+                uri.scheme != "foodapp" ||
+                uri.authority != "zalopay" ||
+                uri.path != "/return"
+        )
+            return
+        runCatching { sdk.value.onResult(intent) }
+    }
+
+    fun openPayment(activity: Activity?, zpTransToken: String?): SandboxLaunchResult {
+        if (
+            activity == null ||
+                activity.isFinishing ||
+                activity.isDestroyed ||
+                zpTransToken.isNullOrBlank() ||
+                !isZaloPaySandboxInstalled(activity)
+        )
+            return SandboxLaunchResult.NO_HANDLER_FOUND
+        // The SDK callback is not proof of payment. Checkout re-queries the server on resume.
+        var rejected = false
+        return try {
+            sdk.value.payOrder(
+                activity,
+                zpTransToken,
+                RETURN_DEEP_LINK,
+                object : PayOrderListener {
+                    override fun onPaymentSucceeded(
+                        transaction: String?,
+                        token: String?,
+                        id: String?,
+                    ) = Unit
+
+                    override fun onPaymentCanceled(token: String?, id: String?) = Unit
+
+                    override fun onPaymentError(error: ZaloPayError?, token: String?, id: String?) {
+                        rejected = true
+                    }
+                },
+            )
+            if (rejected) SandboxLaunchResult.NO_HANDLER_FOUND
+            else SandboxLaunchResult.OPENED_ZALOPAY_SANDBOX_APP
+        } catch (_: RuntimeException) {
+            SandboxLaunchResult.NO_HANDLER_FOUND
         }
-        if (!zpTransToken.isNullOrBlank() && isZaloPaySandboxInstalled(context)) {
-            val deepLinkUri =
-                Uri.Builder()
-                    .scheme("zalopay.api.v2")
-                    .authority("pay")
-                    .appendQueryParameter("zp_trans_token", zpTransToken)
-                    .appendQueryParameter("app_callback", RETURN_DEEP_LINK)
-                    .build()
-            val appIntent =
-                Intent(Intent.ACTION_VIEW, deepLinkUri).apply {
-                    setPackage(ZALOPAY_SANDBOX_PACKAGE)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            if (appIntent.resolveActivity(context.packageManager) != null) {
-                try {
-                    context.startActivity(appIntent)
-                    return SandboxLaunchResult.OPENED_ZALOPAY_SANDBOX_APP
-                } catch (_: ActivityNotFoundException) {
-                    return SandboxLaunchResult.NO_HANDLER_FOUND
-                }
-            }
-        }
-        return SandboxLaunchResult.NO_HANDLER_FOUND
     }
 
     fun openWebFallback(context: Context, url: String?): SandboxLaunchResult {
