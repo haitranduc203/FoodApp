@@ -4173,17 +4173,101 @@ test("Task 10.5 ZaloPay Sandbox Rules: OrderRefunds read-only, SandboxPayments p
       401,
     );
 
-    // 2. SandboxPayments strictly private from all clients
+    // 2. SandboxPayments & SandboxLatePayments strictly private from all clients
     assert.equal((await req(`/SandboxPayments/${oid}`, "GET", { token: custAJwt })).status, 401);
     assert.equal((await req(`/SandboxPayments/${oid}`, "GET", { token: adminJwt })).status, 401);
     assert.equal(
       (await req(`/SandboxPayments/${oid}`, "PUT", { token: adminJwt, body: { state: "PAID" } })).status,
       401,
     );
+    const lateOid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee9";
+    await adminRequest(RULES_TEST_NAMESPACE, `/SandboxPayments/${lateOid}`, "PUT", {
+      state: "CANCELLED",
+      tx: "261231_99998888777766665555444433332222",
+      reference: "900123456789",
+      latePayment: {
+        orderId: lateOid,
+        status: "REFUND_REQUIRED",
+        reference: "900123456789",
+      },
+    });
+    await adminRequest(RULES_TEST_NAMESPACE, `/SandboxLatePayments/${lateOid}`, "PUT", {
+      orderId: lateOid,
+      status: "REFUND_REQUIRED",
+      reference: "900123456789",
+    });
+    assert.equal((await req(`/SandboxLatePayments/${lateOid}`, "GET", { token: custAJwt })).status, 401);
+    assert.equal((await req(`/SandboxLatePayments/${lateOid}`, "GET", { token: custBJwt })).status, 401);
+    assert.equal((await req(`/SandboxLatePayments/${lateOid}`, "GET", { token: adminJwt })).status, 401);
+    assert.equal((await req(`/SandboxLatePayments/${lateOid}`, "GET")).status, 401);
+    assert.equal(
+      (
+        await req(`/SandboxLatePayments/${lateOid}`, "PUT", {
+          token: adminJwt,
+          body: { status: "REFUNDED" },
+        })
+      ).status,
+      401,
+    );
+    // Customer cannot create a new COD order reusing an orderId flagged with latePayment
+    assert.equal(
+      (
+        await req(`/Orders/${lateOid}`, "PUT", {
+          token: custAJwt,
+          body: {
+            orderId: lateOid,
+            userId: custA,
+            paymentMethod: "COD",
+            paymentStatus: "UNPAID",
+            status: "PENDING",
+            subtotal: 89000,
+            shippingFee: 15000,
+            totalAmount: 104000,
+            createdAt: { ".sv": "timestamp" },
+            deliveryAddress: {
+              recipientName: "Customer A",
+              phone: "0901234567",
+              addressLine: "125 NTMK",
+            },
+            items: {
+              item_0: {
+                foodId: "food_001",
+                foodName: "Pizza phô mai Margherita",
+                imagePath: "file:///android_asset/food/margherita.jpg",
+                unitPriceVnd: 89000,
+                quantity: 1,
+                lineTotalVnd: 89000,
+              },
+            },
+            statusHistory: {
+              evt_created: {
+                eventId: "evt_created",
+                status: "PENDING",
+                timestamp: { ".sv": "timestamp" },
+                actorUid: custA,
+                actorRole: "CUSTOMER",
+                reason: "",
+              },
+            },
+          },
+        })
+      ).status,
+      401,
+    );
   } finally {
     await adminRequest(RULES_TEST_NAMESPACE, `/Orders/${oid}`, "DELETE");
     await adminRequest(RULES_TEST_NAMESPACE, `/OrderRefunds/${oid}`, "DELETE");
     await adminRequest(RULES_TEST_NAMESPACE, `/SandboxPayments/${oid}`, "DELETE");
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      `/SandboxPayments/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee9`,
+      "DELETE",
+    );
+    await adminRequest(
+      RULES_TEST_NAMESPACE,
+      `/SandboxLatePayments/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee9`,
+      "DELETE",
+    );
     await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custA}`, "DELETE");
     await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${custB}`, "DELETE");
     await adminRequest(RULES_TEST_NAMESPACE, `/Roles/${adminUid}`, "DELETE");
